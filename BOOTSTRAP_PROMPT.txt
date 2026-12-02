@@ -1,0 +1,9 @@
+请接管当前工作区的 STS2-AI-Advisor 项目。
+
+首先按顺序阅读：
+1. 项目根目录的 AGENTS.md、HANDOFF.md、DECISIONS.md 与 docs/architecture.md
+2. upstream/spire-mentor/AGENTS.md 与 upstream/spire-mentor/BUILDING-WINDOWS.md
+
+然后检查本台独显 Windows PC 的硬件（GPU/CUDA、CPU、磁盘空间）、已安装工具链（Rust/Cargo、VS Build Tools、.NET 9 SDK、uv/Python）以及本地《杀戮尖塔2》安装路径与版本分支（含 Steam Workshop BaseLib 与 mods/ 目录冲突检查），将实际情况与 HANDOFF.md 对齐后，直接按 HANDOFF.md 中的有序下一步开始 Phase 1 开发与 PC 端优先验收。
+
+不要重复询问 HANDOFF.md 和 DECISIONS.md 中已经确认过的需求；若发现环境或版本与文档存在实质性冲突，改动代码前先汇报。

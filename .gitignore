@@ -1,0 +1,61 @@
+# Large model weights, binaries, datasets, and build artifacts (distributed via GitHub Releases, never Git)
+upstream/
+checkpoints/
+experiments/
+releases/
+dist/
+staging/
+
+# Rust build artifacts for local helper tools
+tools/*/target/
+target/
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Model / archive / game binary formats (strictly excluded from Git history)
+*.e2ew
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.bin
+*.zip
+*.tar.gz
+*.7z
+*.pck
+*.dll
+*.exe
+*.pdb
+
+# Local OS / editor / temporary logs
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+.env
+.env.*
+
+# GitHub Project Auto Sync managed defaults
+!.env.example
+env/
+node_modules/
+*.pyc
+.mypy_cache/
+.cache/
+cache/
+tmp/
+temp/
+*.temp
+logs/
+.idea/
+.vscode/
+build/
+coverage/
+.coverage
+/.codex/github-sync-disabled

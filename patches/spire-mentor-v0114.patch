@@ -1,0 +1,968 @@
+diff --git a/spire-mentor-mod/MainFile.cs b/spire-mentor-mod/MainFile.cs
+index e88f128..100eff8 100644
+--- a/spire-mentor-mod/MainFile.cs
++++ b/spire-mentor-mod/MainFile.cs
+@@ -166,6 +166,7 @@ public static class MainFile
+ 
+         TaskHelper.RunSafely(SimVfxCap.InstallWhenReadyAsync());
+         TaskHelper.RunSafely(SimHotkeys.InstallWhenReadyAsync());
++        TaskHelper.RunSafely(SimGamepad.InstallWhenReadyAsync());
+         TaskHelper.RunSafely(SimToolbar.Instance.InstallWhenReadyAsync());
+         TaskHelper.RunSafely(SimHelp.ShowBootHintWhenReadyAsync());
+ 
+diff --git a/spire-mentor-mod/SimHelp.cs b/spire-mentor-mod/SimHelp.cs
+index ecaeffe..0d8371f 100644
+--- a/spire-mentor-mod/SimHelp.cs
++++ b/spire-mentor-mod/SimHelp.cs
+@@ -172,6 +172,7 @@ internal static class SimHelp
+         Row(sb, "Ctrl+Shift+C", L10n.T("copy this position — paste it into the workbench to explore it"));
+         Row(sb, "Ctrl+Shift+B", L10n.T("report a bug — sends this position and the logs, with your note"));
+         Row(sb, "F1", L10n.T("this panel"));
++        Row(sb, "L3 + 十字键/R3/L1/R1", L10n.T("Steam Deck / gamepad: hold L3 + Up(AI once) / Right(Auto) / Down(Autobattle) / Left(AI on-off) / R3(HUD) / L1-R1(Speed) / B(Undo) / View(Help)"));
+ 
+         sb.Append(L10n.T("\n[b]The Spire Mentor badge[/b]\n"));
+         sb.Append(L10n.T("[color=#c8ccd4]The badge in the top right, under the game's map / deck / settings buttons, shows the mode by its colour and word — grey Off, cyan Coach, green Hints, amber while the AI plays — and what the advisor is doing (thinking, starting, offline, building the engine). Click it for everything the keys do, with the mouse; click it again, click anywhere else or press Esc to close it. Drag its [b]⠿[/b] grip to move it; double-click the grip to put it back.\n[b]Mode[/b]: Off · Coach · Hints · AI plays (the AI plays this run until you stop it, as F7 does). [b]This decision[/b]: Peek, Let AI pick. [b]Autoplay[/b]: Autobattle, AI plays until stopped. [b]Speed[/b]. [b]More[/b]: [b]Rewind ▾[/b] (turn / room / one room back), [b]Panels ▾[/b] (hide all, log, HUD, help, Settings — that one works mid-run — and Report a bug) and [b]Workbench ▾[/b], whose [b]Open workbench[/b] opens the browser view (logs, search tree, run tree) and [b]Copy state[/b] puts this exact position on the clipboard — paste it into the workbench's [b]Import state[/b] to replay it, try other lines, or sweep it in SimLab.\nWhile the AI plays, an amber frame runs round the screen and a [b]Stop[/b] button sits next to the badge; in a co-op fight with AI partners, so does [b]Partner go[/b].[/color]\n"));
+@@ -206,8 +207,9 @@ internal static class SimHelp
+         Vector2 viewport = tree.Root.GetVisibleRect().Size;
+         if (_panel != null && GodotObject.IsInstanceValid(_panel))
+         {
++            float topRatio = viewport.Y <= 840f ? 0.05f : 0.12f;
+             _panel.Position = new Vector2(
+-                Math.Max(16f, viewport.X * 0.5f - PanelWidth * 0.5f), viewport.Y * 0.12f);
++                Math.Max(16f, viewport.X * 0.5f - PanelWidth * 0.5f), viewport.Y * topRatio);
+         }
+         if (_hint != null && GodotObject.IsInstanceValid(_hint))
+         {
+diff --git a/spire-mentor-mod/ZhText.Hud.cs b/spire-mentor-mod/ZhText.Hud.cs
+index 60f840b..47b3e32 100644
+--- a/spire-mentor-mod/ZhText.Hud.cs
++++ b/spire-mentor-mod/ZhText.Hud.cs
+@@ -221,5 +221,8 @@ internal static partial class ZhText
+         ("▴ show fewer", "▴ 收起"),
+         ("… {0} more ▾", "… 还有 {0} 项 ▾"),
+         ("{0} HP", "{0} 生命"),
++        ("Gamepad", "手柄"),
++        ("Steam Deck / gamepad: hold L3 + Up(AI once) / Right(Auto) / Down(Autobattle) / Left(AI on-off) / R3(HUD) / L1-R1(Speed) / B(Undo) / View(Help)",
++         "Steam Deck / 手柄：按住 L3 + 上(AI走一步) / 右(全自动) / 下(仅自动战斗) / 左(开关AI) / R3(HUD) / L1-R1(倍速) / B(撤回回合) / View(帮助)"),
+     };
+ }
+diff --git a/sts2-pycli/python/ppo/e2e/factory.py b/sts2-pycli/python/ppo/e2e/factory.py
+index 59cf430..e30184d 100644
+--- a/sts2-pycli/python/ppo/e2e/factory.py
++++ b/sts2-pycli/python/ppo/e2e/factory.py
+@@ -146,6 +146,20 @@ def set_fill_deck_select(on: bool) -> None:
+ 
+ 
+ ASCENSION = 10
++ASCENSIONS_ENV = "STS2_E2E_ASCENSIONS"
++
++
++def _ascension_pool() -> tuple[int, ...]:
++    raw = os.environ.get(ASCENSIONS_ENV, "").strip()
++    if not raw:
++        return (ASCENSION,)
++    vals = tuple(int(x.strip()) for x in raw.split(",") if x.strip())
++    if not vals or any(v < 0 or v > 10 for v in vals):
++        raise ValueError(f"{ASCENSIONS_ENV}={raw!r}: expected comma-separated ints in 0..10")
++    return vals
++
++
++ASCENSION_POOL = _ascension_pool()
+ MODE = "agent"
+ ACT1 = "roll"
+ # `RunManager` takes an i32 seed; campaign seeds are non-negative.
+@@ -202,10 +216,18 @@ def new_run(
+     char = CHARACTER if character is None else str(character)
+     if char not in CHARACTERS:
+         raise AssertionError(f"character {char!r} not one of {CHARACTERS}")
++    if len(ASCENSION_POOL) == 1:
++        asc = ASCENSION_POOL[0]
++    else:
++        # Mix seed bits so 100_000-strided worker slots never phase-lock on one ascension.
++        h = ((seed ^ (seed >> 16)) * 0x45D9F3B) & 0xFFFFFFFF
++        h = ((h ^ (h >> 16)) * 0x45D9F3B) & 0xFFFFFFFF
++        h ^= h >> 16
++        asc = ASCENSION_POOL[h % len(ASCENSION_POOL)]
+     rm = sts2_rs.RunManager(
+         seed,
+         character=char,
+-        ascension_level=ASCENSION,
++        ascension_level=asc,
+         neow_start=True,
+         act1=ACT1,
+         game_version=GAME_VERSION,
+@@ -240,8 +262,8 @@ def check_run(
+     sts2_client.check_game_version(rm, GAME_VERSION, what="RunManager")
+     lane = (CHARACTER,) if characters is None else tuple(characters)
+     got = (rm.mode, rm.interactive_potion_swap, rm.character, rm.ascension_level)
+-    if got[:2] != (MODE, interactive_potion_swap) or got[3] != ASCENSION or got[2] not in lane:
+-        want = (MODE, interactive_potion_swap, lane[0] if len(lane) == 1 else lane, ASCENSION)
++    if got[:2] != (MODE, interactive_potion_swap) or got[3] not in ASCENSION_POOL or got[2] not in lane:
++        want = (MODE, interactive_potion_swap, lane[0] if len(lane) == 1 else lane, ASCENSION_POOL)
+         raise AssertionError(
+             "RunManager is not a campaign run: (mode, interactive_potion_swap, "
+             f"character, ascension_level) = {got}, expected {want}"
+diff --git a/sts2-pycli/python/ppo/e2e/learner.py b/sts2-pycli/python/ppo/e2e/learner.py
+index e5ecdcd..3cc7bad 100644
+--- a/sts2-pycli/python/ppo/e2e/learner.py
++++ b/sts2-pycli/python/ppo/e2e/learner.py
+@@ -548,6 +548,13 @@ def _drop_held(res: Any) -> None:
+     that no learner will map: the result of an update in flight at a stop."""
+     held = res.get("held") if isinstance(res, dict) else None
+     if held is not None:
++        shm_obj = held.pop("_shm_obj", None)
++        if shm_obj is not None:
++            with contextlib.suppress(FileNotFoundError):
++                shm_obj.unlink()
++            with contextlib.suppress(BufferError):
++                shm_obj.close()
++            return
+         with contextlib.suppress(FileNotFoundError):
+             shared_memory.SharedMemory(name=held["shm"], track=False).unlink()
+ 
+@@ -557,6 +564,14 @@ def _map_held(held: Mapping[str, Any] | None) -> ShmChunk | None:
+     here. Its name goes at once: the block goes with the last row in it."""
+     if held is None:
+         return None
++    shm_obj = held.get("_shm_obj")
++    if shm_obj is not None:
++        try:
++            return ShmChunk(shm_obj, held["layout"])
++        except BaseException:
++            with contextlib.suppress(BufferError):
++                shm_obj.close()
++            raise
+     shm = shared_memory.SharedMemory(name=held["shm"], track=False)
+     shm.unlink()
+     try:
+@@ -1081,7 +1096,7 @@ class LocalUpdater:
+         self.res: dict[str, Any] | None = None
+ 
+     def submit(self, job: dict[str, Any]) -> None:
+-        self.res = self.rank.update(job)
++        self.res = self.rank.update({**job, "local": True})
+ 
+     def poll(self, block: bool) -> dict[str, Any] | None:
+         res, self.res = self.res, None
+diff --git a/sts2-pycli/python/ppo/e2e/update.py b/sts2-pycli/python/ppo/e2e/update.py
+index a32353d..d94763e 100644
+--- a/sts2-pycli/python/ppo/e2e/update.py
++++ b/sts2-pycli/python/ppo/e2e/update.py
+@@ -627,7 +627,7 @@ class Rank:
+             res = self._update(sched, table, rows, it, t0, dropped)
+             if job.get("pack_held") and self.rank == 0 and not res.get("nonfinite"):
+                 res["held"], res["stats"]["held_pack_s"] = self._pack_held(
+-                    table, rows, job.get("owner")
++                    table, rows, job.get("owner"), local=bool(job.get("local"))
+                 )
+             del rows
+         finally:
+@@ -638,7 +638,12 @@ class Rank:
+         return res
+ 
+     def _pack_held(
+-        self, table: dict[str, np.ndarray], rows: Chunk, owner: int | None = None
++        self,
++        table: dict[str, np.ndarray],
++        rows: Chunk,
++        owner: int | None = None,
++        *,
++        local: bool = False,
+     ) -> tuple[dict[str, Any] | None, float]:
+         """The rows the hold-back keeps (`HoldBack.carry`), copied out of the row
+         block into a block of their own for the learner (step 6), and the copy's
+@@ -652,6 +657,10 @@ class Rank:
+         if len(pos) != len(hold):
+             raise RuntimeError(f"{len(hold)} held rows, {len(pos)} of them in the table")
+         shm, layout = take_to_shm(rows, pos, owner=owner)
++        if os.name == "nt" and local:
++            # Windows destroys named SharedMemory when its last handle closes;
++            # hand the open object directly to the in-process LocalUpdater learner.
++            return {"shm": shm.name, "layout": layout, "pos": pos, "_shm_obj": shm}, time.time() - t0
+         shm.close()  # the learner maps it by name and owns it from then on
+         return {"shm": shm.name, "layout": layout, "pos": pos}, time.time() - t0
+ 
+diff --git a/sts2-pycli/scripts/stage_advisor.py b/sts2-pycli/scripts/stage_advisor.py
+index 7bbf7b2..a51f038 100644
+--- a/sts2-pycli/scripts/stage_advisor.py
++++ b/sts2-pycli/scripts/stage_advisor.py
+@@ -123,6 +123,19 @@ def stage(binary: Path, out: Path, plat: str | None = None) -> list[str]:
+                 f"no Instinct weights at {instinct} (set SIMADVISOR_NO_INSTINCT=1 to build without it)"
+             )
+ 
++    # Optional native v0.114.0 specialist weights (staged automatically when present).
++    for label, const in (
++        ("v0.114.0 Fool", "FOOL_V0114_WEIGHTS_RELPATH"),
++        ("v0.114.0 Necrobinder", "NECRO_V0114_WEIGHTS_RELPATH"),
++        ("v0.114.0 Silent", "SILENT_V0114_WEIGHTS_RELPATH"),
++    ):
++        opt_rel = instinct_relpath(const)
++        opt_path = PYCLI / opt_rel
++        if opt_path.is_file():
++            (out / opt_rel.parent).mkdir(parents=True, exist_ok=True)
++            shutil.copy2(opt_path, out / opt_rel)
++            notes.append(f"Instinct ({label}): {opt_path.name}")
++
+     for lang in ("localization_eng", "localization_zhs"):
+         loc = sorted((PYCLI / lang).glob("*.json"))
+         if not loc:
+diff --git a/sts2-rs/Cargo.lock b/sts2-rs/Cargo.lock
+index df8c32d..226e5ac 100644
+--- a/sts2-rs/Cargo.lock
++++ b/sts2-rs/Cargo.lock
+@@ -2143,6 +2143,7 @@ name = "sts2-advisor"
+ version = "0.0.1"
+ dependencies = [
+  "flate2",
++ "rayon",
+  "serde",
+  "serde_json",
+  "smallvec",
+diff --git a/sts2-rs/crates/sim-advisor/src/lib.rs b/sts2-rs/crates/sim-advisor/src/lib.rs
+index 5002476..543bb34 100644
+--- a/sts2-rs/crates/sim-advisor/src/lib.rs
++++ b/sts2-rs/crates/sim-advisor/src/lib.rs
+@@ -417,14 +417,20 @@ pub fn build_advisor(
+     let _ = wl;
+     let weights =
+         instinct_weights.unwrap_or_else(|| data_root.join(instinct_advisor::WEIGHTS_RELPATH));
++    let deep_search = settings.deep_search;
+     Advisor::new(Parts {
+         settings,
+         names: Arc::new(display_names::load(data_root)),
+         policies: Arc::new(PolicyCache::new(data_root.to_path_buf())),
+-        // The Fool's own net sits beside the all-character one (GH #1535).
++        // The Fool's own net sits beside the all-character one (GH #1535),
++        // with an optional native v0.114.0 Fool net preferred on v0.114.0.
+         instinct: Arc::new(
+             instinct_advisor::InstinctAdvisor::new(weights)
+-                .with_fool(data_root.join(instinct_advisor::FOOL_WEIGHTS_RELPATH)),
++                .with_fool(data_root.join(instinct_advisor::FOOL_WEIGHTS_RELPATH))
++                .with_fool_v0114(data_root.join(instinct_advisor::FOOL_V0114_WEIGHTS_RELPATH))
++                .with_necro_v0114(data_root.join(instinct_advisor::NECRO_V0114_WEIGHTS_RELPATH))
++                .with_silent_v0114(data_root.join(instinct_advisor::SILENT_V0114_WEIGHTS_RELPATH))
++                .with_deep_search(deep_search),
+         ),
+         wlog: Arc::new(wlog),
+         alog: None,
+diff --git a/sts2-rs/crates/sim-advisor/src/main.rs b/sts2-rs/crates/sim-advisor/src/main.rs
+index 59928ae..8d1a0d6 100644
+--- a/sts2-rs/crates/sim-advisor/src/main.rs
++++ b/sts2-rs/crates/sim-advisor/src/main.rs
+@@ -110,6 +110,19 @@ struct Args {
+     /// Replay a golden's corpus with its options and compare.
+     #[arg(long)]
+     check: Option<PathBuf>,
++    /// PC multi-threaded combat lookahead paired rollouts (`0` = fast Instinct only;
++    /// omitted = auto-enable on >=12 logical cores, else 0).
++    #[arg(long)]
++    deep_rollouts: Option<usize>,
++    /// Which fights run deep lookahead: `boss`, `elite-boss`, or `all`.
++    #[arg(long, default_value = "all")]
++    deep_scope: String,
++    /// Minimum paired z-score required for deep search to override Instinct.
++    #[arg(long, default_value_t = 2.0)]
++    deep_z: f64,
++    /// Only trigger deep lookahead when Win Probe `p_fight` < threshold (`0` = always in scope).
++    #[arg(long, default_value_t = 0.85)]
++    deep_danger_pfight: f64,
+ }
+ 
+ fn main() -> ExitCode {
+@@ -307,6 +320,27 @@ fn serve(args: &Args, root: &std::path::Path, log: &sts2_advisor::serve::Logger)
+         .workbench_logs
+         .clone()
+         .unwrap_or_else(|| app_data_dir().join("logs").to_string_lossy().into_owned());
++    let deep_rollouts = args.deep_rollouts.unwrap_or_else(|| {
++        std::env::var("STS2_ADVISOR_DEEP_ROLLOUTS")
++            .ok()
++            .and_then(|v| v.trim().parse::<usize>().ok())
++            .unwrap_or(if cores >= 12 { 16 } else { 0 })
++    });
++    let deep_scope = sts2_advisor::deep_search::DeepScope::parse(&args.deep_scope);
++    let deep_search = sts2_advisor::deep_search::DeepSearchConfig::pc_default(
++        deep_rollouts,
++        deep_scope,
++        args.deep_z,
++        args.deep_danger_pfight,
++    );
++    log(
++        LogLevel::Info,
++        "realgame_advisor",
++        &format!(
++            "instinct deep lookahead: rollouts={} scope={:?} z={:.2} danger_pfight={:.2}",
++            deep_search.rollouts, deep_search.scope, deep_search.z_threshold, deep_search.danger_pfight
++        ),
++    );
+     let settings = Settings {
+         sims: args.sims,
+         boss_sims: args.boss_sims,
+@@ -324,6 +358,7 @@ fn serve(args: &Args, root: &std::path::Path, log: &sts2_advisor::serve::Logger)
+                 .join("diag")
+                 .join("mirror_divergences.jsonl"),
+         ),
++        deep_search,
+     };
+     let weights =
+         (!args.instinct_weights.is_empty()).then(|| PathBuf::from(&args.instinct_weights));
+diff --git a/sts2-rs/crates/sim-advisor/src/smoke.rs b/sts2-rs/crates/sim-advisor/src/smoke.rs
+index bf91ad0..c442d45 100644
+--- a/sts2-rs/crates/sim-advisor/src/smoke.rs
++++ b/sts2-rs/crates/sim-advisor/src/smoke.rs
+@@ -114,8 +114,9 @@ fn check_instinct(weights: &Path) -> Result<Option<String>, String> {
+             }
+         }
+     }
++    let probe_tag = if net.has_probe() { "+probe" } else { "no-probe" };
+     Ok(Some(format!(
+-        "instinct OK ({}, 20 decisions)",
++        "instinct OK ({}, {probe_tag}, 20 decisions)",
+         weights
+             .file_name()
+             .map(|n| n.to_string_lossy())
+@@ -123,6 +124,26 @@ fn check_instinct(weights: &Path) -> Result<Option<String>, String> {
+     )))
+ }
+ 
++fn check_optional_net(path: &Path, expected_build: &str) -> Result<Option<String>, String> {
++    if !path.is_file() {
++        return Ok(None);
++    }
++    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
++    let net = sts2_e2e::net::E2eNet::from_bytes(&bytes)?;
++    if let Some(v) = net.header().game_version.as_deref() {
++        if v != expected_build {
++            return Err(format!("expected {expected_build}, got {v}"));
++        }
++    }
++    let probe_tag = if net.has_probe() { "+probe" } else { "no-probe" };
++    Ok(Some(format!(
++        "instinct OK ({}, {expected_build}, {probe_tag})",
++        path.file_name()
++            .map(|n| n.to_string_lossy())
++            .unwrap_or_default()
++    )))
++}
++
+ /// Run every check, printing one line each; `true` when all passed.
+ #[must_use]
+ pub fn smoke(root: &Path, weights: &Path) -> bool {
+@@ -167,6 +188,21 @@ pub fn smoke(root: &Path, weights: &Path) -> bool {
+             println!("instinct FAIL: {e}");
+         }
+     }
++    for (label, relpath) in [
++        ("v0.114.0 Fool", sts2_advisor::instinct_advisor::FOOL_V0114_WEIGHTS_RELPATH),
++        ("v0.114.0 Necrobinder", sts2_advisor::instinct_advisor::NECRO_V0114_WEIGHTS_RELPATH),
++        ("v0.114.0 Silent", sts2_advisor::instinct_advisor::SILENT_V0114_WEIGHTS_RELPATH),
++    ] {
++        let p = root.join(relpath);
++        match check_optional_net(&p, sts2_advisor::instinct_advisor::FOOL_V0114_GAME_VERSION) {
++            Ok(Some(line)) => println!("{line}"),
++            Ok(None) => {}
++            Err(e) => {
++                ok = false;
++                println!("instinct {label} FAIL: {e}");
++            }
++        }
++    }
+     match std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()) {
+         Ok(addr) => println!("socket OK (ephemeral port {})", addr.port()),
+         Err(e) => {
+diff --git a/sts2-rs/crates/sts2-advisor/Cargo.toml b/sts2-rs/crates/sts2-advisor/Cargo.toml
+index aa0499d..cfadc7d 100644
+--- a/sts2-rs/crates/sts2-advisor/Cargo.toml
++++ b/sts2-rs/crates/sts2-advisor/Cargo.toml
+@@ -31,6 +31,8 @@ sts2-runai = { path = "../sts2-runai", default-features = false }
+ sts2-e2e = { path = "../sts2-e2e" }
+ # `instinct_combat`: the live fight's encounter (`encounters::find`).
+ sts2-content = { workspace = true }
++# `deep_search`: parallel paired combat rollouts on multi-core PCs.
++rayon = { workspace = true }
+ 
+ [build-dependencies]
+ # `SRC_HASH`: linked into `sts2_rs`, so part of its content identity
+diff --git a/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs b/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
+index e4ac7b0..f6dd349 100644
+--- a/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
++++ b/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
+@@ -307,4 +307,19 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+     ("the AI's line", "AI 的打法"),
+     ("{subject} {events}", "{subject}{events}"),
+     (" on turn {n}", "（第{n}回合）"),
++    // -- deep lookahead & comparative win-rate reasoning -------------------
++    (" · deep check ({n}x, {ms} ms)", " · 深度复核({n}x·{ms}ms)"),
++    (
++        " · deep check ({n}x, {ms} ms): {metric}",
++        " · 深度复核({n}x·{ms}ms)：{metric}",
++    ),
++    (
++        " · deep override ({n}x, {ms} ms): {label} ({metric})",
++        " · 深度纠偏({n}x·{ms}ms)→改选「{label}」：{metric}",
++    ),
++    (" · vs {alt}: tie ({p1}%)", " · 较「{alt}」胜率持平（{p1}%）"),
++    (
++        " · vs {alt}: {sign}{delta}% run win",
++        " · 较「{alt}」通关率 {sign}{delta}%",
++    ),
+ ];
+diff --git a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
+index e27ac31..7bc671e 100644
+--- a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
++++ b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
+@@ -36,8 +36,16 @@ pub const WEIGHTS_RELPATH: &str = "data/e2e/allchar_e2e_d4500_ema0999.e2ew";
+ /// The Fool's own student (GH #1535), relative to the data root: a
+ /// v0.113.0 net, so it answers only a v0.113.0 game.
+ pub const FOOL_WEIGHTS_RELPATH: &str = "data/e2e/fool_e2e_d850_ema0996.e2ew";
++/// Optional native v0.114.0 Fool student (preferred on v0.114.0 when present).
++pub const FOOL_V0114_WEIGHTS_RELPATH: &str = "data/e2e/fool_v0114.e2ew";
++/// Optional native v0.114.0 Necrobinder specialist student (preferred on v0.114.0 when present).
++pub const NECRO_V0114_WEIGHTS_RELPATH: &str = "data/e2e/necro_v0114.e2ew";
++/// Optional native v0.114.0 Silent specialist student (preferred on v0.114.0 when present).
++pub const SILENT_V0114_WEIGHTS_RELPATH: &str = "data/e2e/silent_v0114.e2ew";
+ /// The Fool's net's build: the Fool exists only from v0.113.0 on.
+ pub const FOOL_GAME_VERSION: &str = "v0.113.0";
++/// Native v0.114.0 build tag for v0.114.0 fine-tuned specialist nets.
++pub const FOOL_V0114_GAME_VERSION: &str = "v0.114.0";
+ /// The builds the Fool's net plays, each on its own rules: its own, and
+ /// v0.114.0 until a net is trained there (GH #1924; the v0.114.0 Fool cards
+ /// it has not seen read as unknown).
+@@ -49,6 +57,21 @@ fn is_fool(state: &Value) -> bool {
+     norm_char(get(get(state, "run_state"), "character")) == "fool"
+ }
+ 
++/// Whether the board's character is the Necrobinder.
++fn is_necrobinder(state: &Value) -> bool {
++    norm_char(get(get(state, "run_state"), "character")) == "necrobinder"
++}
++
++/// Whether the board's character is the Silent.
++fn is_silent(state: &Value) -> bool {
++    norm_char(get(get(state, "run_state"), "character")) == "silent"
++}
++
++/// Whether the live board is running game build `v0.114.0`.
++fn is_v0114(state: &Value) -> bool {
++    matches!(crate::headless::game_version(state), Ok(Some("v0.114.0")))
++}
++
+ /// Why Instinct did not answer.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum InstinctError {
+@@ -164,8 +187,14 @@ struct Slot {
+ struct Inner {
+     /// The all-character student.
+     main: Slot,
+-    /// The Fool's student.
++    /// The Fool's student (v0.113.0).
+     fool: Slot,
++    /// Optional native v0.114.0 Fool student.
++    fool_v0114: Slot,
++    /// Optional native v0.114.0 Necrobinder specialist student.
++    necro_v0114: Slot,
++    /// Optional native v0.114.0 Silent specialist student.
++    silent_v0114: Slot,
+     run_key: Option<RunKey>,
+     driver: Option<(Driver, TokCache)>,
+     /// The last fight's room (`monster` / `elite` / `boss`): the card reward
+@@ -179,6 +208,8 @@ struct Inner {
+     event_track: Option<Value>,
+     /// The win probe's estimate of the request's position (GH #1222).
+     first_estimate: Option<Value>,
++    /// Optional 1-step post-decision Win Probe pair `(top1_p_run, top2_p_run)`.
++    last_ooc_probe: Option<(f64, f64)>,
+     /// The last position a screen handler asked the student about.
+     last_pick: Option<Pick>,
+ }
+@@ -219,8 +250,17 @@ impl InstinctAdvisor {
+     /// The already-loaded student for `state`'s character (no load).
+     fn loaded_for(t: &Inner, state: &Value) -> Option<Arc<E2eNet>> {
+         if is_fool(state) {
++            if is_v0114(state) && t.fool_v0114.student.is_some() {
++                return t.fool_v0114.student.clone();
++            }
+             t.fool.student.clone()
+         } else {
++            if is_necrobinder(state) && is_v0114(state) && t.necro_v0114.student.is_some() {
++                return t.necro_v0114.student.clone();
++            }
++            if is_silent(state) && is_v0114(state) && t.silent_v0114.student.is_some() {
++                return t.silent_v0114.student.clone();
++            }
+             t.main.student.clone()
+         }
+     }
+@@ -244,11 +284,27 @@ impl Evaluator for RunEvaluator<'_> {
+             return Err(tr("no Instinct net loaded").to_string());
+         };
+         let expect: Vec<String> = expect.iter().map(|s| (*s).to_string()).collect();
++        let want_ooc_probe = self.inner.last_ooc_probe.is_none() && net.has_probe();
+         let (driver, cache) = self.inner.driver_for(self.state, i64::from(rm.seed));
+         if let Some(n) = self.grant_picked.take() {
+             driver.set_grant_picked(n);
+         }
+         let ev = instinct::evaluate(net, driver, cache, rm, &expect)?;
++        let ooc_probe = if want_ooc_probe {
++            crate::deep_search::ooc_probe_pair(
++                net,
++                driver,
++                cache,
++                rm,
++                &ev.pick.probs,
++                ev.pick.best,
++            )
++        } else {
++            None
++        };
++        if ooc_probe.is_some() {
++            self.inner.last_ooc_probe = ooc_probe;
++        }
+         if self.inner.first_estimate.is_none() {
+             self.inner.first_estimate.clone_from(&ev.estimate);
+         }
+@@ -274,6 +330,10 @@ pub struct Context<'a> {
+ pub struct InstinctAdvisor {
+     weights: PathBuf,
+     fool_weights: Option<PathBuf>,
++    fool_v0114_weights: Option<PathBuf>,
++    necro_v0114_weights: Option<PathBuf>,
++    silent_v0114_weights: Option<PathBuf>,
++    deep_search: crate::deep_search::DeepSearchConfig,
+     inner: Mutex<Inner>,
+ }
+ 
+@@ -284,17 +344,49 @@ impl InstinctAdvisor {
+         Self {
+             weights,
+             fool_weights: None,
++            fool_v0114_weights: None,
++            necro_v0114_weights: None,
++            silent_v0114_weights: None,
++            deep_search: crate::deep_search::DeepSearchConfig::default(),
+             inner: Mutex::new(Inner::default()),
+         }
+     }
+ 
+-    /// The Fool's student at `weights` too (v0.113.0 games only).
++    /// The Fool's student at `weights` too (v0.113.0 games, and v0.114.0 fallback).
+     #[must_use]
+     pub fn with_fool(mut self, weights: PathBuf) -> Self {
+         self.fool_weights = Some(weights);
+         self
+     }
+ 
++    /// Optional native v0.114.0 Fool student (used on v0.114.0 when present on disk).
++    #[must_use]
++    pub fn with_fool_v0114(mut self, weights: PathBuf) -> Self {
++        self.fool_v0114_weights = Some(weights);
++        self
++    }
++
++    /// Optional native v0.114.0 Necrobinder specialist student (used on v0.114.0 when present).
++    #[must_use]
++    pub fn with_necro_v0114(mut self, weights: PathBuf) -> Self {
++        self.necro_v0114_weights = Some(weights);
++        self
++    }
++
++    /// Optional native v0.114.0 Silent specialist student (used on v0.114.0 when present).
++    #[must_use]
++    pub fn with_silent_v0114(mut self, weights: PathBuf) -> Self {
++        self.silent_v0114_weights = Some(weights);
++        self
++    }
++
++    /// Configure PC multi-threaded combat lookahead search.
++    #[must_use]
++    pub fn with_deep_search(mut self, cfg: crate::deep_search::DeepSearchConfig) -> Self {
++        self.deep_search = cfg;
++        self
++    }
++
+     /// The student that plays `state`'s character, loading it on first use,
+     /// with why it is not loaded.
+     fn net_for(
+@@ -304,6 +396,30 @@ impl InstinctAdvisor {
+         log: &mut Vec<(&'static str, String)>,
+     ) -> (Option<Arc<E2eNet>>, Option<String>) {
+         let fool = is_fool(state);
++        if fool && is_v0114(state) {
++            if let Some(w114) = self.fool_v0114_weights.as_deref().filter(|p| p.is_file()) {
++                Self::load_slot(&mut t.fool_v0114, w114, FOOL_V0114_GAME_VERSION, log);
++                if t.fool_v0114.student.is_some() {
++                    return (t.fool_v0114.student.clone(), t.fool_v0114.error.clone());
++                }
++            }
++        }
++        if !fool && is_necrobinder(state) && is_v0114(state) {
++            if let Some(w114) = self.necro_v0114_weights.as_deref().filter(|p| p.is_file()) {
++                Self::load_slot(&mut t.necro_v0114, w114, FOOL_V0114_GAME_VERSION, log);
++                if t.necro_v0114.student.is_some() {
++                    return (t.necro_v0114.student.clone(), t.necro_v0114.error.clone());
++                }
++            }
++        }
++        if !fool && is_silent(state) && is_v0114(state) {
++            if let Some(w114) = self.silent_v0114_weights.as_deref().filter(|p| p.is_file()) {
++                Self::load_slot(&mut t.silent_v0114, w114, FOOL_V0114_GAME_VERSION, log);
++                if t.silent_v0114.student.is_some() {
++                    return (t.silent_v0114.student.clone(), t.silent_v0114.error.clone());
++                }
++            }
++        }
+         let slot = if fool { &mut t.fool } else { &mut t.main };
+         match (fool, self.fool_weights.as_deref()) {
+             (true, None) => (None, Some(tr("no Instinct net for the Fool").into())),
+@@ -387,6 +503,36 @@ impl InstinctAdvisor {
+         t.fool.student.is_some()
+     }
+ 
++    /// Whether the optional native v0.114.0 Fool net loaded (loading it on first ask).
++    pub fn fool_v0114_available(&self, log: &mut Vec<(&'static str, String)>) -> bool {
++        let Some(w) = self.fool_v0114_weights.as_deref().filter(|p| p.is_file()) else {
++            return false;
++        };
++        let mut t = self.lock();
++        Self::load_slot(&mut t.fool_v0114, w, FOOL_V0114_GAME_VERSION, log);
++        t.fool_v0114.student.is_some()
++    }
++
++    /// Whether the optional native v0.114.0 Necrobinder specialist net loaded.
++    pub fn necro_v0114_available(&self, log: &mut Vec<(&'static str, String)>) -> bool {
++        let Some(w) = self.necro_v0114_weights.as_deref().filter(|p| p.is_file()) else {
++            return false;
++        };
++        let mut t = self.lock();
++        Self::load_slot(&mut t.necro_v0114, w, FOOL_V0114_GAME_VERSION, log);
++        t.necro_v0114.student.is_some()
++    }
++
++    /// Whether the optional native v0.114.0 Silent specialist net loaded.
++    pub fn silent_v0114_available(&self, log: &mut Vec<(&'static str, String)>) -> bool {
++        let Some(w) = self.silent_v0114_weights.as_deref().filter(|p| p.is_file()) else {
++            return false;
++        };
++        let mut t = self.lock();
++        Self::load_slot(&mut t.silent_v0114, w, FOOL_V0114_GAME_VERSION, log);
++        t.silent_v0114.student.is_some()
++    }
++
+     /// `capabilities.instinct`: what this advisor's Instinct plays.
+     pub fn capabilities(&self, log: &mut Vec<(&'static str, String)>) -> Value {
+         let mut out: Vec<Value> = Vec::new();
+@@ -396,6 +542,8 @@ impl InstinctAdvisor {
+                     .iter()
+                     .map(move |v| json!({"character": c, "game_version": v}))
+             }));
++            let _ = self.necro_v0114_available(log);
++            let _ = self.silent_v0114_available(log);
+         }
+         if self.fool_available(log) {
+             out.extend(
+@@ -403,6 +551,9 @@ impl InstinctAdvisor {
+                     .iter()
+                     .map(|v| json!({"character": "Fool", "game_version": v})),
+             );
++            let _ = self.fool_v0114_available(log);
++        } else if self.fool_v0114_available(log) {
++            out.push(json!({"character": "Fool", "game_version": FOOL_V0114_GAME_VERSION}));
+         }
+         Value::Array(out)
+     }
+@@ -421,6 +572,8 @@ impl InstinctAdvisor {
+         t.last_screen = None;
+         t.shop_removal = None;
+         t.event_track = None;
++        t.first_estimate = None;
++        t.last_ooc_probe = None;
+         line
+     }
+ 
+@@ -482,7 +635,7 @@ impl InstinctAdvisor {
+         let t = &mut *guard;
+         let net = Self::loaded_for(t, state);
+         let _tables = tables(net.as_deref());
+-        Self::dispatch(net.as_deref(), t, state, advice_for, ctx, log)
++        Self::dispatch(net.as_deref(), t, state, advice_for, ctx, None, log)
+     }
+ 
+     /// An in-combat `card_select` on the mirror's fork, without a net load
+@@ -670,7 +823,16 @@ impl InstinctAdvisor {
+         };
+         let _tables = tables(Some(&net));
+         t.first_estimate = None;
+-        let out = Self::dispatch(Some(&net), t, state, advice_for, ctx, log);
++        t.last_ooc_probe = None;
++        let out = Self::dispatch(
++            Some(&net),
++            t,
++            state,
++            advice_for,
++            ctx,
++            Some(&self.deep_search),
++            log,
++        );
+         t.last_screen = Some(advice_for.to_string());
+         let estimate = t.first_estimate.clone();
+         drop(guard);
+@@ -700,10 +862,11 @@ impl InstinctAdvisor {
+         state: &Value,
+         advice_for: &str,
+         ctx: Context<'_>,
++        deep: Option<&crate::deep_search::DeepSearchConfig>,
+         log: &mut Vec<(&'static str, String)>,
+     ) -> Result<Value, InstinctError> {
+         match advice_for {
+-            "combat_action" => return Self::advise_combat(net, t, state, ctx, log),
++            "combat_action" => return Self::advise_combat(net, t, state, ctx, deep, log),
+             "map_select" => {
+                 // The session's cached act graph, when the message omits it.
+                 let patched = ctx
+@@ -832,7 +995,26 @@ impl InstinctAdvisor {
+                 ))
+             }
+         };
+-        Ok(out?)
++        let ooc_probe = ev.inner.last_ooc_probe.take();
++        let mut advice = out?;
++        if let Some((p1, p2)) = ooc_probe {
++            if let Some(alt_label) = advice
++                .get("options")
++                .and_then(Value::as_array)
++                .and_then(|opts| opts.get(1))
++                .and_then(|o| o.get("label"))
++                .and_then(Value::as_str)
++                .filter(|s| !s.is_empty())
++            {
++                let suffix = crate::deep_search::format_ooc_rationale(p1, p2, alt_label);
++                let note = advice
++                    .as_object()
++                    .and_then(|m| m.get("note"))
++                    .map_or_else(String::new, py::str_of);
++                advice["note"] = json!(format!("{note}{suffix}"));
++            }
++        }
++        Ok(advice)
+     }
+ 
+     /// A `combat_action` board: the student stands in the fight the search
+@@ -842,6 +1024,7 @@ impl InstinctAdvisor {
+         t: &mut Inner,
+         state: &Value,
+         ctx: Context<'_>,
++        deep: Option<&crate::deep_search::DeepSearchConfig>,
+         log: &mut Vec<(&'static str, String)>,
+     ) -> Result<Value, InstinctError> {
+         let (mut rm, _notes) = graft::graft_run(state, engine_game_version(state))?;
+@@ -854,8 +1037,8 @@ impl InstinctAdvisor {
+         let cfg = ctx.cfg.unwrap_or(&default_cfg);
+         let mut lines = Vec::new();
+         let (driver, cache) = t.driver_for(state, i64::from(rm.seed));
+-        let out = instinct_combat::advise_combat(
+-            net, driver, cache, &mut rm, state, cfg, ctx.mirror, &mut lines,
++        let out = instinct_combat::advise_combat_with_deep(
++            net, driver, cache, &mut rm, state, cfg, ctx.mirror, deep, &mut lines,
+         );
+         let out = match out {
+             Ok(o) => o,
+diff --git a/sts2-rs/crates/sts2-advisor/src/instinct_combat.rs b/sts2-rs/crates/sts2-advisor/src/instinct_combat.rs
+index 875785a..b6ca41f 100644
+--- a/sts2-rs/crates/sts2-advisor/src/instinct_combat.rs
++++ b/sts2-rs/crates/sts2-advisor/src/instinct_combat.rs
+@@ -217,6 +217,23 @@ pub fn advise_combat(
+     cfg: &RecommendConfig,
+     mirror: Option<&mut AdvisorMirror>,
+     log: &mut Vec<String>,
++) -> Result<InstinctCombat, InstinctCombatError> {
++    advise_combat_with_deep(net, driver, cache, rm, state, cfg, mirror, None, log)
++}
++
++/// As [`advise_combat`], optionally running PC multi-threaded paired combat
++/// rollout lookahead (`deep`) on close combat decisions.
++#[allow(clippy::too_many_arguments)]
++pub fn advise_combat_with_deep(
++    net: &E2eNet,
++    driver: &mut Driver,
++    cache: &TokCache,
++    rm: &mut RunManager,
++    state: &Value,
++    cfg: &RecommendConfig,
++    mirror: Option<&mut AdvisorMirror>,
++    deep: Option<&crate::deep_search::DeepSearchConfig>,
++    log: &mut Vec<String>,
+ ) -> Result<InstinctCombat, InstinctCombatError> {
+     let (fight, wire, remap) = combat_fight_remapped(state, cfg, mirror)?;
+     if let Some(pairs) = remap {
+@@ -229,10 +246,42 @@ pub fn advise_combat(
+         log.push(note);
+     }
+     let expect = ["COMBAT_TURN".to_string(), "COMBAT_CHOICE".to_string()];
+-    let Evaluated { pick, estimate } =
++    let Evaluated { mut pick, estimate } =
+         evaluate(net, driver, cache, rm, &expect).map_err(InstinctCombatError::Unavailable)?;
++
++    let p_fight_now = estimate
++        .as_ref()
++        .and_then(|e| e.get("p_fight"))
++        .and_then(Value::as_f64);
++    let deep_res = deep.and_then(|dcfg| {
++        crate::deep_search::refine_combat(
++            net,
++            driver,
++            cache,
++            rm,
++            &pick.probs,
++            pick.best,
++            p_fight_now,
++            dcfg,
++        )
++    });
++    if let Some(res) = &deep_res {
++        if res.overridden {
++            log.push(format!(
++                "instinct: deep override class {} -> {} (z={:.2}, {}x, {:.0}ms)",
++                res.top_class, res.best_class, res.z_score, res.rollouts_run, res.wall_ms
++            ));
++            pick.best = res.best_class;
++        }
++    }
++
+     let mut advice = instinct_combat_advice(&pick, state, &wire, &targets)
+         .map_err(InstinctCombatError::Unavailable)?;
++
++    if let Some(res) = &deep_res {
++        annotate_deep_combat(&mut advice, &pick, &wire, &targets, res);
++    }
++
+     let best = get(&advice, "best").clone();
+     // A drawing must never cost the advice.
+     let mut plan_failed = None;
+@@ -248,6 +297,82 @@ pub fn advise_combat(
+     })
+ }
+ 
++/// Attach per-candidate `hp_mean` and comparative rationale from `res` onto
++/// `advice` (promoting an overridden best move to index 0 of `options`).
++fn annotate_deep_combat(
++    advice: &mut Value,
++    pick: &crate::instinct::Pick,
++    wire: &Value,
++    targets: &BoardTargets,
++    res: &crate::deep_search::DeepSearchResult,
++) {
++    use crate::combat_advice::stable_idx_for_action;
++    use crate::py;
++
++    let hand = py::list(py::get(wire, "deck"), "hand");
++    let mut class_keys: Vec<(usize, i64, Option<i64>, Option<i64>)> = Vec::new();
++    for cls in py::list(&pick.decision, "classes") {
++        let ci = usize::try_from(py::int_of(py::get(cls, "class"))).unwrap_or(usize::MAX);
++        if !res.stats.iter().any(|s| s.class == ci) {
++            continue;
++        }
++        let Some(action) = py::as_list(py::get(cls, "actions"))
++            .first()
++            .filter(|a| a.is_object())
++            .and_then(|a| targets.board_action(a))
++        else {
++            continue;
++        };
++        if let Ok(sidx) = stable_idx_for_action(&action, hand) {
++            let tidx = py::get(&action, "target_index").as_i64();
++            let aidx = py::get(&action, "ally_index").as_i64();
++            class_keys.push((ci, sidx, tidx, aidx));
++        }
++    }
++
++    if let Some(opts) = advice.get_mut("options").and_then(Value::as_array_mut) {
++        for opt in opts.iter_mut() {
++            let sidx = py::int_of(py::get(opt, "stable_idx"));
++            let tidx = py::get(opt, "target_index").as_i64();
++            let aidx = py::get(opt, "ally_index").as_i64();
++            if let Some((ci, _, _, _)) = class_keys
++                .iter()
++                .find(|(_, s, t, a)| *s == sidx && *t == tidx && *a == aidx)
++            {
++                if let Some(st) = res.stats.iter().find(|s| s.class == *ci) {
++                    if let Some(obj) = opt.as_object_mut() {
++                        obj.insert("hp_mean".into(), json!(py::round(st.mean_hp_after, 1)));
++                        obj.insert("deep_fight_wr".into(), json!(py::round(st.fight_wr, 4)));
++                    }
++                }
++            }
++        }
++        if res.overridden {
++            if let Some(pos) = opts
++                .iter()
++                .position(|o| py::truthy(py::get(o, "is_best")))
++            {
++                if pos > 0 {
++                    let best_opt = opts.remove(pos);
++                    opts.insert(0, best_opt);
++                }
++            }
++        }
++    }
++
++    let best_label = advice
++        .get("best")
++        .and_then(|b| b.get("label"))
++        .and_then(Value::as_str)
++        .unwrap_or("");
++    let suffix = crate::deep_search::format_combat_rationale(res, best_label);
++    let note = advice
++        .get("note")
++        .and_then(Value::as_str)
++        .unwrap_or_default();
++    advice["note"] = json!(format!("{note}{suffix}"));
++}
++
+ fn apply_kind(name: &str) -> ApplyKind {
+     if name == "combat" {
+         ApplyKind::Combat
+diff --git a/sts2-rs/crates/sts2-advisor/src/lib.rs b/sts2-rs/crates/sts2-advisor/src/lib.rs
+index c8de3d3..1bf0fab 100644
+--- a/sts2-rs/crates/sts2-advisor/src/lib.rs
++++ b/sts2-rs/crates/sts2-advisor/src/lib.rs
+@@ -33,6 +33,7 @@ pub mod combat_mirror;
+ pub mod control;
+ pub mod coop;
+ pub mod crystal_sphere;
++pub mod deep_search;
+ pub mod display_names;
+ pub mod graft;
+ pub mod hand_select;
+diff --git a/sts2-rs/crates/sts2-advisor/src/serve.rs b/sts2-rs/crates/sts2-advisor/src/serve.rs
+index 1cfe7a1..b1ebe34 100644
+--- a/sts2-rs/crates/sts2-advisor/src/serve.rs
++++ b/sts2-rs/crates/sts2-advisor/src/serve.rs
+@@ -410,6 +410,8 @@ pub struct Settings {
+     pub inline_coach: bool,
+     /// Where the mirror's divergence records go (`None`: nowhere).
+     pub divergence_log: Option<PathBuf>,
++    /// PC multi-threaded combat lookahead search (`rollouts == 0`: off).
++    pub deep_search: crate::deep_search::DeepSearchConfig,
+ }
+ 
+ impl Default for Settings {
+@@ -425,6 +427,7 @@ impl Default for Settings {
+             no_mirror: false,
+             inline_coach: false,
+             divergence_log: None,
++            deep_search: crate::deep_search::DeepSearchConfig::default(),
+         }
+     }
+ }
+diff --git a/sts2-rs/crates/sts2-e2e/src/net.rs b/sts2-rs/crates/sts2-e2e/src/net.rs
+index 445e588..5b4fbf3 100644
+--- a/sts2-rs/crates/sts2-e2e/src/net.rs
++++ b/sts2-rs/crates/sts2-e2e/src/net.rs
+@@ -635,7 +635,7 @@ impl E2eNet {
+ 
+     /// The forward: `(logits, h_STATE)`, `h_STATE` being the final-normed
+     /// RUNCTX output (`[dim]`).
+-    fn forward_row(&self, row: &PolicyRow) -> Result<(Vec<f32>, Vec<f32>), String> {
++    pub fn forward_row(&self, row: &PolicyRow) -> Result<(Vec<f32>, Vec<f32>), String> {
+         let l = &self.header.layout;
+         let d = self.d;
+         let nt = row.sec.len();

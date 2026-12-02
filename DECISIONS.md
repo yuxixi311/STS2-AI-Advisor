@@ -1,0 +1,112 @@
+# Architectural Decisions (DECISIONS.md)
+
+Durable decisions for **STS2-AI-Advisor**. Update existing entries when superseded rather than appending duplicate history.
+
+---
+
+## DEC-01: Route A with MIT Open-Source Base (`tfriedel/spire-mentor`) — Confirmed (2026-12-01)
+
+**Decision:** Build on top of `tfriedel/spire-mentor` (MIT License) rather than writing an external memory reader, an MCP-driven training loop, or a from-scratch simulator.
+
+**Rationale:**
+- *Slay the Spire 2* runs on Godot 4.5+ / C# (.NET 9, `sts2.dll`) with native `mods/` loading. In-process C# Harmony hooks read exact game objects with zero pointer-offset fragility and work identically on Windows and Linux.
+- Training win-rate-maximizing RL policies requires billions of decisions; driving the live Godot client via MCP is 4–5 orders of magnitude too slow. `spire-mentor`'s Rust engine (`sts2-rs`) runs ~1,500×–2,400× faster than headless game logic with 99.4%–100% verified parity.
+- `spire-mentor` already ships MIT-licensed Instinct neural networks (A10 win rates: Ironclad 79.9%–81.4%, Silent 60.8%, Necrobinder 52.8%, The Fool 59.4%), chance-node MCTS fallback, a pure-Rust zero-Python runtime binary (`SimAdvisor`), Simplified Chinese localization (`ZhText.*.cs`, `localization_zhs`), and Advisor + Autopilot + Rewind mod foundations.
+
+**Consequences:**
+- Engineering effort focuses on high-leverage customization: GPU-accelerated evaluation/fine-tuning for target characters, enhanced pre-decision Chinese win-rate reasoning, seamless Advisor/Autopilot UX, and native SteamOS Linux + gamepad adaptation for Steam Deck.
+- Must respect upstream MIT license and keep upstream changes cleanly tracked or patch-separated.
+
+**Alternatives considered:**
+- *External process memory scanning + MCP live training:* Rejected due to patch fragility, inability to reconstruct hidden/nested game objects reliably, and unviable training throughput.
+- *LLM-only advisor (`STS2MCP` + API/local LLM):* Rejected as primary engine because LLMs make arithmetic/lethal errors, cannot guarantee win-probability optimality, and fail offline/low-latency Steam Deck constraints. (May still be considered optionally for post-run offline review.)
+- *From-scratch Rust simulator + RL from zero:* Rejected because re-implementing 580+ cards, 297+ relics, 121+ monsters, and 69+ events duplicates ~360k lines of audited MIT Rust code without advancing the user's goal.
+
+---
+
+## DEC-02: Target Branch (`public-beta`) & 4 Priority Characters — Confirmed (2026-12-01)
+
+**Decision:** Align development and evaluation to Steam's **`public-beta` branch (`v0.113.0` / `v0.114.0+`)** covering **4 characters**: **Ironclad (铁甲战士)**, **Silent (静默猎手)**, **Necrobinder (亡灵契约师)**, and **The Fool (愚者)**. Keep `v0.111.1` stable compatibility where upstream `SimGameApi` already provides it.
+
+**Rationale:**
+- The user explicitly chose Option B to include **The Fool (愚者)**, which was introduced in `v0.113.0` beta and rebalanced in `v0.114.0` beta (absent in `v0.111.1` stable).
+- Upstream `SpireMentor.dll` already supports `v0.111.1`, `v0.113.0`, and `v0.114.0` in a single assembly, and `sts2-advisor` already models `v0.114.0` rules (noting that `fool_e2e_d850_ema0996.e2ew` was trained on `v0.113.0` and treats brand-new `v0.114.0` Fool cards as unknown until fine-tuned).
+
+**Consequences:**
+- Real-game verification of The Fool requires Steam on the test PC to be switched to the `public-beta` branch.
+- Fine-tuning `fool_e2e_d850_ema0996.pt` (and potentially `Necrobinder` / `Silent`) on `v0.114.0` rules on the GPU PC is a high-value optimization opportunity.
+
+**Alternatives considered:**
+- *Option A (stay on `v0.111.1` stable, 3 characters without The Fool):* Rejected by user in favor of Option B.
+
+---
+
+## DEC-03: Dual-Mode Parallel Support & Win-Rate Maximization Stack — Confirmed (2026-12-01)
+
+**Decision:** Support both **Advisor Mode (参谋模式)** and **Autopilot Mode (自动代打模式)** in parallel, anchored on maximizing full-run win probability `P(Win)`:
+1. Leverage Instinct `.e2ew` networks (including evaluating/wiring the stronger 81.4% A10 specialist `ironclad_e2e_d9000_ema0999.e2ew` alongside `allchar_e2e_d4500_ema0999.e2ew` and `fool_e2e_d850_ema0996.e2ew`).
+2. Keep MCTS search (chance-node combat lookahead) + PPO/Instinct value estimates available for high-stakes verification, combat blunder detection, and comparative reasoning.
+3. Enhance in-game pre-decision Chinese reasoning so players see *why* the top recommendation maximizes `P(Win)` (e.g., `Δ胜率`, expected HP delta, lethal/survival comparison, route value) rather than opaque rankings alone.
+
+**Rationale:**
+- User explicitly requires both Advisor and Autopilot modes, with every recommendation justified by win-probability maximization.
+- Instinct alone already beats the legacy search+PPO agent dramatically on A10 (81.4% vs 21.2% on Ironclad), while MCTS/rollout probes remain essential for explaining concrete HP/lethal trade-offs and covering any unsupported/edge states.
+
+**Consequences:**
+- Custom enhancements must not slow down single-decision latency past ~500 ms on Steam Deck CPU or break Autopilot's zero-stall guarantees.
+
+---
+
+## DEC-04: Three-Stage Multi-Machine Rollout & Native SteamOS Linux Target — Confirmed (2026-12-01)
+
+**Decision:** Execute development and verification in three strict stages:
+1. **Stage 1 (GPU Windows PC — primary dev & PC acceptance):** Full toolchain build (`SpireMentor.dll` + `SimAdvisor.exe`), baseline benchmark across all 4 characters, custom features (Ironclad specialist net / Chinese win-rate reasoning / UX polish / optional GPU fine-tuning on `v0.114.0` Fool & Necrobinder), and live PC acceptance (Advisor + Autopilot).
+2. **Stage 2 (No-GPU Laptop Windows PC — portable PC validation):** Deploy the packaged self-contained release zip onto the Ryzen 7 5800H / no-dGPU laptop to prove zero-Python, zero-GPU, low-latency PC execution and clean BaseLib handling.
+3. **Stage 3 (Steam Deck — native SteamOS Linux delivery):** Build `SimAdvisor-linux-x64` (mindful of glibc compatibility — prefer glibc <= SteamOS 3.x or static/compatible Linux build environment), bundle alongside `SimAdvisor.exe` in `mods/SpireMentor/SimAdvisor/`, and add Steam Deck gamepad / 1280×800 Gaming Mode UX controls (no physical `F1–F10` keyboard required).
+
+**Rationale:**
+- Current laptop has no dedicated GPU and only 11.2 GB free on C: drive, making heavy compilation and GPU fine-tuning slow/constrained.
+- User has a second Windows PC with a dedicated GPU and *Slay the Spire 2* installed, wants PC acceptance first, then laptop verification, then native SteamOS Linux on Steam Deck.
+- Upstream `AdvisorChild.cs` and `SimAdvisorProcess.cs` already support auto-launching `SimAdvisor-linux-x64` with `--exit-with-parent` on native Linux.
+
+**Consequences:**
+- The final mod package can be **one unified folder/zip** containing `SpireMentor.dll` + `SimAdvisor/SimAdvisor.exe` + `SimAdvisor/SimAdvisor-linux-x64` + shared `.e2ew`/`.onnx`/`localization_zhs` data, working identically on Windows and native SteamOS Linux.
+- Beware WSL2 Ubuntu 26.04's `glibc 2.43` when building `SimAdvisor-linux-x64` for Steam Deck (SteamOS glibc may be older, e.g., 2.38–2.40); compile the Linux binary inside a container/toolchain with older glibc (e.g., Ubuntu 22.04 / Debian 12 / `zigbuild` targeting `glibc 2.31` or `musl`).
+
+---
+
+## DEC-05: GPU PC Enhanced Upgrades (Win Probe + Dual-Tier Search + `v0.114.0` GPU Fine-Tuning) — Confirmed (2026-12-02)
+
+**Decision:** Leverage the primary Windows PC's **RTX 4070 Ti (12 GB VRAM) + Intel Core i5-13600KF (14C/20T) + 32 GB RAM** to promote three high-leverage upgrades into the formal roadmap (after Phase 1/2 baseline & live PC acceptance):
+1. **Upgrade A — Embedded Win Probe (`probe` inside `.e2ew`):** Download the matching `.pt` checkpoints, run `ppo.e2e.probe collect` + `fit` on 20 threads + RTX 4070 Ti, and re-export `.e2ew` weights with `--probe` so `SimAdvisor` natively outputs zero-latency `P(Win)`, `P(Fight)`, and `hp_loss` quantiles (`q10`–`q90`) — feeding quantitative `Δ胜率` / `Δ预期掉血` directly into Chinese pre-decision reasoning across all three target devices (GPU PC, no-GPU laptop, Steam Deck).
+2. **Upgrade B — Dual-Tier Decision Engine (Fast vs. PC Deep Lookahead):** Keep the <20 ms pure Instinct (+ Win Probe) fast tier as the universal/handheld default, and add an optional **PC Deep Advisor tier** that automatically dispatches 12–16 CPU threads of Instinct-guided Monte Carlo rollouts / high-budget MCTS verification on high-stakes or close-margin decisions (close Top-1 vs Top-2, elites/bosses, critical card picks / route forks).
+3. **Upgrade C — RTX 4070 Ti GPU Fine-Tuning (`v0.114.0` Fool + Weak-Character Boost):** Formally run GPU fine-tuning from `.pt` checkpoints on `v0.114.0` rules — prioritizing **The Fool** (upgrading `fool_e2e_d850` from `v0.113.0` to full `v0.114.0` card/balance coverage) and **Necrobinder** (52.8% A10 baseline), exporting updated `.e2ew` weights only when strictly beating baseline on held-out seeds.
+
+**Rationale:**
+- Inspection of all 3 bundled `.e2ew` headers confirmed `probe: None`, even though upstream `sts2-e2e`, `sts2-advisor`, and `InstinctEstimateText.cs` already implement full probe inference and HUD rendering.
+- Upgrades A and C compile into ~21 MB `.e2ew` weights, delivering zero-runtime-overhead gains to the no-GPU laptop and Steam Deck too.
+- Upgrade B exploits 13600KF's 20 threads specifically when playing on the primary PC without compromising handheld battery/latency.
+
+**Consequences:**
+- Phase 1 & Phase 2 remain unchanged (build native stack, verify `SimAdvisor.exe --smoke`, measure 4-character `v0.114.0` baselines, complete PC live acceptance first).
+- Local LLM inference remains explicitly excluded from real-time move decisions (may only be considered later as an optional offline post-run narrator).
+
+---
+
+## DEC-06: Phase 3 Empirical Decisions — Specialist Routing, Zero-Bias Survival Search & Multi-Ascension Probes — Verified (2026-12-02)
+
+**Decision:**
+1. **Promote three RTX 4070 Ti `v0.114.0` specialists into `InstinctAdvisor` (`instinct_advisor.rs`):** `silent_v0114.e2ew` (`63.3%` 300-seed paired / `64.7%` 340-seed A10 vs `62.0%` baseline), `necro_v0114.e2ew` (`56.0%` 300-seed paired / `58.0%` 250-seed A10 vs `54.3%` baseline), and `fool_v0114.e2ew` (`27.3%` 300-seed paired A10 vs `23.3%` baseline, `44.2%` A9, `73.3%` A8, `93.3%` A0).
+2. **Keep `allchar_e2e_d4500_ema0999.e2ew` for Ironclad instead of wiring `ironclad_e2e_d9000_ema0999.e2ew`:** On 250 identical `v0.114.0` A10 seeds, `allchar_e2e_d4500` scored `78.0%` (195/250; `76.3%` on 300 seeds) while `ironclad_d9000` scored `74.4%` (186/250) because `ironclad_d9000` lacks the `ooc-potion` fill flag.
+3. **Replace 1-turn Win-Probe-leaf lookahead with Danger-Triggered Survival Search (`deep_search.rs`):** 1-turn Win-Probe override caused `-6.0pp` Goodhart regression on Ironclad (`82% → 76%`); switching to pure ground-truth fight survival triggered only when `p_fight < 0.85` (`N = 16`, `z = 2.0`, auto-enabled on `>= 12` cores) achieved `198/300` vs `198/300` (`±0.0pp` zero regression) while preserving fast <20 ms turns on ~98% of combat decisions.
+4. **Embed multi-ascension Win Probes (`A0–A10`) in all 5 shipped `.e2ew` weights:** All 5 models (`allchar`, `fool_v0113`, `fool_v0114`, `necro_v0114`, `silent_v0114`) ship with calibrated GPU-fitted `e2e-probe/1` probes (`fight_auc = 0.93–0.99`, `hp_mae = 3.38–6.08 HP`). See `docs/phase3_results.md` for full evidence.
+
+---
+
+### DEC-07: Necrobinder Run 3 Promotion (`61.0%` A10), Fool Training Stop, & Portable GitHub + SteamOS CI Delivery (`2026-12-03`)
+
+**Decision:**
+1. **Promote Necrobinder Run 3 (`necro_r3_59.2M_ema0996.e2ew` + 7-asc Win Probe) as `necro_v0114.e2ew`:** Trained 900 iterations (59.23M Run 3 decisions / ~76M total Necro steps) on `95% A10 / 5% A9` with `85%` full runs + `15%` Act 2/Act 3 Double Boss practice and `--forced p=0.03`. Achieved **`61.0%` (183/300)** on the exact 300-seed paired A10 benchmark vs `54.3%` (163/300) baseline (**+6.7pp**, winning all 3 seed blocks: `66.0%`/`58.0%`/`60.0%`; `58.6%` across 350 seeds including the extra 50-seed probe tail) while boosting A0–A9 (`A0 99%`, `A3 98%`, `A5 96%`, `A7 98%`, `A8 88%`, `A9 67%`) and calibrating `hp_mae_q50 = 3.38 HP` / `run_ece = 0.0274`.
+2. **Stop further Fool A10 training (user Option 1):** Keep promoted `fool_v0114.e2ew` (`27.3%` A10 / `73.3%` A8 / `93.3%` A0, `+4.0pp` over baseline). All three focus characters (**Ironclad `76.3%`**, **Silent `63.3%`**, **Necrobinder `61.0%`**) exceed the 60% A10 target.
+3. **Clean Patch-Based Git Repo + GitHub Release Binary Distribution + `ubuntu-22.04` SteamOS CI:** Keep Git history strictly source/patches/scripts/docs (`patches/spire-mentor-v0114.patch` + `patches/overlay/` pinned to upstream `7d6d9e9`, zero >50 MiB blobs, zero Mega Crit assets). Ship prebuilt self-contained bundles (`STS2-AI-Advisor-v0.114.0-win64.zip`, `SimAdvisor-linux-x64`, and dual-mode `STS2-AI-Advisor-v0.114.0-steamos.zip`) via GitHub Release `v0.114.0-release`, with SteamOS native x64 built and smoke-tested on `ubuntu-22.04` (`glibc 2.35` gate) via `.github/workflows/build-steamos.yml`.
+4. **Steam Deck Gamepad Support (`SimGamepad.cs`):** Implement `L3` hold-chord gamepad shortcuts using built-in `Godot.Timer` composition (no `Godot.Node` subclassing) inside single cross-platform `SpireMentor.dll`, plus 1280×800 Help panel vertical clamping.
