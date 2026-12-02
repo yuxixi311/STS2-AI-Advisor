@@ -94,12 +94,22 @@ Gamepad / Steam Deck Controls (Hold L3 [Left Stick Press] + button):
 "@
 [System.IO.File]::WriteAllText((Join-Path $staging "README-INSTALL.txt"), $readmeText, (New-Object System.Text.UTF8Encoding($false)))
 
-Write-Host "[3/5] Compressing release archive..." -ForegroundColor Yellow
+Write-Host "[3/5] Compressing release archive (POSIX '/' zip entries via Python zipfile)..." -ForegroundColor Yellow
 $relDir = New-Item -ItemType Directory -Force -Path (Join-Path $root "releases")
 $zipName = "STS2-AI-Advisor-$VersionTag-win64.zip"
 $zipPath = Join-Path $relDir $zipName
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $zipPath -CompressionLevel Optimal
+& $py -c @"
+import pathlib, zipfile
+staging = pathlib.Path(r'$staging')
+zip_path = pathlib.Path(r'$zipPath')
+with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for p in sorted(staging.rglob('*')):
+        if p.is_file():
+            arc = p.relative_to(staging).as_posix()
+            zf.write(p, arc)
+"@
+if ($LASTEXITCODE -ne 0) { throw "Python zipfile compression failed" }
 
 $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
 $shaFile = Join-Path $relDir "SHA256SUMS-win64.txt"

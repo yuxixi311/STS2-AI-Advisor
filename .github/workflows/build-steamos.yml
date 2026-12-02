@@ -47,6 +47,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: upstream/spire-mentor/sts2-rs
+          cache-on-failure: true
 
       - name: Verify Clippy clean on modified crates
         working-directory: upstream/spire-mentor/sts2-rs
@@ -86,7 +87,7 @@ jobs:
             gh release download "$RELEASE_TAG" \
               --pattern "STS2-AI-Advisor-v0.114.0-win64.zip" \
               --dir work-smoke --clobber
-            unzip -q work-smoke/STS2-AI-Advisor-v0.114.0-win64.zip -d work-smoke/bundle
+            python3 -m zipfile -e work-smoke/STS2-AI-Advisor-v0.114.0-win64.zip work-smoke/bundle
 
             cp dist-steamos/SimAdvisor-linux-x64 work-smoke/bundle/mods/SpireMentor/SimAdvisor/SimAdvisor-linux-x64
             chmod +x work-smoke/bundle/mods/SpireMentor/SimAdvisor/SimAdvisor-linux-x64
