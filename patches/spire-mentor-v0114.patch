@@ -966,3 +966,64 @@ index 445e588..5b4fbf3 100644
          let l = &self.header.layout;
          let d = self.d;
          let nt = row.sec.len();
+diff --git a/sts2-rs/crates/sts2-advisor/src/graft.rs b/sts2-rs/crates/sts2-advisor/src/graft.rs
+index 4c5363f..2c8a321 100644
+--- a/sts2-rs/crates/sts2-advisor/src/graft.rs
++++ b/sts2-rs/crates/sts2-advisor/src/graft.rs
+@@ -1206,4 +1206,20 @@ pub(crate) mod tests {
+         let e = graft_run(&msg, "v0.111.0").unwrap_err();
+         assert!(matches!(e, GraftError::Unavailable(m) if m.contains("act map")));
+     }
++
++    #[test]
++    fn fool_v0114_run_grafts_cleanly() {
++        let mut msg = seedless_message(&screen_map(&reference_run(1)), 1);
++        msg["run_state"]["character"] = json!("FOOL");
++        msg["run_state"]["master_deck"] = json!([
++            {"id": "STRIKE_FOOL"},
++            {"id": "DEFEND_FOOL"},
++            {"id": "FOOLISH_SHOT"},
++        ]);
++        msg["run_state"]["relics"] = json!([{"id": "SONG_BOW"}]);
++        let (rm, notes) = graft_run(&msg, "v0.114.0").expect("Fool v0.114.0 graft");
++        assert_eq!(rm.run_state.master_deck.len(), 3, "{notes:?}");
++        assert_eq!(rm.run_state.relics.len(), 1, "{notes:?}");
++        assert!(notes.iter().all(|n| !n.contains("left out")), "{notes:?}");
++    }
+ }
+diff --git a/sts2-rs/crates/sts2-workbench/src/state_import.rs b/sts2-rs/crates/sts2-workbench/src/state_import.rs
+index a1ac4d6..335d629 100644
+--- a/sts2-rs/crates/sts2-workbench/src/state_import.rs
++++ b/sts2-rs/crates/sts2-workbench/src/state_import.rs
+@@ -90,6 +90,7 @@ const CHARACTER_ID_TO_DISPLAY: &[(&str, &str)] = &[
+     ("DEFECT", "Defect"),
+     ("NECROBINDER", "Necrobinder"),
+     ("REGENT", "Regent"),
++    ("FOOL", "Fool"),
+ ];
+ 
+ fn character_display_name(character_id: &str) -> Option<&'static str> {
+@@ -964,4 +965,23 @@ mod tests {
+         assert!(imp.warnings.iter().any(|w| w.contains("deck card(s)")));
+         assert!(imp.warnings.iter().any(|w| w.contains("relic(s)")));
+     }
++
++    #[test]
++    fn fool_character_snapshot_accepted() {
++        let mut msg = wire();
++        msg["run_state"]["character"] = json!("FOOL");
++        msg["run_state"]["master_deck"] = json!([
++            {"id": "STRIKE_FOOL"},
++            {"id": "DEFEND_FOOL"},
++            {"id": "FOOLISH_SHOT"},
++        ]);
++        msg["run_state"]["relics"] = json!([{"id": "SONG_BOW"}]);
++        let mut warnings = Vec::new();
++        let snap = run_snapshot(msg.as_object().unwrap(), &mut warnings).unwrap();
++        assert_eq!(snap.character, "Fool");
++        assert_eq!(snap.character_id, "FOOL");
++        assert_eq!(snap.deck.len(), 3, "{warnings:?}");
++        assert_eq!(snap.relics.len(), 1, "{warnings:?}");
++        assert!(warnings.iter().all(|w| !w.contains("left out")), "{warnings:?}");
++    }
+ }

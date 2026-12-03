@@ -161,22 +161,35 @@ try {
             Select-Object -First 1
     }
     $localBaseLibDir = Join-Path $modsRoot "BaseLib"
+    $backupRoot = Join-Path $resolvedGameDir "mods_backup"
+    $looseBaseLib = @("BaseLib.dll", "BaseLib.json", "BaseLib.pck") |
+        ForEach-Object { Join-Path $modsRoot $_ } |
+        Where-Object { Test-Path $_ }
     if ($workshopBaseLib) {
         $wsVer = (Get-Content $workshopBaseLib.FullName -Raw | ConvertFrom-Json).version
-        Write-Host "    Found Steam Workshop BaseLib v$wsVer ($($workshopBaseLib.DirectoryName))" -ForegroundColor Green
+        Write-Host "    Found Steam Workshop BaseLib $wsVer ($($workshopBaseLib.DirectoryName))" -ForegroundColor Green
+        if ($looseBaseLib.Count -gt 0) {
+            $looseJson = Join-Path $modsRoot "BaseLib.json"
+            $looseVer = if (Test-Path $looseJson) { (Get-Content $looseJson -Raw | ConvertFrom-Json).version } else { "unknown" }
+            $backupDir = Join-Path $backupRoot ("BaseLib-loose-" + $looseVer + "-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+            New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+            foreach ($f in $looseBaseLib) { Move-Item $f $backupDir -Force }
+            Write-Warning "Moved loose local mods\BaseLib.* ($looseVer) outside mods\ to $backupDir so Workshop BaseLib $wsVer is not shadowed!"
+        }
         if (Test-Path $localBaseLibDir) {
             $localJson = Join-Path $localBaseLibDir "BaseLib.json"
             $localVer = if (Test-Path $localJson) { (Get-Content $localJson -Raw | ConvertFrom-Json).version } else { "unknown" }
             if ($localVer -ne $wsVer) {
-                $backupDir = Join-Path $modsRoot ("BaseLib.shadow-backup-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+                New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
+                $backupDir = Join-Path $backupRoot ("BaseLib-" + $localVer + "-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
                 Move-Item $localBaseLibDir $backupDir
-                Write-Warning "Moved older local mods\BaseLib (v$localVer) to $backupDir so Workshop BaseLib v$wsVer is not shadowed!"
+                Write-Warning "Moved older local mods\BaseLib ($localVer) outside mods\ to $backupDir so Workshop BaseLib $wsVer is not shadowed!"
             }
         }
     } elseif (Test-Path (Join-Path $localBaseLibDir "BaseLib.dll")) {
         $localJson = Join-Path $localBaseLibDir "BaseLib.json"
         $localVer = if (Test-Path $localJson) { (Get-Content $localJson -Raw | ConvertFrom-Json).version } else { "unknown" }
-        Write-Host "    Found local mods\BaseLib v$localVer" -ForegroundColor Green
+        Write-Host "    Found local mods\BaseLib $localVer" -ForegroundColor Green
     } else {
         Write-Warning "BaseLib (>= 3.4.7) was NOT detected in Steam Workshop or mods\BaseLib! Please subscribe to 'BaseLib' on the Slay the Spire 2 Steam Workshop before launching the game."
     }
@@ -199,8 +212,8 @@ try {
     Write-Host ""
     Write-Host "=== INSTALLATION COMPLETE ===" -ForegroundColor Cyan
     Write-Host "Installed: $dstMod"
-    Write-Host "Hotkeys:   F1 = Help | F8 = Toggle AI Coach | F6 = AI 1 Step | F7 = Autoplay | F9 = Auto-Battle"
-    Write-Host "Gamepad:   Hold L3 + Y (Toggle AI) | L3 + A (1 Step) | L3 + X (Autoplay) | L3 + B (Auto-Battle) | L3 + Menu (Help)"
+    Write-Host "Hotkeys:   F1 = Help | F8 = Toggle AI | F6 = AI 1 Step | F7 = Autoplay | Shift+F7 = Auto-Battle | F9/F10 = Speed"
+    Write-Host "Gamepad:   Hold L3 + D-Pad Left(AI) / Up(1 Step) / Right(Autoplay) / Down(Auto-Battle) | L3 + R3(HUD) / L1-R1(Speed) / Y(Peek) / X(Hide) / B(Undo) / View(Help)"
 } finally {
     if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue }
 }

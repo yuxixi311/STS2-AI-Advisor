@@ -1,10 +1,10 @@
-name: Build SteamOS Native Advisor (glibc 2.35)
+name: Build Dual-OS Native Advisors (Win64 + SteamOS glibc 2.35)
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "GitHub Release tag to smoke-test against and attach SteamOS artifacts"
+        description: "GitHub Release tag to smoke-test against and attach Win64 & SteamOS artifacts"
         required: false
         default: "v0.114.0-release"
   push:
@@ -22,6 +22,85 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  build-win64:
+    name: Build SimAdvisor.exe (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout STS2-AI-Advisor
+        uses: actions/checkout@v5
+
+      - name: Clone pinned upstream spire-mentor & apply v0.114.0 patches
+        shell: pwsh
+        run: |
+          python scripts/apply_patches.py --target upstream/spire-mentor --clone
+          git -C upstream/spire-mentor status --short
+
+      - name: Setup Rust 1.99.1
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: clippy
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: upstream/spire-mentor/sts2-rs
+          cache-on-failure: true
+
+      - name: Verify Clippy & Fool graft/snapshot unit tests
+        shell: pwsh
+        working-directory: upstream/spire-mentor/sts2-rs
+        run: |
+          cargo clippy -p sts2-workbench -p sts2-e2e -p sts2-advisor -p sim-advisor --all-targets -- -D warnings
+          cargo test -p sts2-workbench --lib state_import::tests::fool_character_snapshot_accepted
+          cargo test -p sts2-advisor --lib graft::tests::fool_v0114_run_grafts_cleanly
+
+      - name: Build native Release SimAdvisor (win64)
+        shell: pwsh
+        working-directory: upstream/spire-mentor/sts2-rs
+        run: cargo build --release -p sim-advisor --bin SimAdvisor
+
+      - name: Smoke-test Win64 binary, repack win64 bundle & upload to Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'v0.114.0-release' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bin = "upstream/spire-mentor/sts2-rs/target/release/SimAdvisor.exe"
+          New-Item -ItemType Directory -Force -Path dist-win64 | Out-Null
+          Copy-Item $bin dist-win64/SimAdvisor.exe -Force
+
+          gh release view $env:RELEASE_TAG | Out-Null
+          New-Item -ItemType Directory -Force -Path work-win64 | Out-Null
+          gh release download $env:RELEASE_TAG --pattern "STS2-AI-Advisor-v0.114.0-win64.zip" --dir work-win64 --clobber
+          python -m zipfile -e work-win64/STS2-AI-Advisor-v0.114.0-win64.zip work-win64/bundle
+
+          Copy-Item dist-win64/SimAdvisor.exe work-win64/bundle/mods/SpireMentor/SimAdvisor/SimAdvisor.exe -Force
+
+          Write-Host "=== Running native Windows SimAdvisor.exe --smoke ==="
+          & work-win64/bundle/mods/SpireMentor/SimAdvisor/SimAdvisor.exe --smoke
+          if ($LASTEXITCODE -ne 0) { throw "Win64 --smoke failed ($LASTEXITCODE)" }
+
+          python scripts/repack_win64_zip.py `
+            work-win64/bundle `
+            dist-win64/STS2-AI-Advisor-v0.114.0-win64.zip `
+            dist-win64/SHA256SUMS-win64.txt
+
+          gh release upload $env:RELEASE_TAG `
+            dist-win64/STS2-AI-Advisor-v0.114.0-win64.zip `
+            dist-win64/SHA256SUMS-win64.txt `
+            --clobber
+
+      - name: Upload Win64 build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: win64-simadvisor-exe
+          path: dist-win64/SimAdvisor.exe
+          retention-days: 30
+
   build-linux-x64:
     name: Build SimAdvisor-linux-x64 (ubuntu-22.04 / glibc 2.35)
     # ubuntu-22.04 ships glibc 2.35, guaranteeing native compatibility with SteamOS 3.x (Steam Deck)
@@ -49,9 +128,12 @@ jobs:
           workspaces: upstream/spire-mentor/sts2-rs
           cache-on-failure: true
 
-      - name: Verify Clippy clean on modified crates
+      - name: Verify Clippy & Fool graft/snapshot unit tests
         working-directory: upstream/spire-mentor/sts2-rs
-        run: cargo clippy -p sts2-e2e -p sts2-advisor -p sim-advisor --all-targets -- -D warnings
+        run: |
+          cargo clippy -p sts2-workbench -p sts2-e2e -p sts2-advisor -p sim-advisor --all-targets -- -D warnings
+          cargo test -p sts2-workbench --lib state_import::tests::fool_character_snapshot_accepted
+          cargo test -p sts2-advisor --lib graft::tests::fool_v0114_run_grafts_cleanly
 
       - name: Build native Release SimAdvisor (linux-x64)
         working-directory: upstream/spire-mentor/sts2-rs
@@ -75,42 +157,56 @@ jobs:
           cp "$BIN" dist-steamos/SimAdvisor-linux-x64
           chmod +x dist-steamos/SimAdvisor-linux-x64
 
-      - name: Smoke-test Linux binary with Release weights & package SteamOS bundle
+      - name: Upload Linux binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: steamos-simadvisor-bin
+          path: dist-steamos/SimAdvisor-linux-x64
+          retention-days: 30
+
+  publish-steamos:
+    name: Smoke-test & publish SteamOS dual-binary bundle
+    needs: [build-win64, build-linux-x64]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Download compiled Linux binary
+        uses: actions/download-artifact@v4
+        with:
+          name: steamos-simadvisor-bin
+          path: dist-steamos
+
+      - name: Smoke-test Linux binary with updated Win64 bundle & upload SteamOS assets
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag || 'v0.114.0-release' }}
         run: |
           set -euo pipefail
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "Found GitHub Release $RELEASE_TAG — downloading win64 bundle for end-to-end Linux smoke test..."
-            mkdir -p work-smoke
-            gh release download "$RELEASE_TAG" \
-              --pattern "STS2-AI-Advisor-v0.114.0-win64.zip" \
-              --dir work-smoke --clobber
-            python3 -m zipfile -e work-smoke/STS2-AI-Advisor-v0.114.0-win64.zip work-smoke/bundle
+          chmod +x dist-steamos/SimAdvisor-linux-x64
+          mkdir -p work-smoke
+          gh release download "$RELEASE_TAG" \
+            --pattern "STS2-AI-Advisor-v0.114.0-win64.zip" \
+            --dir work-smoke --clobber
+          python3 -m zipfile -e work-smoke/STS2-AI-Advisor-v0.114.0-win64.zip work-smoke/bundle
 
-            cp dist-steamos/SimAdvisor-linux-x64 work-smoke/bundle/mods/SpireMentor/SimAdvisor/SimAdvisor-linux-x64
-            chmod +x work-smoke/bundle/mods/SpireMentor/SimAdvisor/SimAdvisor-linux-x64
+          cp dist-steamos/SimAdvisor-linux-x64 work-smoke/bundle/mods/SpireMentor/SimAdvisor/SimAdvisor-linux-x64
+          chmod +x work-smoke/bundle/mods/SpireMentor/SimAdvisor/SimAdvisor-linux-x64
 
-            echo "=== Running native Linux SimAdvisor-linux-x64 --smoke ==="
-            work-smoke/bundle/mods/SpireMentor/SimAdvisor/SimAdvisor-linux-x64 --smoke
+          echo "=== Running native Linux SimAdvisor-linux-x64 --smoke ==="
+          work-smoke/bundle/mods/SpireMentor/SimAdvisor/SimAdvisor-linux-x64 --smoke
 
-            # Keep both SimAdvisor-linux-x64 (Native Linux) and SimAdvisor.exe (Proton fallback) so Steam Deck works in either mode!
-            (cd work-smoke/bundle && zip -qr ../../dist-steamos/STS2-AI-Advisor-v0.114.0-steamos.zip .)
-            (cd dist-steamos && sha256sum SimAdvisor-linux-x64 STS2-AI-Advisor-v0.114.0-steamos.zip > SHA256SUMS-steamos.txt)
-            cat dist-steamos/SHA256SUMS-steamos.txt
+          (cd work-smoke/bundle && zip -qr ../../dist-steamos/STS2-AI-Advisor-v0.114.0-steamos.zip .)
+          (cd dist-steamos && sha256sum SimAdvisor-linux-x64 STS2-AI-Advisor-v0.114.0-steamos.zip > SHA256SUMS-steamos.txt)
+          cat dist-steamos/SHA256SUMS-steamos.txt
 
-            echo "Uploading SteamOS artifacts to Release $RELEASE_TAG..."
-            gh release upload "$RELEASE_TAG" \
-              dist-steamos/SimAdvisor-linux-x64 \
-              dist-steamos/STS2-AI-Advisor-v0.114.0-steamos.zip \
-              dist-steamos/SHA256SUMS-steamos.txt \
-              --clobber
-          else
-            echo "Release $RELEASE_TAG does not exist yet; skipping release upload (workflow artifact still uploaded)."
-          fi
+          gh release upload "$RELEASE_TAG" \
+            dist-steamos/SimAdvisor-linux-x64 \
+            dist-steamos/STS2-AI-Advisor-v0.114.0-steamos.zip \
+            dist-steamos/SHA256SUMS-steamos.txt \
+            --clobber
 
-      - name: Upload SteamOS build artifact
+      - name: Upload SteamOS bundle artifact
         uses: actions/upload-artifact@v4
         with:
           name: steamos-simadvisor-linux-x64
