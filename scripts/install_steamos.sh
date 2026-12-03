@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Zero-dependency SteamOS / Steam Deck / Linux installer for STS2-AI-Advisor (SpireMentor v0.114.0).
 #
+# Supports BOTH offline local zip (recommended for private repos on Steam Deck) and online GitHub Release download.
+#
 # Usage:
-#   bash scripts/install_steamos.sh
-#   STS2_GAME_DIR="/run/media/mmcblk0p1/steamapps/common/Slay the Spire 2" bash scripts/install_steamos.sh
+#   bash install_steamos.sh                                          # auto-uses local zip beside script, else downloads
+#   bash install_steamos.sh --zip ./STS2-AI-Advisor-v0.114.0-steamos.zip
+#   STS2_GAME_DIR="/run/media/mmcblk0p1/steamapps/common/Slay the Spire 2" bash install_steamos.sh
 
 set -euo pipefail
 
@@ -12,6 +15,34 @@ RELEASE_TAG="${STS2_ADVISOR_TAG:-v0.114.0-release}"
 STEAMOS_ZIP="STS2-AI-Advisor-v0.114.0-steamos.zip"
 WIN64_ZIP="STS2-AI-Advisor-v0.114.0-win64.zip"
 LINUX_BIN="SimAdvisor-linux-x64"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOCAL_ZIP="${STS2_STEAMOS_ZIP:-}"
+SKIP_SMOKE=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --zip)
+            LOCAL_ZIP="${2:?--zip requires a path}"
+            shift 2
+            ;;
+        --game-dir)
+            STS2_GAME_DIR="${2:?--game-dir requires a path}"
+            shift 2
+            ;;
+        --skip-smoke)
+            SKIP_SMOKE=1
+            shift
+            ;;
+        -h|--help)
+            sed -n '2,10p' "$0"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            exit 1
+            ;;
+    esac
+done
 
 echo "=== STS2-AI-Advisor (v0.114.0) SteamOS / Linux Installer ==="
 
@@ -25,7 +56,7 @@ find_game_dir() {
         "$HOME/.steam/steam/steamapps/common/Slay the Spire 2"
         "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Slay the Spire 2"
     )
-    # Also scan Steam Deck microSD mounts (/run/media/*)
+    # Scan Steam Deck microSD mounts (/run/media/* and /run/media/deck/*)
     for mnt in /run/media/* /run/media/*/*; do
         [[ -d "$mnt" ]] || continue
         candidates+=(
@@ -42,7 +73,13 @@ find_game_dir() {
     fi
 
     for dir in "${candidates[@]}"; do
-        if [[ -d "$dir" ]] && { [[ -f "$dir/SlayTheSpire2" ]] || [[ -f "$dir/SlayTheSpire2.x86_64" ]] || [[ -f "$dir/SlayTheSpire2.exe" ]] || [[ -d "$dir/data_sts2_linuxbsd_x86_64" ]] || [[ -d "$dir/data_sts2_windows_x86_64" ]]; }; then
+        if [[ -d "$dir" ]] && {
+            [[ -f "$dir/SlayTheSpire2" ]] ||
+            [[ -f "$dir/SlayTheSpire2.x86_64" ]] ||
+            [[ -f "$dir/SlayTheSpire2.exe" ]] ||
+            [[ -d "$dir/data_sts2_linuxbsd_x86_64" ]] ||
+            [[ -d "$dir/data_sts2_windows_x86_64" ]]
+        }; then
             echo "$dir"
             return 0
         fi
@@ -50,13 +87,33 @@ find_game_dir() {
     return 1
 }
 
+# Check running game processes before overwriting binaries
+if pgrep -x "SlayTheSpire2" >/dev/null 2>&1 || pgrep -f "SimAdvisor" >/dev/null 2>&1; then
+    echo "ERROR: Please close Slay the Spire 2 before installing/updating." >&2
+    exit 1
+fi
+
 GAME_DIR="$(find_game_dir || true)"
 if [[ -z "$GAME_DIR" ]]; then
     echo "ERROR: Could not auto-detect Slay the Spire 2 directory." >&2
-    echo "Re-run with: STS2_GAME_DIR=\"/path/to/Slay the Spire 2\" bash scripts/install_steamos.sh" >&2
+    echo "Re-run with: STS2_GAME_DIR=\"/path/to/Slay the Spire 2\" bash $0" >&2
     exit 1
 fi
 echo "[1/5] Game directory: $GAME_DIR"
+
+if [[ -f "$GAME_DIR/release_info.json" ]]; then
+    GAME_VER="$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' "$GAME_DIR/release_info.json" | head -n 1 | sed -E 's/.*"([^"]+)"/\1/' || true)"
+    echo "    Detected game version: ${GAME_VER:-unknown}"
+    if [[ -n "$GAME_VER" && "$GAME_VER" != v0.114.* && "$GAME_VER" != v0.113.* ]]; then
+        echo "    NOTE: For v0.114.0 specialists (Necro/Silent/Fool), switch Steam Properties -> Betas -> public-beta."
+    fi
+fi
+
+if [[ -d "$GAME_DIR/data_sts2_linuxbsd_x86_64" ]]; then
+    echo "    Runtime detected: Native Linux (data_sts2_linuxbsd_x86_64) — optimal!"
+elif [[ -d "$GAME_DIR/data_sts2_windows_x86_64" ]]; then
+    echo "    Runtime detected: Proton/Windows build (data_sts2_windows_x86_64) — SimAdvisor.exe is also bundled."
+fi
 
 TMPDIR="$(mktemp -d -t sts2-advisor-XXXXXX)"
 cleanup() { rm -rf "$TMPDIR"; }
@@ -72,18 +129,52 @@ download_asset() {
     fi
 }
 
-echo "[2/5] Downloading SteamOS release package from ${REPO}@${RELEASE_TAG}..."
 EXTRACT_DIR="$TMPDIR/extracted"
 mkdir -p "$EXTRACT_DIR"
 
-if download_asset "$STEAMOS_ZIP" "$TMPDIR/$STEAMOS_ZIP" 2>/dev/null; then
-    unzip -q -o "$TMPDIR/$STEAMOS_ZIP" -d "$EXTRACT_DIR"
+# Auto-discover offline zip beside script or in current working directory
+if [[ -z "$LOCAL_ZIP" ]]; then
+    for cand in \
+        "$SCRIPT_DIR/$STEAMOS_ZIP" \
+        "$PWD/$STEAMOS_ZIP" \
+        "$SCRIPT_DIR/../releases/$STEAMOS_ZIP"; do
+        if [[ -f "$cand" ]]; then
+            LOCAL_ZIP="$cand"
+            break
+        fi
+    done
+fi
+
+if [[ -n "$LOCAL_ZIP" ]]; then
+    if [[ ! -f "$LOCAL_ZIP" ]]; then
+        echo "ERROR: Local zip not found: $LOCAL_ZIP" >&2
+        exit 1
+    fi
+    echo "[2/5] Using offline SteamOS bundle: $LOCAL_ZIP"
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -q -o "$LOCAL_ZIP" -d "$EXTRACT_DIR"
+    else
+        python3 -m zipfile -e "$LOCAL_ZIP" "$EXTRACT_DIR"
+    fi
 else
-    echo "    Unified SteamOS zip not found; falling back to $WIN64_ZIP + $LINUX_BIN..."
-    download_asset "$WIN64_ZIP" "$TMPDIR/$WIN64_ZIP"
-    download_asset "$LINUX_BIN" "$TMPDIR/$LINUX_BIN"
-    unzip -q -o "$TMPDIR/$WIN64_ZIP" -d "$EXTRACT_DIR"
-    cp "$TMPDIR/$LINUX_BIN" "$EXTRACT_DIR/mods/SpireMentor/SimAdvisor/$LINUX_BIN"
+    echo "[2/5] Downloading SteamOS release package from ${REPO}@${RELEASE_TAG}..."
+    if download_asset "$STEAMOS_ZIP" "$TMPDIR/$STEAMOS_ZIP" 2>/dev/null; then
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -q -o "$TMPDIR/$STEAMOS_ZIP" -d "$EXTRACT_DIR"
+        else
+            python3 -m zipfile -e "$TMPDIR/$STEAMOS_ZIP" "$EXTRACT_DIR"
+        fi
+    else
+        echo "    Unified SteamOS zip unavailable; falling back to $WIN64_ZIP + $LINUX_BIN..."
+        download_asset "$WIN64_ZIP" "$TMPDIR/$WIN64_ZIP"
+        download_asset "$LINUX_BIN" "$TMPDIR/$LINUX_BIN"
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -q -o "$TMPDIR/$WIN64_ZIP" -d "$EXTRACT_DIR"
+        else
+            python3 -m zipfile -e "$TMPDIR/$WIN64_ZIP" "$EXTRACT_DIR"
+        fi
+        cp "$TMPDIR/$LINUX_BIN" "$EXTRACT_DIR/mods/SpireMentor/SimAdvisor/$LINUX_BIN"
+    fi
 fi
 
 SRC_MOD="$EXTRACT_DIR/mods/SpireMentor"
@@ -126,38 +217,66 @@ if [[ -n "$STRAY_JSON" ]]; then
     exit 1
 fi
 
-echo "[4/5] Checking BaseLib dependency (>= 3.4.7) & glibc compatibility..."
+echo "[4/5] Checking BaseLib dependency (>= 3.4.7) & shared libraries..."
 STEAMAPPS_DIR="$(dirname "$(dirname "$GAME_DIR")")"
-WS_BASELIB="$(find "$STEAMAPPS_DIR/workshop/content/2868840" -maxdepth 3 -name 'BaseLib.json' 2>/dev/null | head -n 1 || true)"
+WS_BASELIB="$(find "$STEAMAPPS_DIR/workshop/content/2868840" "$HOME/.local/share/Steam/steamapps/workshop/content/2868840" -maxdepth 3 -name 'BaseLib.json' 2>/dev/null | head -n 1 || true)"
+BACKUP_ROOT="$GAME_DIR/mods_backup"
 if [[ -n "$WS_BASELIB" ]]; then
     echo "    Found Steam Workshop BaseLib: $(dirname "$WS_BASELIB")"
-    if [[ -d "$MODS_ROOT/BaseLib" ]]; then
-        BACKUP="$MODS_ROOT/BaseLib.shadow-backup-$(date +%Y%m%d-%H%M%S)"
-        mv "$MODS_ROOT/BaseLib" "$BACKUP"
-        echo "    WARNING: Moved local mods/BaseLib to $BACKUP so Steam Workshop BaseLib is not shadowed."
+    # Move any shadowing loose BaseLib.* or mods/BaseLib directory OUTSIDE mods/ (STS2 scans mods/ recursively)
+    if [[ -f "$MODS_ROOT/BaseLib.dll" || -f "$MODS_ROOT/BaseLib.json" || -f "$MODS_ROOT/BaseLib.pck" ]]; then
+        BACKUP="$BACKUP_ROOT/BaseLib-loose-$(date +%Y%m%d-%H%M%S)"
+        mkdir -p "$BACKUP"
+        for f in "$MODS_ROOT/BaseLib.dll" "$MODS_ROOT/BaseLib.json" "$MODS_ROOT/BaseLib.pck"; do
+            [[ -f "$f" ]] && mv "$f" "$BACKUP/"
+        done
+        echo "    WARNING: Moved loose local mods/BaseLib.* outside mods/ to $BACKUP so Workshop BaseLib is not shadowed."
     fi
-elif [[ -f "$MODS_ROOT/BaseLib/BaseLib.dll" ]]; then
-    echo "    Found local mods/BaseLib"
+    if [[ -d "$MODS_ROOT/BaseLib" ]]; then
+        BACKUP="$BACKUP_ROOT/BaseLib-dir-$(date +%Y%m%d-%H%M%S)"
+        mkdir -p "$BACKUP_ROOT"
+        mv "$MODS_ROOT/BaseLib" "$BACKUP"
+        echo "    WARNING: Moved local mods/BaseLib outside mods/ to $BACKUP so Workshop BaseLib is not shadowed."
+    fi
+elif [[ -f "$MODS_ROOT/BaseLib/BaseLib.dll" || -f "$MODS_ROOT/BaseLib.dll" ]]; then
+    echo "    Found local BaseLib under $MODS_ROOT"
 else
     echo "    WARNING: BaseLib (>= 3.4.7) not detected! Subscribe to 'BaseLib' on the STS2 Steam Workshop."
 fi
 
-echo "[5/5] Running native $LINUX_BIN --smoke verification..."
-"$DST_MOD/SimAdvisor/$LINUX_BIN" --smoke
+if command -v ldd >/dev/null 2>&1; then
+    MISSING_LIBS="$(ldd "$DST_MOD/SimAdvisor/$LINUX_BIN" | grep "not found" || true)"
+    if [[ -n "$MISSING_LIBS" ]]; then
+        echo "ERROR: Missing shared libraries for $LINUX_BIN:" >&2
+        echo "$MISSING_LIBS" >&2
+        exit 1
+    fi
+    echo "    ldd shared-library check OK (zero missing deps)"
+fi
+
+if [[ "$SKIP_SMOKE" -eq 0 ]]; then
+    echo "[5/5] Running native $LINUX_BIN --smoke verification..."
+    "$DST_MOD/SimAdvisor/$LINUX_BIN" --smoke
+else
+    echo "[5/5] Skipped --smoke verification (--skip-smoke)."
+fi
 
 echo ""
 echo "=== STEAMOS INSTALLATION COMPLETE ==="
 echo "Installed: $DST_MOD"
-echo "Binary:    $DST_MOD/SimAdvisor/$LINUX_BIN (native x86_64, zero Python, zero GPU)"
+echo "Binary:    $DST_MOD/SimAdvisor/$LINUX_BIN (native x86_64, glibc <= 2.35, zero Python, zero GPU)"
+echo ""
+echo "Next step in Slay the Spire 2:"
+echo "  Main Menu -> Settings -> Modding -> enable BOTH 'BaseLib' and 'Spire Mentor', then restart the game."
 echo ""
 echo "Steam Deck Gamepad Controls (Hold Left Stick Press [L3] + button):"
-echo "  L3 + Y       : Toggle AI Coach on/off"
-echo "  L3 + A       : AI plays 1 step"
-echo "  L3 + X       : Toggle Autoplay (AI plays run)"
-echo "  L3 + B       : Toggle Auto-Battle (AI finishes current fight)"
-echo "  L3 + LB / RB : Step game speed down / up"
-echo "  L3 + D-Up    : Toggle HUD overlay"
-echo "  L3 + D-Down  : Hide / show all mod overlays"
-echo "  L3 + D-Left  : Undo turn"
-echo "  L3 + D-Right : Peek (temporarily hide panels)"
-echo "  L3 + Menu    : Toggle Help overlay"
+echo "  L3 + D-Pad Left  : Toggle AI Coach on/off (F8)"
+echo "  L3 + D-Pad Up    : AI plays 1 decision (F6)"
+echo "  L3 + D-Pad Right : Toggle Full Autoplay (F7)"
+echo "  L3 + D-Pad Down  : Toggle Combat Auto-Battle (Shift+F7)"
+echo "  L3 + R3          : Show / hide HUD (F4)"
+echo "  L3 + L1 / R1     : Game speed down / up (F9 / F10)"
+echo "  L3 + Y           : Coach peek next move (F5)"
+echo "  L3 + X           : Hide / show all mod panels (Ctrl+H)"
+echo "  L3 + B           : Undo combat turn (Ctrl+Z)"
+echo "  L3 + View (Back) : Toggle Help overlay (F1)"
