@@ -35,6 +35,165 @@ index e88f128..100eff8 100644
          TaskHelper.RunSafely(SimToolbar.Instance.InstallWhenReadyAsync());
          TaskHelper.RunSafely(SimHelp.ShowBootHintWhenReadyAsync());
  
+diff --git a/spire-mentor-mod/SimCombatHandler.cs b/spire-mentor-mod/SimCombatHandler.cs
+index 99800ce..6e5a875 100644
+--- a/spire-mentor-mod/SimCombatHandler.cs
++++ b/spire-mentor-mod/SimCombatHandler.cs
+@@ -786,6 +786,103 @@ public class SimCombatHandler : IRoomHandler, IHandler
+         return null;
+     }
+ 
++    private static readonly PropertyInfo? ArrowsProperty =
++        typeof(PlayerCombatState).GetProperty("Arrows", BindingFlags.Public | BindingFlags.Instance);
++
++    private static readonly PropertyInfo? ArrowStatusProperty =
++        typeof(PlayerCombatState).Assembly
++            .GetType("MegaCrit.Sts2.Core.Entities.FoolArrows.ArrowSlot")
++            ?.GetProperty("Status", BindingFlags.Public | BindingFlags.Instance);
++
++    private static readonly PropertyInfo? ArrowDestroyAfterImpaledProperty =
++        typeof(PlayerCombatState).Assembly
++            .GetType("MegaCrit.Sts2.Core.Entities.FoolArrows.ArrowSlot")
++            ?.GetProperty("DestroyAfterImpaled", BindingFlags.Public | BindingFlags.Instance);
++
++    private static readonly PropertyInfo? ImpaledArrowsProperty =
++        typeof(PowerModel).Assembly
++            .GetType("MegaCrit.Sts2.Core.Models.Powers.ImpaledPower")
++            ?.GetProperty("Arrows", BindingFlags.Public | BindingFlags.Instance);
++
++    /// <summary>
++    /// Serializes the Fool's live quiver (<c>PlayerCombatState.Arrows</c>, v0.113.0+)
++    /// and maps each <c>ImpaledPower.Arrows</c> reference on <paramref name="foes"/>
++    /// back to its slot index in <paramref name="player"/>'s quiver. Reflection-only
++    /// so one DLL builds and runs across game versions.
++    /// </summary>
++    private static List<Dictionary<string, object>> SerializeFoolArrows(
++        Player player,
++        IReadOnlyList<Creature> foes,
++        out Dictionary<int, List<int>> impaledByEnemy)
++    {
++        impaledByEnemy = new Dictionary<int, List<int>>();
++        var result = new List<Dictionary<string, object>>();
++        PlayerCombatState? pcs = player.PlayerCombatState;
++        if (pcs == null || ArrowsProperty == null)
++            return result;
++
++        try
++        {
++            if (ArrowsProperty.GetValue(pcs) is not System.Collections.IEnumerable rawArrows)
++                return result;
++
++            var arrowObjs = new List<object>();
++            foreach (object? slot in rawArrows)
++            {
++                if (slot == null)
++                    continue;
++                arrowObjs.Add(slot);
++                int status = 0;
++                if (ArrowStatusProperty?.GetValue(slot) is Enum statusEnum)
++                    status = Convert.ToInt32(statusEnum, System.Globalization.CultureInfo.InvariantCulture);
++                var dto = new Dictionary<string, object> { ["status"] = status };
++                if (ArrowDestroyAfterImpaledProperty?.GetValue(slot) is bool destroy && destroy)
++                    dto["destroy_after_impaled"] = true;
++                result.Add(dto);
++            }
++
++            if (arrowObjs.Count == 0 || ImpaledArrowsProperty == null)
++                return result;
++
++            for (int i = 0; i < foes.Count; i++)
++            {
++                Creature foe = foes[i];
++                if (foe == null)
++                    continue;
++                foreach (PowerModel power in foe.Powers)
++                {
++                    if (power.GetType().Name != "ImpaledPower")
++                        continue;
++                    if (ImpaledArrowsProperty.GetValue(power) is not System.Collections.IEnumerable stuck)
++                        continue;
++                    foreach (object? stuckArrow in stuck)
++                    {
++                        if (stuckArrow == null)
++                            continue;
++                        for (int k = 0; k < arrowObjs.Count; k++)
++                        {
++                            if (ReferenceEquals(arrowObjs[k], stuckArrow))
++                            {
++                                if (!impaledByEnemy.TryGetValue(i, out List<int>? slots))
++                                {
++                                    slots = new List<int>();
++                                    impaledByEnemy[i] = slots;
++                                }
++                                slots.Add(k);
++                                break;
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        catch (Exception ex)
++        {
++            Logger.Log($"[SimCombat] Could not read Fool arrows: {ex.Message}");
++        }
++        return result;
++    }
++
+     private const string SerializationFailedJson = "{\"type\":\"combat_action\",\"error\":\"serialization_failed\"}";
+ 
+     /// <summary>The combat_action message for the agent, and its state_id (-1 on failure).</summary>
+@@ -866,15 +963,25 @@ public class SimCombatHandler : IRoomHandler, IHandler
+                 Logger.Log($"[SimCombat] Could not read stars: {ex.Message}");
+             }
+ 
++            List<Dictionary<string, object>> foolArrows =
++                SerializeFoolArrows(player, foes, out Dictionary<int, List<int>> impaledByEnemy);
++            if (foolArrows.Count > 0)
++                playerInfo["arrows"] = foolArrows;
++
+             List<Dictionary<string, object?>> hand = combatState != null && pcs != null
+                 ? PileType.Hand.GetPile(player).Cards
+                     .Select(c => SimStateExtractor.SerializeCard(c, includeLegality: true))
+                     .ToList()
+                 : new List<Dictionary<string, object?>>();
+ 
+-            List<Dictionary<string, object?>> enemies = foes
+-                .Select(e => SimStateExtractor.SerializeCreature(e))
+-                .ToList();
++            List<Dictionary<string, object?>> enemies = new(foes.Count);
++            for (int i = 0; i < foes.Count; i++)
++            {
++                Dictionary<string, object?> enemyDict = SimStateExtractor.SerializeCreature(foes[i]);
++                if (impaledByEnemy.TryGetValue(i, out List<int>? impaledSlots) && impaledSlots.Count > 0)
++                    enemyDict["impaled_slots"] = impaledSlots;
++                enemies.Add(enemyDict);
++            }
+ 
+             List<Dictionary<string, object?>> orbs = SimStateExtractor.SerializeOrbs(player, out int orbCapacity);
+ 
+@@ -948,7 +1055,7 @@ public class SimCombatHandler : IRoomHandler, IHandler
+                 PlayerCombatState? pcs = other.PlayerCombatState;
+                 List<Dictionary<string, object?>> orbs =
+                     SimStateExtractor.SerializeOrbs(other, out int orbCapacity);
+-                allies.Add(new Dictionary<string, object?>
++                var allyDict = new Dictionary<string, object?>
+                 {
+                     ["character"] = other.Character?.Id.Entry ?? "",
+                     ["hp"] = c?.CurrentHp ?? 0,
+@@ -1001,7 +1108,11 @@ public class SimCombatHandler : IRoomHandler, IHandler
+                     // Their pets, as ours (GH #1017): a Necrobinder's Osty
+                     // soaks the hits on them and deals their Osty attacks.
+                     ["pets"] = SimStateExtractor.SerializePets(other),
+-                });
++                };
++                List<Dictionary<string, object>> allyArrows = SerializeFoolArrows(other, foes, out _);
++                if (allyArrows.Count > 0)
++                    allyDict["arrows"] = allyArrows;
++                allies.Add(allyDict);
+             }
+             catch (Exception ex)
+             {
 diff --git a/spire-mentor-mod/SimHelp.cs b/spire-mentor-mod/SimHelp.cs
 index ecaeffe..0d8371f 100644
 --- a/spire-mentor-mod/SimHelp.cs
@@ -248,10 +407,72 @@ index f4dbb45..0df96f1 100644
  
          // The turn's plan in words, numbered like the cards' badges. Without a
 diff --git a/spire-mentor-mod/SimScreenAdvice.cs b/spire-mentor-mod/SimScreenAdvice.cs
-index 5eda98e..dbda698 100644
+index 5eda98e..3c12ac4 100644
 --- a/spire-mentor-mod/SimScreenAdvice.cs
 +++ b/spire-mentor-mod/SimScreenAdvice.cs
-@@ -1082,7 +1082,7 @@ internal static class SimScreenAdvice
+@@ -444,6 +444,39 @@ internal static class SimScreenAdvice
+     private const string TreasureRoomPath =
+         "/root/Game/RootSceneContainer/Run/RoomContainer/TreasureRoom";
+ 
++    private static readonly FieldInfo? TreasureRelicCollectionField =
++        typeof(NTreasureRoom).GetField("_relicCollection", BindingFlags.Instance | BindingFlags.NonPublic);
++
++    private static readonly PropertyInfo? TreasureHoldersInUseProperty =
++        typeof(NTreasureRoomRelicCollection).GetProperty("HoldersInUse", BindingFlags.Instance | BindingFlags.Public);
++
++    private static List<NTreasureRoomRelicHolder> ActiveTreasureHolders(NTreasureRoom room)
++    {
++        try
++        {
++            if (TreasureRelicCollectionField?.GetValue(room) is NTreasureRoomRelicCollection collection
++                && GodotObject.IsInstanceValid(collection)
++                && TreasureHoldersInUseProperty?.GetValue(collection) is IEnumerable<NTreasureRoomRelicHolder> inUse)
++            {
++                var fromCollection = inUse
++                    .Where(h => GodotObject.IsInstanceValid(h) && h.IsEnabled && h.IsVisibleInTree())
++                    .Where(h => SafeRelicModel(h.Relic) != null)
++                    .ToList();
++                if (fromCollection.Count > 0)
++                {
++                    return fromCollection;
++                }
++            }
++        }
++        catch (Exception)
++        {
++        }
++        return UiHelper.FindAll<NTreasureRoomRelicHolder>(room)
++            .Where(h => GodotObject.IsInstanceValid(h) && h.IsEnabled && h.IsVisibleInTree())
++            .Where(h => SafeRelicModel(h.Relic) != null)
++            .ToList();
++    }
++
+     /// <summary>
+     /// The chest room. Only the relic pick is a judgement call; opening the
+     /// chest and proceeding afterwards are answered here (Local) so autoplay
+@@ -455,7 +488,8 @@ internal static class SimScreenAdvice
+         {
+             return null;
+         }
+-        NTreasureRoom? room = tree.Root.GetNodeOrNull<NTreasureRoom>(TreasureRoomPath);
++        NTreasureRoom? room = tree.Root.GetNodeOrNull<NTreasureRoom>(TreasureRoomPath)
++            ?? UiHelper.FindFirst<NTreasureRoom>(tree.Root);
+         if (room == null || !GodotObject.IsInstanceValid(room) || !room.IsVisibleInTree())
+         {
+             return null;
+@@ -470,10 +504,7 @@ internal static class SimScreenAdvice
+         // the chest animation is done (NTreasureRoom.OpenChest). Since v0.113.0
+         // the holders sit in one layout per relic count, all but one hidden,
+         // so only IsVisibleInTree says whether a holder is on screen.
+-        var holders = UiHelper.FindAll<NTreasureRoomRelicHolder>(room)
+-            .Where(h => GodotObject.IsInstanceValid(h) && h.IsEnabled && h.IsVisibleInTree())
+-            .Where(h => SafeRelicModel(h.Relic) != null)
+-            .ToList();
++        var holders = ActiveTreasureHolders(room);
+ 
+         if (holders.Count == 0)
+         {
+@@ -1082,7 +1113,7 @@ internal static class SimScreenAdvice
              {
                  Note = note,
                  Best = new SimBestAction { Action = "choose", Index = 0, Label = label },
@@ -260,7 +481,7 @@ index 5eda98e..dbda698 100644
              },
              Choose = choose,
          };
-@@ -2528,7 +2528,7 @@ internal static class SimScreenAdvice
+@@ -2528,7 +2559,7 @@ internal static class SimScreenAdvice
          if (canConfirm && !CardSelectRules.HandOffersMorePicks(selected, maxSelect, holders.Count))
          {
              string label = selected == 1 ? "confirm" : $"confirm ({selected} cards)";
@@ -269,7 +490,7 @@ index 5eda98e..dbda698 100644
                  NonCombatBridgeProtocol.CardSelectState, hand, "NPlayerHand",
                  selected == 1 ? L10n.T("hand select: confirm") : L10n.F("hand select: confirm ({0} cards)", selected), label,
                  _ =>
-@@ -2541,6 +2541,9 @@ internal static class SimScreenAdvice
+@@ -2541,6 +2572,9 @@ internal static class SimScreenAdvice
                      return true;
                  },
                  signature: $"handselect:confirm:{selected}");
@@ -279,7 +500,7 @@ index 5eda98e..dbda698 100644
          }
  
          if (holders.Count == 0)
-@@ -2604,6 +2607,8 @@ internal static class SimScreenAdvice
+@@ -2604,6 +2638,8 @@ internal static class SimScreenAdvice
              State = state,
              OptionCount = holders.Count,
              OptionLabels = labels,
@@ -288,6 +509,22 @@ index 5eda98e..dbda698 100644
              Screen = hand,
              ScreenName = "NPlayerHand",
              // `index == OptionCount` is the takeover's SKIP leg (SimAdvisor).
+diff --git a/spire-mentor-mod/SimStateExtractor.cs b/spire-mentor-mod/SimStateExtractor.cs
+index 757d743..cfe28cf 100644
+--- a/spire-mentor-mod/SimStateExtractor.cs
++++ b/spire-mentor-mod/SimStateExtractor.cs
+@@ -1192,6 +1192,11 @@ public static class SimStateExtractor
+                     .GetField("_extraMultiClawCount", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                     ?.GetValue(subject) is int extraClaws)
+                 d["ExtraMultiClawCount"] = extraClaws;
++            // Fool's ImpaledPower tracks hits remaining before dislodging the
++            // next arrow in `HitCounter` (public getter; DisplayAmount mirrors it).
++            if (power.GetType().Name == "ImpaledPower"
++                && power.GetType().GetProperty("HitCounter")?.GetValue(power) is int hitCounter)
++                d["HitCounter"] = hitCounter;
+             return d.Count > 0 ? d : null;
+         }
+         catch { return null; }
 diff --git a/spire-mentor-mod/ZhText.Hud.cs b/spire-mentor-mod/ZhText.Hud.cs
 index 60f840b..4aea8ab 100644
 --- a/spire-mentor-mod/ZhText.Hud.cs
@@ -1053,7 +1290,7 @@ index 4c5363f..2c8a321 100644
 +    }
  }
 diff --git a/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs b/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
-index e4ac7b0..75101a7 100644
+index e4ac7b0..91019af 100644
 --- a/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
 @@ -75,6 +75,31 @@ pub(super) const TABLE: &[(&str, &str)] = &[
@@ -1088,7 +1325,15 @@ index e4ac7b0..75101a7 100644
      // -- Instinct ----------------------------------------------------------
      (
          "Instinct (e2e net, no search) · {dtype} · {p}% · {ms} ms",
-@@ -307,4 +332,19 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+@@ -197,6 +222,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+     ("forced (single option) — not a net ranking", "强制（只有一个选项）—— 不是网络排序"),
+     ("run-policy net · p={p}%", "对局策略网络 · p={p}%"),
+     ("scored with the boss-relic head", "用 Boss 遗物头评分"),
++    ("scored with Instinct's relic head", "直觉宝箱遗物评分"),
+     ("the chest relic pick has no trained policy", "宝箱遗物的选择没有训练过的策略"),
+     ("card bundles have no trained policy", "卡包没有训练过的策略"),
+     (
+@@ -307,4 +333,19 @@ pub(super) const TABLE: &[(&str, &str)] = &[
      ("the AI's line", "AI 的打法"),
      ("{subject} {events}", "{subject}{events}"),
      (" on turn {n}", "（第{n}回合）"),
@@ -1109,7 +1354,7 @@ index e4ac7b0..75101a7 100644
 +    ),
  ];
 diff --git a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
-index e27ac31..d2e3f56 100644
+index e27ac31..3f52ced 100644
 --- a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
 @@ -36,8 +36,16 @@ pub const WEIGHTS_RELPATH: &str = "data/e2e/allchar_e2e_d4500_ema0999.e2ew";
@@ -1463,7 +1708,27 @@ index e27ac31..d2e3f56 100644
                  // A card generated into the fight (Discovery, a Skill
                  // Potion's offer): the in-combat selection it is.
                  let select = crate::screen_advice::fight_offer_as_select(state);
-@@ -832,7 +1021,26 @@ impl InstinctAdvisor {
+@@ -748,6 +937,11 @@ impl InstinctAdvisor {
+                         json!(tr("Instinct (e2e net, no search) · the chest's one relic"));
+                     return Ok(advice);
+                 }
++                if offered.len() >= 2 {
++                    // Co-op shared chest (2-4 relics to vote on): score with
++                    // Instinct's relic head (+ Win Probe) for every character.
++                    return Self::screen_on(net, t, "treasure", state, ctx.names);
++                }
+                 return Err(InstinctError::Unavailable(
+                     tr("the chest relic is taken, not chosen, in Instinct's game").into(),
+                 ));
+@@ -796,6 +990,7 @@ impl InstinctAdvisor {
+             "rest_site" => screens::rest_site(&mut ev, state, version),
+             "map_select" => screens::map(&mut ev, state, version),
+             "boss_relic" => screens::boss_relic(&mut ev, state, version),
++            "treasure" => screens::treasure(&mut ev, state, version),
+             "potion_swap" => screens::potion_swap(&mut ev, state, version, names),
+             "card_select" => {
+                 let mut with_event = state.clone();
+@@ -832,7 +1027,26 @@ impl InstinctAdvisor {
                  ))
              }
          };
@@ -1491,7 +1756,7 @@ index e27ac31..d2e3f56 100644
      }
  
      /// A `combat_action` board: the student stands in the fight the search
-@@ -842,6 +1050,7 @@ impl InstinctAdvisor {
+@@ -842,6 +1056,7 @@ impl InstinctAdvisor {
          t: &mut Inner,
          state: &Value,
          ctx: Context<'_>,
@@ -1499,7 +1764,7 @@ index e27ac31..d2e3f56 100644
          log: &mut Vec<(&'static str, String)>,
      ) -> Result<Value, InstinctError> {
          let (mut rm, _notes) = graft::graft_run(state, engine_game_version(state))?;
-@@ -854,8 +1063,8 @@ impl InstinctAdvisor {
+@@ -854,8 +1069,8 @@ impl InstinctAdvisor {
          let cfg = ctx.cfg.unwrap_or(&default_cfg);
          let mut lines = Vec::new();
          let (driver, cache) = t.driver_for(state, i64::from(rm.seed));
@@ -1510,7 +1775,7 @@ index e27ac31..d2e3f56 100644
          );
          let out = match out {
              Ok(o) => o,
-@@ -1042,6 +1251,29 @@ mod tests {
+@@ -1042,6 +1257,29 @@ mod tests {
          assert!(is_coop(&json!({"player_count": 2})));
          assert!(!is_coop(&json!({"player_count": null})));
          assert!(!is_coop(&json!({"player_count": "x"})));
@@ -1698,6 +1963,150 @@ index 875785a..bd32872 100644
  fn apply_kind(name: &str) -> ApplyKind {
      if name == "combat" {
          ApplyKind::Combat
+diff --git a/sts2-rs/crates/sts2-advisor/src/instinct_screens.rs b/sts2-rs/crates/sts2-advisor/src/instinct_screens.rs
+index ecad071..f738bca 100644
+--- a/sts2-rs/crates/sts2-advisor/src/instinct_screens.rs
++++ b/sts2-rs/crates/sts2-advisor/src/instinct_screens.rs
+@@ -388,6 +388,66 @@ pub fn boss_relic(ev: &mut dyn Evaluator, state: &Value, version: &str) -> Resul
+     })
+ }
+ 
++/// A multi-relic treasure chest (co-op's shared chest vote, 2-4 relics):
++/// scored with Instinct's relic-pick (`BOSS_RELIC`) head, which accepts any
++/// valid relic id on the grafted run and produces full rankings + win-probe
++/// comparisons for every character (including the Fool).
++///
++/// Unrecognized relics (if a future build adds one) are skipped rather than
++/// dropping the entire screen; if only one known relic remains, it is returned
++/// directly.
++///
++/// # Errors
++///
++/// As [`card_reward`].
++pub fn treasure(ev: &mut dyn Evaluator, state: &Value, version: &str) -> Result<Value> {
++    let offered: Vec<&Value> = dicts(state, "options")
++        .into_iter()
++        .filter(|o| o.get("enabled").is_none_or(py::truthy))
++        .collect();
++    let with_ids: Vec<(&Value, String)> = offered
++        .into_iter()
++        .filter_map(|o| {
++            let id = py::get(py::get(o, "relic"), "id");
++            let id = if py::truthy(id) {
++                py::str_of(id)
++            } else {
++                String::new()
++            };
++            (!id.is_empty()).then_some((o, id))
++        })
++        .collect();
++    if with_ids.is_empty() {
++        return Err(unavailable(tr("no relics on this screen")));
++    }
++    let (mut rm, _notes) = graft_run(state, version)?;
++    let gv = rm.run_state.game_version;
++    let known: Vec<(&Value, String)> = with_ids
++        .into_iter()
++        .filter(|(_, id)| sts2_wire::graft::resolve_relic_id(id, gv).is_some())
++        .collect();
++    if known.is_empty() {
++        return Err(unavailable(tr("no relics on this screen")));
++    }
++    if let [(only, _)] = known.as_slice() {
++        let mut advice = crate::instinct::lone_option(only);
++        advice["note"] = json!(tr("Instinct (e2e net, no search) · the chest's one relic"));
++        return Ok(advice);
++    }
++    let known_offered: Vec<&Value> = known.iter().map(|(o, _)| *o).collect();
++    let known_ids: Vec<String> = known.iter().map(|(_, id)| id.clone()).collect();
++    open_relics(&mut rm, &known_ids)?;
++    let mut advice = relic_rows(ev, &mut rm, &known_offered, |o| {
++        str_or(py::get(py::get(o, "relic"), "name"), py::get(o, "label"))
++    })?;
++    let note = advice
++        .as_object()
++        .and_then(|m| m.get("note"))
++        .map_or_else(String::new, py::str_of);
++    advice["note"] = json!(format!("{note} · {}", tr("scored with Instinct's relic head")));
++    Ok(advice)
++}
++
+ /// An Act 2 / 3 Ancient's relic offer: the engine's boss-relic pick.
+ ///
+ /// # Errors
+@@ -3883,4 +3943,72 @@ mod tests {
+         let full = claws_rule(&json!({"max_select": 6, "selected_count": 6}), &refs);
+         assert_eq!(full["best"], json!({"action": "skip", "label": "confirm"}));
+     }
++
++    #[test]
++    fn coop_treasure_scores_multi_relic_chest_with_boss_relic_head() {
++        let state = json!({
++            "seed": "TESTSEED",
++            "act": 1,
++            "floor": 9,
++            "player_count": 2,
++            "game_version": "v0.114.0",
++            "run_state": {
++                "character": "FOOL",
++                "ascension": 10,
++                "hp": 68,
++                "max_hp": 72,
++                "gold": 120,
++                "relics": [],
++                "potions": [],
++                "master_deck": [
++                    {"id": "STRIKE_FOOL", "upgraded": false},
++                    {"id": "DEFEND_FOOL", "upgraded": false}
++                ]
++            },
++            "options": [
++                {"index": 0, "action": "collect", "label": "Anchor",
++                 "relic": {"id": "ANCHOR", "name": "Anchor"}},
++                {"index": 1, "action": "collect", "label": "Unknown Future Relic",
++                 "relic": {"id": "TOTALLY_UNKNOWN_RELIC", "name": "Unknown Future Relic"}},
++                {"index": 2, "action": "collect", "label": "Bag of Marbles",
++                 "relic": {"id": "BAG_OF_MARBLES", "name": "Bag of Marbles"}}
++            ]
++        });
++        struct FakeRelicEval;
++        impl Evaluator for FakeRelicEval {
++            fn evaluate(
++                &mut self,
++                rm: &mut RunManager,
++                expect: &[&str],
++            ) -> std::result::Result<Pick, String> {
++                assert_eq!(expect, &["BOSS_RELIC"]);
++                assert_eq!(rm.boss_relic_options().len(), 2);
++                Ok(Pick {
++                    decision: json!({
++                        "decision_type": "BOSS_RELIC",
++                        "classes": [
++                            {"actions": [{"kind": "pick_boss_relic", "idx": 0}]},
++                            {"actions": [{"kind": "pick_boss_relic", "idx": 1}]}
++                        ]
++                    }),
++                    probs: vec![0.35, 0.65],
++                    best: 1,
++                    ms: 1.0,
++                })
++            }
++        }
++        let mut ev = FakeRelicEval;
++        let advice = treasure(&mut ev, &state, "v0.114.0").expect("scores co-op chest");
++        assert_eq!(advice["best"]["action"], json!("choose"));
++        assert_eq!(
++            advice["best"]["index"],
++            json!(2),
++            "preserves original screen index even when an unknown relic sits at index 1"
++        );
++        assert_eq!(advice["best"]["label"], json!("Bag of Marbles"));
++        assert_eq!(advice["options"].as_array().map(Vec::len), Some(2));
++        assert!(advice["note"]
++            .as_str()
++            .is_some_and(|n| n.contains("scored with Instinct's relic head")));
++    }
+ }
 diff --git a/sts2-rs/crates/sts2-advisor/src/lib.rs b/sts2-rs/crates/sts2-advisor/src/lib.rs
 index c8de3d3..1bf0fab 100644
 --- a/sts2-rs/crates/sts2-advisor/src/lib.rs
@@ -1710,6 +2119,171 @@ index c8de3d3..1bf0fab 100644
  pub mod display_names;
  pub mod graft;
  pub mod hand_select;
+diff --git a/sts2-rs/crates/sts2-advisor/src/mirror.rs b/sts2-rs/crates/sts2-advisor/src/mirror.rs
+index b0c4052..f66349f 100644
+--- a/sts2-rs/crates/sts2-advisor/src/mirror.rs
++++ b/sts2-rs/crates/sts2-advisor/src/mirror.rs
+@@ -56,7 +56,7 @@ pub const COMBAT_RNG_STREAMS: [&str; 8] = [
+ 
+ /// Powers whose counter `state_from_dict` derives from the wire, so a carry
+ /// must not override it (`_undisclosed_power_counters`'s `derived`).
+-const DERIVED_POWER_COUNTERS: [&str; 7] = [
++const DERIVED_POWER_COUNTERS: [&str; 8] = [
+     "SLOW",
+     "WITHERING_PRESENCE",
+     "AUTOMATION",
+@@ -64,6 +64,7 @@ const DERIVED_POWER_COUNTERS: [&str; 7] = [
+     "ORBIT",
+     "JUGGLING",
+     "HARDENED_SHELL",
++    "IMPALED",
+ ];
+ 
+ /// Wire deck-pile key -> the engine's locator pile name, in the order a
+diff --git a/sts2-rs/crates/sts2-advisor/src/mirror_state.rs b/sts2-rs/crates/sts2-advisor/src/mirror_state.rs
+index 6cbb443..3d614d6 100644
+--- a/sts2-rs/crates/sts2-advisor/src/mirror_state.rs
++++ b/sts2-rs/crates/sts2-advisor/src/mirror_state.rs
+@@ -584,6 +584,68 @@ pub fn transplant_hidden(
+         (same_card(fresh, dst) == same_card(carried, c)).then_some(dst)
+     });
+ 
++    // Fool's combat state (`PlayerCombatState::fool`, v0.113.0+):
++    //  * When `fresh.player.fool` is already populated from the live wire
++    //    (authoritative arrows & impaled roster), keep reality on `arrows`
++    //    and `impaled` and carry only per-turn / per-combat counters the wire
++    //    omits (`melody` within the same round, `encore_plays`, `lullaby_round`).
++    //  * When `fresh.player.fool` is `None` (older producer without arrows),
++    //    transplant `carried.player.fool`, remapping `impaled` enemy uids
++    //    through `slots` and clearing stale mid-play `CardUid` latches.
++    if let Some(cf) = carried.player.fool.as_deref() {
++        let same_round = fresh.round == carried.round;
++        if let Some(ff) = fresh.player.fool.as_deref_mut() {
++            if same_round && ff.melody.stamp.is_none() {
++                ff.melody = cf.melody.clone();
++                ff.play_seq = ff.play_seq.max(cf.play_seq);
++                ff.last_finished_seq = ff.last_finished_seq.max(cf.last_finished_seq);
++            }
++            ff.encore_plays = ff.encore_plays.max(cf.encore_plays);
++            if ff.lullaby_round.is_none() {
++                ff.lullaby_round = cf.lullaby_round;
++            }
++        } else {
++            let mut tf = sts2_core::fool::FoolState {
++                arrows: cf.arrows.clone(),
++                impaled: smallvec::SmallVec::new(),
++                melody: if same_round {
++                    cf.melody.clone()
++                } else {
++                    sts2_core::fool::MelodyTurn::default()
++                },
++                play_seq: cf.play_seq,
++                open_plays: smallvec::SmallVec::new(),
++                aim_latch: cf.aim_latch,
++                aim_source: None,
++                quietus_latched: cf.quietus_latched,
++                arrow_attack_depth: 0,
++                stretch_latch: None,
++                encore_plays: cf.encore_plays,
++                last_finished_seq: cf.last_finished_seq,
++                lullaby_round: cf.lullaby_round,
++                attacked_card: None,
++            };
++            for (src_uid, arrow_slots) in &cf.impaled {
++                let Some(carried_slot) = carried.enemy_uids.iter().position(|u| u == src_uid)
++                else {
++                    continue;
++                };
++                if let Some(fresh_slot) = slots.iter().position(|s| *s == Some(carried_slot)) {
++                    let dst_uid = fresh.enemy_uids[fresh_slot];
++                    let alive = fresh
++                        .creatures
++                        .iter()
++                        .find(|c| c.id == dst_uid.0)
++                        .is_some_and(|c| c.current_hp > 0);
++                    if alive {
++                        tf.impaled.push((dst_uid, arrow_slots.clone()));
++                    }
++                }
++            }
++            fresh.player.fool = Some(Box::new(tf));
++        }
++    }
++
+     for name in carry_relic_counters {
+         let kind = sts2_wire::state_dict::relic_kind_from_python_name(&name).ok_or_else(|| {
+             format!("transplant_hidden: unknown relic {name:?} in carry_relic_counters")
+@@ -2327,4 +2389,70 @@ mod tests {
+         let slots = alignment_in_fresh_order(&fresh, &wire, &[Some(0), Some(2), None]);
+         assert_eq!(slots, vec![Some(2), None]);
+     }
++
++    #[test]
++    fn transplant_hidden_preserves_fool_arrows_and_merges_melody() {
++        sts2_content::cards::dispatch::ensure_installed();
++        let wire_for = |with_arrows: bool| {
++            let mut player = json!({
++                "class": "fool", "hp": 70, "max_hp": 72, "block": 0, "energy": 2,
++                "max_energy": 3, "energy_regen_per_turn": 3, "gold": 0, "relics": [],
++                "powers": [], "potions": []
++            });
++            if with_arrows {
++                player["arrows"] = json!([{"status": 1}]);
++            }
++            json!({
++                "wire_version": 1, "phase": "PlayerPlayPhase", "round": 1, "side": "Player",
++                "game_version": "v0.114.0", "is_elite": false, "turn": 1, "combat_id": 0,
++                "rng": {"seed": 1, "ascension": 10},
++                "player": player,
++                "deck": {"hand": [{"id": "FOOLISH_SHOT", "stable_idx": 0, "kind": "card", "upgraded": false}],
++                         "draw_pile": [], "discard_pile": [], "exhaust_pile": []},
++                "encounter": [{"kind": "Nibbit", "uid": 1, "hp": 25, "max_hp": 35, "block": 0,
++                    "powers": [], "intents": [], "intent_history": [], "move_state": "BITE_MOVE",
++                    "is_dead": false, "is_escaped": false}]
++            })
++        };
++        let carry = || Carry {
++            enemy_slots: None,
++            rng: false,
++            relic_counters: Vec::new(),
++            power_counters: Vec::new(),
++            turn_history: false,
++        };
++        let mut carried = sts2_wire::state_from_json(&wire_for(true)).expect("parses");
++        let e0 = carried.enemy_uids[0];
++        {
++            let f = sts2_core::fool::fool_mut(&mut carried);
++            f.impaled.push((e0, smallvec::smallvec![0]));
++            f.melody.stamp = Some((1, true));
++            f.melody.finished = [1, 0, 0];
++            f.melody.melody_cards_finished = 1;
++        }
++        // Case A: fresh has no arrows -> transplanted from carried, quiver stays empty.
++        let mut fresh_legacy = sts2_wire::state_from_json(&wire_for(false)).expect("parses");
++        assert!(fresh_legacy.player.fool.is_none());
++        transplant_hidden(&mut fresh_legacy, &carried, carry()).expect("transplants");
++        assert_eq!(sts2_core::fool::available_arrow_count(&fresh_legacy), 0);
++        assert_eq!(
++            sts2_core::fool::arrows_in(&fresh_legacy, fresh_legacy.enemy_uids[0]),
++            1
++        );
++        assert_eq!(
++            sts2_core::fool::finished_this_turn(&fresh_legacy, sts2_core::cards::CardTag::Wah),
++            1
++        );
++        // Case B: fresh has authoritative live arrows (e.g. dislodged -> Retrieved),
++        // reality wins on arrows while same-round melody still carries over.
++        let mut wire_ret = wire_for(true);
++        wire_ret["player"]["arrows"] = json!([{"status": 0}]);
++        let mut fresh_live = sts2_wire::state_from_json(&wire_ret).expect("parses");
++        transplant_hidden(&mut fresh_live, &carried, carry()).expect("transplants");
++        assert_eq!(sts2_core::fool::available_arrow_count(&fresh_live), 1);
++        assert_eq!(
++            sts2_core::fool::finished_this_turn(&fresh_live, sts2_core::cards::CardTag::Wah),
++            1
++        );
++    }
+ }
 diff --git a/sts2-rs/crates/sts2-advisor/src/serve.rs b/sts2-rs/crates/sts2-advisor/src/serve.rs
 index 1cfe7a1..d23b3a7 100644
 --- a/sts2-rs/crates/sts2-advisor/src/serve.rs
@@ -1762,6 +2336,466 @@ index 445e588..5b4fbf3 100644
          let l = &self.header.layout;
          let d = self.d;
          let nt = row.sec.len();
+diff --git a/sts2-rs/crates/sts2-wire/src/state_dict.rs b/sts2-rs/crates/sts2-wire/src/state_dict.rs
+index 5a61fda..c773139 100644
+--- a/sts2-rs/crates/sts2-wire/src/state_dict.rs
++++ b/sts2-rs/crates/sts2-wire/src/state_dict.rs
+@@ -445,6 +445,9 @@ pub struct ParsedPlayer {
+     /// C# `Spite.LostHpThisTurn`: the player took unblocked damage this turn.
+     /// A History scan a rebuilt state cannot redo. Optional; absent, false.
+     pub hp_lost_this_turn: bool,
++    /// Fool's live quiver (`$.player.arrows`, v0.113.0+): optional list of
++    /// arrow slots in gain order. `None` when omitted by the producer.
++    pub arrows: Option<Vec<sts2_core::fool::ArrowSlot>>,
+     /// Combat-history counters a rebuilt board cannot recount.
+     pub history: SeatHistory,
+ }
+@@ -915,6 +918,10 @@ pub struct ParsedEnemy {
+     /// the engine's own emit), as `(card, upgraded)`. Without them a rebuilt
+     /// fight forgot the steal (GH #1693). Unknown ids are dropped.
+     pub stolen_cards: Vec<(CardId, bool)>,
++    /// Fool arrow-slot indices currently impaled in this enemy
++    /// (`$.encounter[i].impaled_slots`, v0.113.0+). Stored on each enemy so
++    /// in-place corpse splicing never shifts its target association.
++    pub impaled_slots: Vec<u8>,
+ }
+ 
+ /// An enemy's `ai` object (#1181): the move machine's state that
+@@ -1781,6 +1788,67 @@ fn parse_player<V: WireValue>(d: &V) -> WireResult<ParsedPlayer> {
+         return Err(schema_err("$.player.gold", "must be >= 0"));
+     }
+ 
++    let arrows = match extract_optional(d, "arrows") {
++        Some(v) => {
++            let list = as_list(&v, "$.player.arrows")?;
++            let mut parsed = Vec::with_capacity(list.len());
++            for (i, item) in list.iter().enumerate() {
++                let ap = format!("$.player.arrows[{i}]");
++                let (status_raw, destroy) = if let Some(n) = item.as_i64() {
++                    (n, false)
++                } else {
++                    let ad = as_dict(item, &ap)?;
++                    let st = match extract_optional(&ad, "status") {
++                        Some(sv) => {
++                            if let Some(n) = sv.as_i64() {
++                                n
++                            } else if let Some(s) = sv.as_str() {
++                                match s.to_ascii_lowercase().as_str() {
++                                    "retrieved" | "available" => 0,
++                                    "away" | "impaled" => 1,
++                                    "destroyed" => 2,
++                                    _ => {
++                                        return Err(schema_err(
++                                            format!("{ap}.status"),
++                                            &format!("unknown arrow status {s:?}"),
++                                        ))
++                                    }
++                                }
++                            } else {
++                                return Err(schema_err(
++                                    format!("{ap}.status"),
++                                    "must be 0/1/2 or status string",
++                                ));
++                            }
++                        }
++                        None => 0,
++                    };
++                    let destroy = extract_optional(&ad, "destroy_after_impaled")
++                        .and_then(|b| b.as_bool())
++                        .unwrap_or(false);
++                    (st, destroy)
++                };
++                let status = match status_raw {
++                    0 => sts2_core::fool::ArrowStatus::Retrieved,
++                    1 => sts2_core::fool::ArrowStatus::Away,
++                    2 => sts2_core::fool::ArrowStatus::Destroyed,
++                    other => {
++                        return Err(schema_err(
++                            &ap,
++                            &format!("arrow status must be 0, 1, or 2 (got {other})"),
++                        ))
++                    }
++                };
++                parsed.push(sts2_core::fool::ArrowSlot {
++                    status,
++                    destroy_after_impaled: destroy,
++                });
++            }
++            Some(parsed)
++        }
++        None => None,
++    };
++
+     Ok(ParsedPlayer {
+         class,
+         hp,
+@@ -1802,6 +1870,7 @@ fn parse_player<V: WireValue>(d: &V) -> WireResult<ParsedPlayer> {
+         gold,
+         bound_card_played_this_turn,
+         hp_lost_this_turn,
++        arrows,
+         history: parse_seat_history(d, path)?,
+     })
+ }
+@@ -2399,6 +2468,13 @@ fn parse_enemy<V: WireValue>(d: &V, path: &str) -> WireResult<ParsedEnemy> {
+                 .collect(),
+             None => Vec::new(),
+         };
++    let impaled_slots: Vec<u8> = match extract_optional(d, "impaled_slots") {
++        Some(v) => as_list(&v, &format!("{path}.impaled_slots"))?
++            .iter()
++            .filter_map(|s| s.as_i64().and_then(|n| u8::try_from(n).ok()))
++            .collect(),
++        None => Vec::new(),
++    };
+     Ok(ParsedEnemy {
+         kind,
+         uid,
+@@ -2417,6 +2493,7 @@ fn parse_enemy<V: WireValue>(d: &V, path: &str) -> WireResult<ParsedEnemy> {
+         fabricator_last_spawned,
+         curse_of_knowledge_counter,
+         stolen_cards,
++        impaled_slots,
+     })
+ }
+ 
+@@ -4776,6 +4853,10 @@ pub fn state_from_dict_impl(parsed: &ParsedState) -> WireResult<CoreCombatState>
+                 (PowerKind::HardenedShell, Some(display)) => {
+                     (pp.amount - display).clamp(0, pp.amount.max(0))
+                 }
++                // C# `ImpaledPower.DisplayAmount => HitCounter` (3 on a fresh
++                // impale): hits remaining before the next arrow dislodges.
++                (PowerKind::Impaled, Some(display)) => display.max(0),
++                (PowerKind::Impaled, None) => sts2_core::fool::IMPALED_HITS,
+                 _ => 0,
+             });
+             state.powers.push(Power {
+@@ -5582,6 +5663,10 @@ pub fn state_from_dict_impl(parsed: &ParsedState) -> WireResult<CoreCombatState>
+         let f =
+             crate::fool_state::decode(&state, words).map_err(|e| schema_err("$.fool_state", &e))?;
+         state.player.fool = Some(Box::new(f));
++    } else if sts2_core::fool::enabled(&state) {
++        if let Some(f) = build_live_fool_state(&state, parsed) {
++            state.player.fool = Some(Box::new(f));
++        }
+     }
+     // Buff amounts the engine writes into a move at runtime (GH #1702).
+     sts2_content::monsters::retelegraph_state_dependent_buffs(&mut state);
+@@ -5590,6 +5675,130 @@ pub fn state_from_dict_impl(parsed: &ParsedState) -> WireResult<CoreCombatState>
+     Ok(state)
+ }
+ 
++/// Reconstructs `CombatState::player::fool` on a live-game wire that omits
++/// `$.fool_state` (v0.113.0+):
++///
++/// 1. Authoritative path (`$.player.arrows` present & non-empty): populates
++///    `arrows` verbatim and builds `impaled` from each enemy's `impaled_slots`
++///    (immune to in-place corpse splicing); if `impaled_slots` was omitted
++///    while `Away` arrows and our `PowerKind::Impaled` exist, distributes the
++///    `Away` slots across those impaled enemies.
++/// 2. Legacy fallback (`$.player.arrows` absent, e.g. older mod DLLs/replays):
++///    if any living enemy carries our `PowerKind::Impaled` power, synthesizes
++///    `Away` arrow slots + `impaled` entries so the engine never hallucinates a
++///    free quiver arrow (`shoot_slot_pending`) while an enemy is impaled.
++fn build_live_fool_state(
++    state: &CoreCombatState,
++    parsed: &ParsedState,
++) -> Option<sts2_core::fool::FoolState> {
++    use sts2_core::fool::{ArrowSlot, ArrowStatus, FoolState};
++
++    let mut uids = state.enemy_uids.iter();
++    let uid_of: Vec<Option<CreatureUid>> = parsed
++        .encounter
++        .iter()
++        .map(|e| {
++            if e.is_escaped {
++                None
++            } else {
++                uids.next().copied()
++            }
++        })
++        .collect();
++
++    if let Some(arrows) = parsed.player.arrows.as_deref().filter(|a| !a.is_empty()) {
++        let mut f = FoolState::default();
++        f.arrows.extend(arrows.iter().copied());
++        for (i, enemy) in parsed.encounter.iter().enumerate() {
++            if enemy.is_dead || enemy.impaled_slots.is_empty() {
++                continue;
++            }
++            let Some(uid) = uid_of.get(i).copied().flatten() else {
++                continue;
++            };
++            let slots: SmallVec<[u8; 4]> = enemy
++                .impaled_slots
++                .iter()
++                .copied()
++                .filter(|&s| usize::from(s) < f.arrows.len())
++                .collect();
++            if !slots.is_empty() {
++                f.impaled.push((uid, slots));
++            }
++        }
++        // Partial wire with `arrows` but no `impaled_slots`: distribute `Away`
++        // slot indices across living enemies holding our `ImpaledPower`.
++        if f.impaled.is_empty() {
++            let mut away: std::collections::VecDeque<u8> = f
++                .arrows
++                .iter()
++                .enumerate()
++                .filter(|(_, a)| a.status == ArrowStatus::Away)
++                .filter_map(|(idx, _)| u8::try_from(idx).ok())
++                .collect();
++            if !away.is_empty() {
++                for (i, enemy) in parsed.encounter.iter().enumerate() {
++                    if enemy.is_dead || away.is_empty() {
++                        continue;
++                    }
++                    let Some(uid) = uid_of.get(i).copied().flatten() else {
++                        continue;
++                    };
++                    let Some(pp) = enemy.powers.iter().find(|p| {
++                        p.kind == PowerKind::Impaled
++                            && (p.applier_seat.is_none() || p.applier_seat == Some(0))
++                    }) else {
++                        continue;
++                    };
++                    let want = usize::try_from(pp.amount.max(1)).unwrap_or(1);
++                    let mut slots: SmallVec<[u8; 4]> = SmallVec::new();
++                    for _ in 0..want {
++                        if let Some(s) = away.pop_front() {
++                            slots.push(s);
++                        }
++                    }
++                    if !slots.is_empty() {
++                        f.impaled.push((uid, slots));
++                    }
++                }
++            }
++        }
++        return Some(f);
++    }
++
++    // Legacy fallback when `$.player.arrows` is omitted: infer `Away` arrows
++    // from living enemies carrying our `PowerKind::Impaled`.
++    let mut f = FoolState::default();
++    for (i, enemy) in parsed.encounter.iter().enumerate() {
++        if enemy.is_dead {
++            continue;
++        }
++        let Some(uid) = uid_of.get(i).copied().flatten() else {
++            continue;
++        };
++        let Some(pp) = enemy.powers.iter().find(|p| {
++            p.kind == PowerKind::Impaled && (p.applier_seat.is_none() || p.applier_seat == Some(0))
++        }) else {
++            continue;
++        };
++        let want = usize::try_from(pp.amount.max(1)).unwrap_or(1);
++        let mut slots: SmallVec<[u8; 4]> = SmallVec::new();
++        for _ in 0..want {
++            if let Ok(slot_u8) = u8::try_from(f.arrows.len()) {
++                f.arrows.push(ArrowSlot {
++                    status: ArrowStatus::Away,
++                    destroy_after_impaled: false,
++                });
++                slots.push(slot_u8);
++            }
++        }
++        if !slots.is_empty() {
++            f.impaled.push((uid, slots));
++        }
++    }
++    (!f.arrows.is_empty()).then_some(f)
++}
++
+ /// A local cost shaved BELOW zero, which the wire can only show as 0.
+ ///
+ /// C# `CardEnergyCost.GetWithModifiers` folds the local modifiers unclamped
+diff --git a/sts2-rs/crates/sts2-workbench/src/combat_import.rs b/sts2-rs/crates/sts2-workbench/src/combat_import.rs
+index 05b06f6..49eca0e 100644
+--- a/sts2-rs/crates/sts2-workbench/src/combat_import.rs
++++ b/sts2-rs/crates/sts2-workbench/src/combat_import.rs
+@@ -105,7 +105,7 @@ const ORB_TITLE_TO_ID: [(&str, &str); 6] = [
+ 
+ /// `sts2_hint.adapter._POWER_VAR_TO_ENGINE_FIELD`: (engine power id, C#
+ /// `DynamicVar`) → the engine field holding the same quantity.
+-const POWER_VAR_TO_ENGINE_FIELD: [((&str, &str), &str); 9] = [
++const POWER_VAR_TO_ENGINE_FIELD: [((&str, &str), &str); 10] = [
+     (("CRIMSON_MANTLE", "SelfDamage"), "counter"),
+     (("INFERNO", "SelfDamage"), "counter"),
+     (("SKITTISH", "HasGainedBlockThisTurn"), "counter"),
+@@ -116,6 +116,8 @@ const POWER_VAR_TO_ENGINE_FIELD: [((&str, &str), &str); 9] = [
+     (("THE_BOMB", "Damage"), "counter"),
+     // Test Subject's Multi Claw growth (GH #1897, the mod since #1906).
+     (("PAINFUL_STABS", "ExtraMultiClawCount"), "counter"),
++    // Fool's ImpaledPower hits remaining before dislodging the next arrow.
++    (("IMPALED", "HitCounter"), "counter"),
+ ];
+ 
+ // ── registries and title maps (cached once per process) ─────────────────
+@@ -940,9 +942,64 @@ fn translate_enemy(
+     if let Some(ai) = get(enemy, "ai").filter(|v| v.is_object()) {
+         out.insert("ai".into(), ai.clone());
+     }
++    // Fool's live impaled arrow-slot indices on this enemy (v0.113.0+).
++    if let Some(slots) = enemy.get("impaled_slots").and_then(Value::as_array) {
++        let clean: Vec<Value> = slots
++            .iter()
++            .filter_map(|v| int_of(Some(v)).filter(|n| (0..=255).contains(n)))
++            .map(|n| json!(n))
++            .collect();
++        if !clean.is_empty() {
++            out.insert("impaled_slots".into(), Value::Array(clean));
++        }
++    }
+     Ok(Value::Object(out))
+ }
+ 
++/// Fool's live quiver (`$.player.arrows` / `$.allies[i].arrows`, v0.113.0+):
++/// each slot's status (`0 = Retrieved`, `1 = Away`, `2 = Destroyed`) and
++/// optional `destroy_after_impaled` flag.
++fn translate_arrows(raw: Option<&Value>) -> Option<Value> {
++    let list = raw.and_then(Value::as_array)?;
++    if list.is_empty() {
++        return None;
++    }
++    let mut out = Vec::with_capacity(list.len());
++    for item in list {
++        let status = if let Some(n) = int_of(Some(item)) {
++            n
++        } else if let Some(obj) = item.as_object() {
++            match obj.get("status") {
++                Some(Value::String(s)) => match s.to_ascii_lowercase().as_str() {
++                    "retrieved" | "available" => 0,
++                    "away" | "impaled" => 1,
++                    "destroyed" => 2,
++                    _ => continue,
++                },
++                v => match int_of(v) {
++                    Some(n) => n,
++                    None => continue,
++                },
++            }
++        } else {
++            continue;
++        };
++        if !(0..=2).contains(&status) {
++            continue;
++        }
++        let mut entry = Map::new();
++        entry.insert("status".into(), json!(status));
++        if item
++            .as_object()
++            .is_some_and(|m| truthy(m.get("destroy_after_impaled")))
++        {
++            entry.insert("destroy_after_impaled".into(), json!(true));
++        }
++        out.push(Value::Object(entry));
++    }
++    (!out.is_empty()).then_some(Value::Array(out))
++}
++
+ /// `_orb_type_stem` + `_translate_orb`: the `id` (`LIGHTNING_ORB` or
+ /// `LightningOrb`) wins; the rendered `name` is in the game's language, so it
+ /// is only the fallback (GH #1423).
+@@ -1233,6 +1290,9 @@ fn translate_ally(
+     if let Some(stars) = int_of(ally.get("stars")) {
+         out.insert("stars".into(), json!(stars));
+     }
++    if let Some(arrows) = translate_arrows(ally.get("arrows")) {
++        out.insert("arrows".into(), arrows);
++    }
+     if ally.get("hp_lost_this_turn") == Some(&Value::Bool(true)) {
+         out.insert("hp_lost_this_turn".into(), json!(true));
+     }
+@@ -1502,6 +1562,9 @@ pub fn combat_wire_from_bridge(
+     if let Some(stars) = int_of(player.get("stars")) {
+         player_out.insert("stars".into(), json!(stars));
+     }
++    if let Some(arrows) = translate_arrows(player.get("arrows")) {
++        player_out.insert("arrows".into(), arrows);
++    }
+     let character_id = get(run_state, "character").and_then(str_of).unwrap_or("");
+     if let Some(osty) =
+         translate_osty_besides(arr(board, "pets"), character_id, &["WUPPY"], &mut warnings)
+@@ -2022,4 +2085,76 @@ mod tests {
+             json!({"alive": false, "hp": 0, "max_hp": 30, "block": 0})
+         );
+     }
++
++    #[test]
++    fn fool_live_arrows_and_impaled_survive_wire_and_fallback() {
++        let base_board = |with_arrows: bool| {
++            let mut player = json!({
++                "hp": 68, "max_hp": 72, "block": 0, "energy": 2, "max_energy": 3, "powers": []
++            });
++            if with_arrows {
++                player["arrows"] = json!([{"status": 1}]);
++            }
++            let mut enemy = json!({
++                "id": "NIBBIT", "name": "Nibbit", "is_alive": true, "hp": 25, "max_hp": 35,
++                "block": 0, "next_move_id": "BITE_MOVE",
++                "powers": [{
++                    "id": "IMPALED_POWER", "name": "Impaled", "amount": 1,
++                    "display_amount": 2, "vars": {"HitCounter": 2}
++                }],
++                "intents": [{"kind": "SingleAttackIntent", "intent_type": "Attack", "damage": 8, "hits": 1}]
++            });
++            if with_arrows {
++                enemy["impaled_slots"] = json!([0]);
++            }
++            json!({
++                "type": "combat_action", "round": 1, "game_version": "v0.114.0",
++                "player": player,
++                "hand": [
++                    {"id": "FOOLISH_SHOT", "name": "Foolish Shot", "type": "Attack", "cost": 1, "effective_cost": 1},
++                    {"id": "STRIKE_FOOL", "name": "Strike", "type": "Attack", "cost": 1, "effective_cost": 1}
++                ],
++                "draw_pile": {"cards": []}, "discard_pile": {"cards": []}, "exhaust_pile": {"cards": []},
++                "enemies": [enemy],
++                "potions": [], "pets": [],
++                "run_state": {"gold": 99, "character": "FOOL", "ascension": 10, "relics": [], "master_deck": []}
++            })
++        };
++
++        // 1. Authoritative live arrows + impaled_slots path.
++        let (wire, warnings) = combat_wire_from_bridge(&base_board(true), "Fool", 10).unwrap();
++        assert!(warnings.is_empty(), "{warnings:?}");
++        assert_eq!(wire["player"]["arrows"], json!([{"status": 1}]));
++        assert_eq!(wire["encounter"][0]["impaled_slots"], json!([0]));
++        assert_eq!(wire["encounter"][0]["powers"][0]["counter"], json!(2));
++
++        let cs = sts2_wire::state_from_json(&wire).expect("engine parses Fool wire");
++        assert_eq!(sts2_core::fool::available_arrow_count(&cs), 0);
++        assert!(!sts2_core::fool::player_has_any_arrows(&cs));
++        assert_eq!(sts2_core::fool::arrows_in(&cs, cs.enemy_uids[0]), 1);
++        assert_eq!(
++            sts2_core::fool::impaled_hit_counter(&cs, cs.enemy_uids[0]),
++            Some(2)
++        );
++
++        // 2. Legacy DLL fallback (no `arrows`, no `impaled_slots`, only `IMPALED_POWER`).
++        let (wire_fb, _) = combat_wire_from_bridge(&base_board(false), "Fool", 10).unwrap();
++        let cs_fb = sts2_wire::state_from_json(&wire_fb).expect("engine parses fallback wire");
++        assert_eq!(sts2_core::fool::available_arrow_count(&cs_fb), 0);
++        assert!(!sts2_core::fool::player_has_any_arrows(&cs_fb));
++        assert_eq!(sts2_core::fool::arrows_in(&cs_fb, cs_fb.enemy_uids[0]), 1);
++        assert_eq!(
++            sts2_core::fool::impaled_hit_counter(&cs_fb, cs_fb.enemy_uids[0]),
++            Some(2)
++        );
++
++        // 3. Multi-arrow quiver: 1 away + 1 retrieved => 1 available arrow (slot 1).
++        let mut two = base_board(true);
++        two["player"]["arrows"] = json!([{"status": 1}, {"status": 0}]);
++        let (wire2, _) = combat_wire_from_bridge(&two, "Fool", 10).unwrap();
++        let cs2 = sts2_wire::state_from_json(&wire2).expect("parses 2-arrow quiver");
++        assert_eq!(sts2_core::fool::available_arrow_count(&cs2), 1);
++        assert!(sts2_core::fool::player_has_any_arrows(&cs2));
++        assert_eq!(sts2_core::fool::next_arrow(&cs2), Some(1));
++    }
+ }
 diff --git a/sts2-rs/crates/sts2-workbench/src/state_import.rs b/sts2-rs/crates/sts2-workbench/src/state_import.rs
 index a1ac4d6..335d629 100644
 --- a/sts2-rs/crates/sts2-workbench/src/state_import.rs
