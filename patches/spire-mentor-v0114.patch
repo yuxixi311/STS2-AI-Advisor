@@ -1,3 +1,28 @@
+diff --git a/spire-mentor-mod/AdviceMarks.cs b/spire-mentor-mod/AdviceMarks.cs
+index f996ede..f5c4467 100644
+--- a/spire-mentor-mod/AdviceMarks.cs
++++ b/spire-mentor-mod/AdviceMarks.cs
+@@ -173,6 +173,7 @@ public static class AdviceMarks
+         }
+ 
+         var marks = new List<Mark>();
++        int multiBestSeq = 0;
+         foreach (((MarkKind kind, int key), MarkOption o) in byThing)
+         {
+             bool planned = order.TryGetValue((kind, key), out var step);
+@@ -197,7 +198,11 @@ public static class AdviceMarks
+             {
+                 continue;
+             }
+-            int? markOrder = planned ? step.Order : tier == MarkTier.Best ? 1 : null;
++            int? markOrder = planned
++                ? step.Order
++                : tier == MarkTier.Best
++                    ? (kind == MarkKind.ScreenOption ? ++multiBestSeq : 1)
++                    : null;
+             int? target = planned ? step.Step.TargetIndex ?? o.TargetIndex : o.TargetIndex;
+             int? ally = planned ? step.Step.AllyIndex ?? o.AllyIndex : o.AllyIndex;
+             marks.Add(new Mark(kind, key, tier, markOrder, target, ally, o.Label, o.Share, o.Q));
 diff --git a/spire-mentor-mod/MainFile.cs b/spire-mentor-mod/MainFile.cs
 index e88f128..100eff8 100644
 --- a/spire-mentor-mod/MainFile.cs
@@ -33,19 +58,277 @@ index ecaeffe..0d8371f 100644
          }
          if (_hint != null && GodotObject.IsInstanceValid(_hint))
          {
+diff --git a/spire-mentor-mod/SimHud.cs b/spire-mentor-mod/SimHud.cs
+index f4dbb45..0df96f1 100644
+--- a/spire-mentor-mod/SimHud.cs
++++ b/spire-mentor-mod/SimHud.cs
+@@ -220,6 +220,15 @@ internal sealed class SimAdvice
+     /// move up to this long. 0 on a normal reply and on older advisors.
+     /// </summary>
+     public int WaitForAllyMs;
++    public string? WaitForAllyCard;
++    public string? WaitForAllyReason;
++    public string? WaitForAllyCharacter;
++
++    /// <summary>Structured co-op tactical context (`advice.coop`) for the local
++    /// player's HUD in multiplayer combat.</summary>
++    public string? CoopStatus;
++    public string? CoopWaitBanner;
++    public readonly List<string> CoopDanger = new();
+ 
+     /// <summary>Projected route through the act (map advice only).</summary>
+     public readonly List<SimPathNode> Path = new();
+@@ -265,6 +274,24 @@ internal sealed class SimAdvice
+         if (el.TryGetProperty("wait_for_ally", out JsonElement waitEl) && waitEl.ValueKind == JsonValueKind.Object)
+         {
+             advice.WaitForAllyMs = Math.Max(0, ReadInt(waitEl, "max_ms") ?? 0);
++            advice.WaitForAllyCard = ReadString(waitEl, "card");
++            advice.WaitForAllyReason = ReadString(waitEl, "reason");
++            advice.WaitForAllyCharacter = ReadString(waitEl, "character");
++        }
++        if (el.TryGetProperty("coop", out JsonElement coopEl) && coopEl.ValueKind == JsonValueKind.Object)
++        {
++            advice.CoopStatus = ReadString(coopEl, "status");
++            advice.CoopWaitBanner = ReadString(coopEl, "wait_banner");
++            if (coopEl.TryGetProperty("danger", out JsonElement dangerEl) && dangerEl.ValueKind == JsonValueKind.Array)
++            {
++                foreach (JsonElement d in dangerEl.EnumerateArray())
++                {
++                    if (d.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(d.GetString()))
++                    {
++                        advice.CoopDanger.Add(d.GetString()!);
++                    }
++                }
++            }
+         }
+         if (el.TryGetProperty("pick", out JsonElement pickEl) && pickEl.ValueKind == JsonValueKind.Object)
+         {
+@@ -709,8 +736,16 @@ internal sealed class SimHud
+                 SimHighlights.Instance.Clear();
+                 return;
+             }
++            List<MarkOption> markOptions = advice.Options.ConvertAll(o => o.ToMark());
++            if (advice.Best?.Action == "skip" && !markOptions.Exists(o => o.Action == "skip" && o.IsBest))
++            {
++                markOptions.Add(new MarkOption(
++                    string.IsNullOrWhiteSpace(advice.Best.Label) ? "confirm" : advice.Best.Label,
++                    "skip", null, null, null, null, null,
++                    IsBest: true, InBand: false, Share: null, Q: null, PickRank: null));
++            }
+             List<Mark> marks = AdviceMarks.Build(
+-                advice.Options.ConvertAll(o => o.ToMark()),
++                markOptions,
+                 peek ? null : advice.Plan.ConvertAll(s => s.ToMark()));
+             if (peek)
+             {
+@@ -915,10 +950,21 @@ internal sealed class SimHud
+         FrameLink.PublishAdvice(advice); // framed, panels inside: keep the frame current
+ 
+         bool hasRanked = advice.Options.Exists(o => o.PWin != null || o.Q != null || o.VisitShare != null);
++        List<SimAdviceOption> allBest = advice.Options.FindAll(o => o.IsBest);
++        List<SimAdviceOption> unrankedBest = hasRanked ? new List<SimAdviceOption>() : allBest;
++        bool isCardSelect = _latestDecision?.AdviceFor == NonCombatBridgeProtocol.CardSelectState;
++        bool isHandConfirm = _latestDecision?.Signature?.StartsWith("handselect:confirm:", StringComparison.Ordinal) == true;
++        bool hasSelectionAction = !hasRanked && (unrankedBest.Count > 0 || advice.Best?.Action == "skip");
++        bool hasCoopBanner = !string.IsNullOrWhiteSpace(advice.CoopStatus) ||
++                             !string.IsNullOrWhiteSpace(advice.CoopWaitBanner) ||
++                             advice.WaitForAllyMs > 0 ||
++                             advice.CoopDanger.Count > 0;
+         bool hasEval = advice.BestQ != null || advice.PWin != null;
+         bool hasEstimate = advice.Estimate != null;
+         bool wantPanel = (SpireMentorModConfig.ShowWinBar && (hasEval || hasEstimate)) ||
+                          (SpireMentorModConfig.ShowRankedList && hasRanked) ||
++                         hasSelectionAction ||
++                         hasCoopBanner ||
+                          advice.Pv.Count > 0 || advice.Plan.Count > 0;
+         if (!wantPanel || _adviceRows == null || !GodotObject.IsInstanceValid(_adviceRows))
+         {
+@@ -955,6 +1001,63 @@ internal sealed class SimHud
+             _adviceRows.AddChildSafely(BuildEstimateBar(estimate));
+         }
+ 
++        if (hasCoopBanner)
++        {
++            if (!string.IsNullOrWhiteSpace(advice.CoopStatus))
++            {
++                Label coopLbl = SmallLabel(advice.CoopStatus, new Color(0.55f, 0.90f, 1f));
++                coopLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
++                coopLbl.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
++                _adviceRows.AddChildSafely(coopLbl);
++            }
++            string? waitText = !string.IsNullOrWhiteSpace(advice.CoopWaitBanner)
++                ? advice.CoopWaitBanner
++                : !string.IsNullOrWhiteSpace(advice.WaitForAllyCard)
++                    ? L10n.F("Wait for teammate: {0}", Words(advice.WaitForAllyCard))
++                    : null;
++            if (!string.IsNullOrWhiteSpace(waitText))
++            {
++                Label waitLbl = SmallLabel($"⏳ {waitText}", new Color(1f, 0.86f, 0.30f));
++                waitLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
++                waitLbl.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
++                _adviceRows.AddChildSafely(waitLbl);
++            }
++            foreach (string d in advice.CoopDanger)
++            {
++                Label dangerLbl = SmallLabel($"⚠ {d}", new Color(1f, 0.48f, 0.38f));
++                dangerLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
++                dangerLbl.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
++                _adviceRows.AddChildSafely(dangerLbl);
++            }
++        }
++
++        // Explicit single-vs-multi-select / confirm banner for hand/card
++        // selections (e.g. Gambling Chip), shown on BOTH the first ranked
++        // response and subsequent remembered-pick / confirm responses.
++        bool isSelectConfirm = isHandConfirm || (advice.Best?.Action == "skip" && (isCardSelect || !hasRanked));
++        if (isSelectConfirm)
++        {
++            string skipLabel = string.IsNullOrWhiteSpace(advice.Best?.Label) ? L10n.T("confirm") : Words(advice.Best.Label);
++            Label hdr = SmallLabel(L10n.F("Selection done · click {0}", skipLabel), new Color(1f, 0.88f, 0.35f));
++            hdr.AutowrapMode = TextServer.AutowrapMode.WordSmart;
++            hdr.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
++            _adviceRows.AddChildSafely(hdr);
++        }
++        else if (allBest.Count > 1)
++        {
++            Label hdr = SmallLabel(L10n.F("Multi-select ({0} cards left):", allBest.Count), new Color(1f, 0.88f, 0.35f));
++            _adviceRows.AddChildSafely(hdr);
++            Label hint = SmallLabel(L10n.T("Pick highlighted cards, then click Confirm"), new Color(0.75f, 0.85f, 0.95f));
++            hint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
++            hint.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
++            _adviceRows.AddChildSafely(hint);
++        }
++        else if (isCardSelect && allBest.Count == 1)
++        {
++            Label hdr = SmallLabel(L10n.T("Select 1 card:"), new Color(1f, 0.88f, 0.35f));
++            _adviceRows.AddChildSafely(hdr);
++        }
++
+         if (SpireMentorModConfig.ShowRankedList && hasRanked)
+         {
+             // Best first, then the plan in its order, then by share. A move
+@@ -1004,6 +1107,39 @@ internal sealed class SimHud
+             {
+                 _adviceRows.AddChildSafely(SmallLabel(line, new Color(0.7f, 0.7f, 0.75f)));
+             }
++            if ((isCardSelect || allBest.Count > 1) && !string.IsNullOrWhiteSpace(advice.Note))
++            {
++                Label noteLbl = SmallLabel(advice.Note, new Color(0.72f, 0.76f, 0.82f));
++                noteLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
++                noteLbl.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
++                _adviceRows.AddChildSafely(noteLbl);
++            }
++        }
++
++        else if (hasSelectionAction)
++        {
++            if (!isSelectConfirm)
++            {
++                if (!isCardSelect && unrankedBest.Count == 1)
++                {
++                    Label hdr = SmallLabel(L10n.T("Select 1 card:"), new Color(1f, 0.88f, 0.35f));
++                    _adviceRows.AddChildSafely(hdr);
++                }
++                for (int i = 0; i < unrankedBest.Count; i++)
++                {
++                    Label item = SmallLabel($"  {i + 1}. {Words(unrankedBest[i].Label)}", new Color(1f, 0.96f, 0.82f));
++                    item.AutowrapMode = TextServer.AutowrapMode.WordSmart;
++                    item.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
++                    _adviceRows.AddChildSafely(item);
++                }
++            }
++            if (!string.IsNullOrWhiteSpace(advice.Note))
++            {
++                Label noteLbl = SmallLabel(advice.Note, new Color(0.72f, 0.76f, 0.82f));
++                noteLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
++                noteLbl.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
++                _adviceRows.AddChildSafely(noteLbl);
++            }
+         }
+ 
+         // The turn's plan in words, numbered like the cards' badges. Without a
+diff --git a/spire-mentor-mod/SimScreenAdvice.cs b/spire-mentor-mod/SimScreenAdvice.cs
+index 5eda98e..dbda698 100644
+--- a/spire-mentor-mod/SimScreenAdvice.cs
++++ b/spire-mentor-mod/SimScreenAdvice.cs
+@@ -1082,7 +1082,7 @@ internal static class SimScreenAdvice
+             {
+                 Note = note,
+                 Best = new SimBestAction { Action = "choose", Index = 0, Label = label },
+-                Options = { new SimAdviceOption { Label = label, IsBest = true } },
++                Options = { new SimAdviceOption { Action = "choose", Index = 0, Label = label, IsBest = true } },
+             },
+             Choose = choose,
+         };
+@@ -2528,7 +2528,7 @@ internal static class SimScreenAdvice
+         if (canConfirm && !CardSelectRules.HandOffersMorePicks(selected, maxSelect, holders.Count))
+         {
+             string label = selected == 1 ? "confirm" : $"confirm ({selected} cards)";
+-            return LocalDecision(
++            SimScreenDecision confirmDecision = LocalDecision(
+                 NonCombatBridgeProtocol.CardSelectState, hand, "NPlayerHand",
+                 selected == 1 ? L10n.T("hand select: confirm") : L10n.F("hand select: confirm ({0} cards)", selected), label,
+                 _ =>
+@@ -2541,6 +2541,9 @@ internal static class SimScreenAdvice
+                     return true;
+                 },
+                 signature: $"handselect:confirm:{selected}");
++            confirmDecision.OptionNodes = new List<Control?> { confirm };
++            confirmDecision.SkipNode = confirm;
++            return confirmDecision;
+         }
+ 
+         if (holders.Count == 0)
+@@ -2604,6 +2607,8 @@ internal static class SimScreenAdvice
+             State = state,
+             OptionCount = holders.Count,
+             OptionLabels = labels,
++            OptionNodes = holders.Cast<Control?>().ToList(),
++            SkipNode = confirm,
+             Screen = hand,
+             ScreenName = "NPlayerHand",
+             // `index == OptionCount` is the takeover's SKIP leg (SimAdvisor).
 diff --git a/spire-mentor-mod/ZhText.Hud.cs b/spire-mentor-mod/ZhText.Hud.cs
-index 60f840b..47b3e32 100644
+index 60f840b..4aea8ab 100644
 --- a/spire-mentor-mod/ZhText.Hud.cs
 +++ b/spire-mentor-mod/ZhText.Hud.cs
-@@ -221,5 +221,8 @@ internal static partial class ZhText
+@@ -221,5 +221,14 @@ internal static partial class ZhText
          ("▴ show fewer", "▴ 收起"),
          ("… {0} more ▾", "… 还有 {0} 项 ▾"),
          ("{0} HP", "{0} 生命"),
 +        ("Gamepad", "手柄"),
 +        ("Steam Deck / gamepad: hold L3 + Up(AI once) / Right(Auto) / Down(Autobattle) / Left(AI on-off) / R3(HUD) / L1-R1(Speed) / B(Undo) / View(Help)",
 +         "Steam Deck / 手柄：按住 L3 + 上(AI走一步) / 右(全自动) / 下(仅自动战斗) / 左(开关AI) / R3(HUD) / L1-R1(倍速) / B(撤回回合) / View(帮助)"),
++        ("Selection done · click {0}", "选牌完成 · 请点击「{0}」"),
++        ("Multi-select ({0} cards left):", "多选建议（还需选 {0} 张）："),
++        ("Pick highlighted cards, then click Confirm", "依次点击高亮卡牌，选完后点确认"),
++        ("Select 1 card:", "单选建议（选 1 张）："),
++        ("confirm", "确认"),
++        ("Wait for teammate: {0}", "建议先等队友出「{0}」"),
      };
  }
+diff --git a/spire-mentor-mod/tests/unit/Program.cs b/spire-mentor-mod/tests/unit/Program.cs
+index 38a9046..79bea48 100644
+--- a/spire-mentor-mod/tests/unit/Program.cs
++++ b/spire-mentor-mod/tests/unit/Program.cs
+@@ -1337,6 +1337,17 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+     };
+     Check("marks: card reward pick + skip alt", Show(AdviceMarks.Build(rewardMarks, null)), "ScreenOption1:Best#1 Skip0:Alt");
+ 
++    var multiSelect = new List<MarkOption>
++    {
++        new("Strike", "choose", null, null, null, null, 0, true, false, null, null, null),
++        new("Bash", "choose", null, null, null, null, 1, false, false, null, null, null),
++        new("Defend", "choose", null, null, null, null, 2, true, false, null, null, null),
++        new("Strike", "choose", null, null, null, null, 4, true, false, null, null, null),
++    };
++    Check("marks: multi-select numbers each best card 1..N",
++        Show(AdviceMarks.Build(multiSelect, null)),
++        "ScreenOption0:Best#1 ScreenOption2:Best#2 ScreenOption4:Best#3");
++
+     // Search: a Q within the band is as good as the pick.
+     var qs = new List<MarkOption>
+     {
 diff --git a/sts2-pycli/python/ppo/e2e/factory.py b/sts2-pycli/python/ppo/e2e/factory.py
 index 59cf430..e30184d 100644
 --- a/sts2-pycli/python/ppo/e2e/factory.py
@@ -382,11 +665,430 @@ index aa0499d..cfadc7d 100644
  
  [build-dependencies]
  # `SRC_HASH`: linked into `sts2_rs`, so part of its content identity
+diff --git a/sts2-rs/crates/sts2-advisor/src/advisor_mirror.rs b/sts2-rs/crates/sts2-advisor/src/advisor_mirror.rs
+index 73ba807..7c96028 100644
+--- a/sts2-rs/crates/sts2-advisor/src/advisor_mirror.rs
++++ b/sts2-rs/crates/sts2-advisor/src/advisor_mirror.rs
+@@ -1037,30 +1037,34 @@ impl AdvisorMirror {
+         if !now_source.is_empty() && now_source != held.source {
+             return forget(self);
+         }
+-        let mut expected = held.offer.clone();
++        let mut pool = held.offer.clone();
+         let now: Vec<Identity> = offered.iter().map(identity).collect();
+-        let Some(taken) = expected.len().checked_sub(now.len()) else {
+-            return forget(self);
+-        };
+-        if taken >= held.plan.len() {
++        if now.len() > pool.len() {
+             return forget(self);
+         }
+-        for ident in &held.plan[..taken] {
+-            match expected.iter().position(|e| e == ident) {
++        // Order-independent multiset diff (`removed = held.offer \ now`) so
++        // human players clicking multi-select cards (e.g. Gambling Chip) in any
++        // order keep the remaining planned picks highlighted.
++        for cur in &now {
++            match pool.iter().position(|e| e == cur) {
+                 Some(i) => {
+-                    expected.remove(i);
++                    pool.remove(i);
+                 }
+                 None => return forget(self),
+             }
+         }
+-        let mut a = expected;
+-        let mut b = now.clone();
+-        a.sort();
+-        b.sort();
+-        if a != b {
+-            return forget(self);
++        let mut remaining = held.plan.clone();
++        for rem in &pool {
++            match remaining.iter().position(|p| p == rem) {
++                Some(i) => {
++                    remaining.remove(i);
++                }
++                None => return forget(self),
++            }
+         }
+-        let want = &held.plan[taken];
++        let Some(want) = remaining.first() else {
++            return forget(self);
++        };
+         match now.iter().position(|n| n == want) {
+             Some(i) => Some(i),
+             None => forget(self),
+@@ -1382,13 +1386,26 @@ impl AdvisorMirror {
+         self.bump("searched_selects", 1);
+         let (head, line, taken, total, rest) = match &self.picks {
+             Some(p) => {
+-                let taken = p.offer.len().saturating_sub(cards.len());
++                let mut pool = p.offer.clone();
++                for c in cards {
++                    let id = identity(c);
++                    if let Some(i) = pool.iter().position(|e| e == &id) {
++                        pool.remove(i);
++                    }
++                }
++                let mut remaining = p.plan.clone();
++                for rem in &pool {
++                    if let Some(i) = remaining.iter().position(|x| x == rem) {
++                        remaining.remove(i);
++                    }
++                }
++                let taken = p.plan.len().saturating_sub(remaining.len());
+                 (
+                     p.head.clone(),
+                     p.set_line.clone(),
+                     taken,
+                     p.plan.len(),
+-                    p.plan.get(taken..).unwrap_or_default().to_vec(),
++                    remaining,
+                 )
+             }
+             None => (tr(SEARCH_HEAD).to_string(), None, 1, 2, Vec::new()),
+@@ -1913,4 +1930,45 @@ mod tests {
+             "forgotten"
+         );
+     }
++
++    #[test]
++    fn an_out_of_order_pick_keeps_the_remaining_plan() {
++        let cards = brew_hand();
++        let mut m = AdvisorMirror::new(true, false);
++        // Plan wants indices [2 (Defend), 1 (Strike+), 5 (Strike)].
++        let picks = [2, 1, 5];
++        let line = set_line(&brew_state(&cards, 0), &card_labels(&cards), &picks);
++        m.remember_planned_picks(
++            &json!("GAMBLERS_BREW"),
++            &cards,
++            &picks,
++            "Instinct · choice",
++            line,
++        );
++        // Player clicks index 5 (Strike) FIRST (out of order!).
++        let mut after = cards.clone();
++        after.remove(5);
++        let cfg = RecommendConfig::default();
++        let mut wire_for = |_: &Value, _: Option<&str>, _: i64, _: i64, _: u64| {
++            Err::<Value, _>(("Unreachable".to_string(), "no wire".to_string()))
++        };
++        let got = m
++            .answer_card_select(
++                &brew_state(&after, 1),
++                Some(&cfg),
++                None,
++                None,
++                None,
++                &mut wire_for,
++            )
++            .expect("out-of-order pick still tracks remaining cards");
++        let best: Vec<bool> = got["options"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .map(|o| o["is_best"].as_bool().unwrap())
++            .collect();
++        // Remaining planned cards are index 1 (Strike+) and index 2 (Defend).
++        assert_eq!(best, [false, true, true, false, false]);
++    }
+ }
+diff --git a/sts2-rs/crates/sts2-advisor/src/coop.rs b/sts2-rs/crates/sts2-advisor/src/coop.rs
+index 48eaa4d..6593a55 100644
+--- a/sts2-rs/crates/sts2-advisor/src/coop.rs
++++ b/sts2-rs/crates/sts2-advisor/src/coop.rs
+@@ -211,6 +211,152 @@ pub fn apply_ally_wait(state: &Value, advice: Value) -> Value {
+     advice
+ }
+ 
++/// Localized display name for a teammate character id (`IRONCLAD`, `Silent`, ...).
++fn ally_character_name(raw: &Value, idx: usize) -> String {
++    let s = if truthy(raw) {
++        py::str_of(raw)
++    } else {
++        String::new()
++    };
++    let key = s.trim().to_uppercase();
++    let zh = crate::i18n::is_zh();
++    match key.as_str() {
++        "IRONCLAD" | "THE_IRONCLAD" => if zh { "铁甲战士" } else { "Ironclad" }.to_string(),
++        "SILENT" | "THE_SILENT" => if zh { "静默猎手" } else { "Silent" }.to_string(),
++        "DEFECT" | "THE_DEFECT" => if zh { "故障机器人" } else { "Defect" }.to_string(),
++        "REGENT" | "THE_REGENT" => if zh { "摄政王" } else { "Regent" }.to_string(),
++        "NECROBINDER" | "THE_NECROBINDER" => if zh { "亡灵骑士" } else { "Necrobinder" }.to_string(),
++        "FOOL" | "THE_FOOL" => if zh { "愚者" } else { "Fool" }.to_string(),
++        "" => trf("teammate {n}", &[("n", &(idx + 1))]),
++        _ => s,
++    }
++}
++
++/// Total enemy attack intent damage facing every living player this round.
++fn incoming_enemy_damage(state: &Value) -> i64 {
++    let mut total = 0_i64;
++    for enemy in py::list(state, "enemies") {
++        let alive_flag = enemy
++            .as_object()
++            .and_then(|m| m.get("is_alive"))
++            .is_none_or(truthy);
++        let dead_flag = truthy(get(enemy, "is_dead"));
++        let hp = py::int_of(get(enemy, "hp"));
++        if !alive_flag || dead_flag || hp <= 0 {
++            continue;
++        }
++        for intent in py::list(enemy, "intents") {
++            let td = py::int_of(get(intent, "total_damage"));
++            if td > 0 {
++                total += td;
++                continue;
++            }
++            let dmg = py::int_of(get(intent, "damage"));
++            if dmg > 0 {
++                let hits = py::int_of(get(intent, "hits")).max(1);
++                total += dmg * hits;
++            }
++        }
++    }
++    total
++}
++
++/// Attach structured co-op tactical context (`advice.coop`) for the local
++/// player's HUD on multiplayer combat replies. Leaves single-player replies
++/// untouched.
++#[must_use]
++pub fn apply_coop_context(state: &Value, advice: Value) -> Value {
++    if !crate::instinct_advisor::is_coop_state(state) {
++        return advice;
++    }
++    let allies = py::list(state, "allies");
++    let total_allies = allies.len();
++    let mut living_allies = 0_usize;
++    let mut active_allies = 0_usize;
++    let incoming = incoming_enemy_damage(state);
++    let mut danger: Vec<String> = Vec::new();
++
++    for (idx, ally) in allies.iter().enumerate() {
++        let hp = py::int_of(get(ally, "hp"));
++        let max_hp = py::int_of(get(ally, "max_hp")).max(hp).max(1);
++        let dead = truthy(get(ally, "is_dead")) || hp <= 0;
++        if dead {
++            continue;
++        }
++        living_allies += 1;
++        let ended = truthy(get(ally, "ended_turn"));
++        if !ended {
++            active_allies += 1;
++        }
++        let block = py::int_of(get(ally, "block")).max(0);
++        let unblocked = (incoming - block).max(0);
++        if unblocked > 0 {
++            let name = ally_character_name(get(ally, "character"), idx);
++            if unblocked >= hp {
++                danger.push(trf(
++                    "Teammate {name} faces lethal {dmg} unblocked (HP {hp}/{max_hp})",
++                    &[
++                        ("name", &name),
++                        ("dmg", &unblocked),
++                        ("hp", &hp),
++                        ("max_hp", &max_hp),
++                    ],
++                ));
++            } else if unblocked * 2 >= hp || (hp - unblocked) * 10 <= max_hp * 3 {
++                danger.push(trf(
++                    "Teammate {name} takes {dmg} unblocked (HP {hp}/{max_hp})",
++                    &[
++                        ("name", &name),
++                        ("dmg", &unblocked),
++                        ("hp", &hp),
++                        ("max_hp", &max_hp),
++                    ],
++                ));
++            }
++        }
++    }
++
++    let status = if living_allies == 0 {
++        tr("Co-op MCTS · teammates down").to_string()
++    } else if active_allies > 0 {
++        trf(
++            "Co-op MCTS · {n} teammate(s) still acting",
++            &[("n", &active_allies)],
++        )
++    } else {
++        tr("Co-op MCTS · teammates ended turn").to_string()
++    };
++
++    let wait_banner = advice
++        .get("wait_for_ally")
++        .filter(|w| w.is_object())
++        .map(|w| {
++            let who = ally_character_name(get(w, "character"), 0);
++            let card = py::str_of(get(w, "card"));
++            let reason = py::str_of(get(w, "reason"));
++            trf(
++                "Wait for {who}'s {card}: {reason}",
++                &[("who", &who), ("card", &card), ("reason", &reason)],
++            )
++        });
++
++    let mut advice = advice;
++    let mut coop_obj = serde_json::Map::new();
++    coop_obj.insert("status".into(), json!(status));
++    coop_obj.insert("living_allies".into(), json!(living_allies));
++    coop_obj.insert("total_allies".into(), json!(total_allies));
++    coop_obj.insert("active_allies".into(), json!(active_allies));
++    coop_obj.insert("incoming_damage".into(), json!(incoming));
++    if !danger.is_empty() {
++        coop_obj.insert("danger".into(), json!(danger));
++    }
++    if let Some(banner) = wait_banner {
++        coop_obj.insert("wait_banner".into(), json!(banner));
++    }
++    advice["coop"] = Value::Object(coop_obj);
++    advice
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -244,4 +390,47 @@ mod tests {
+             None
+         );
+     }
++
++    #[test]
++    fn coop_context_summarizes_allies_danger_and_wait_banner_and_skips_solo() {
++        let solo = json!({
++            "player_count": 1,
++            "hand": [{"id": "STRIKE_IRONCLAD", "type": "Attack"}],
++            "enemies": [{"hp": 20, "intents": [{"total_damage": 15}]}],
++        });
++        let solo_out = apply_coop_context(&solo, json!({"best": {"card_index": 0}}));
++        assert!(solo_out.get("coop").is_none());
++
++        let coop_state = json!({
++            "player_count": 2,
++            "hand": [{"id": "STRIKE_IRONCLAD", "type": "Attack"}],
++            "enemies": [
++                {"hp": 30, "powers": [], "intents": [{"total_damage": 22}]}
++            ],
++            "allies": [
++                {
++                    "character": "IRONCLAD",
++                    "hp": 15,
++                    "max_hp": 80,
++                    "block": 4,
++                    "is_dead": false,
++                    "ended_turn": false,
++                    "energy": 3,
++                    "hand": [{"id": "BASH", "cost": 2, "name": "Bash"}]
++                }
++            ]
++        });
++        let advice = apply_ally_wait(&coop_state, json!({"best": {"card_index": 0}, "note": "mcts"}));
++        let advice = apply_coop_context(&coop_state, advice);
++        assert_eq!(advice["coop"]["living_allies"], json!(1));
++        assert_eq!(advice["coop"]["active_allies"], json!(1));
++        assert_eq!(advice["coop"]["incoming_damage"], json!(22));
++        let danger = advice["coop"]["danger"].as_array().unwrap();
++        assert_eq!(danger.len(), 1);
++        assert!(danger[0].as_str().unwrap().contains("18"));
++        assert!(advice["coop"]["wait_banner"]
++            .as_str()
++            .unwrap()
++            .contains("Bash"));
++    }
+ }
+diff --git a/sts2-rs/crates/sts2-advisor/src/display_names.rs b/sts2-rs/crates/sts2-advisor/src/display_names.rs
+index 9bdb921..8127783 100644
+--- a/sts2-rs/crates/sts2-advisor/src/display_names.rs
++++ b/sts2-rs/crates/sts2-advisor/src/display_names.rs
+@@ -469,6 +469,23 @@ impl Names {
+                 self.humanize_value(v);
+             }
+         }
++        if let Some(Value::Object(wait)) = map.get_mut("wait_for_ally") {
++            if let Some(v) = wait.get_mut("card") {
++                self.humanize_value(v);
++            }
++        }
++        if let Some(Value::Object(coop)) = map.get_mut("coop") {
++            for key in ["wait_banner", "status"] {
++                if let Some(v) = coop.get_mut(key) {
++                    self.humanize_value(v);
++                }
++            }
++            if let Some(Value::Array(danger)) = coop.get_mut("danger") {
++                for v in danger {
++                    self.humanize_value(v);
++                }
++            }
++        }
+         if let Some(Value::Array(pv)) = map.get_mut("pv") {
+             for v in pv {
+                 self.humanize_value(v);
+diff --git a/sts2-rs/crates/sts2-advisor/src/graft.rs b/sts2-rs/crates/sts2-advisor/src/graft.rs
+index 4c5363f..2c8a321 100644
+--- a/sts2-rs/crates/sts2-advisor/src/graft.rs
++++ b/sts2-rs/crates/sts2-advisor/src/graft.rs
+@@ -1206,4 +1206,20 @@ pub(crate) mod tests {
+         let e = graft_run(&msg, "v0.111.0").unwrap_err();
+         assert!(matches!(e, GraftError::Unavailable(m) if m.contains("act map")));
+     }
++
++    #[test]
++    fn fool_v0114_run_grafts_cleanly() {
++        let mut msg = seedless_message(&screen_map(&reference_run(1)), 1);
++        msg["run_state"]["character"] = json!("FOOL");
++        msg["run_state"]["master_deck"] = json!([
++            {"id": "STRIKE_FOOL"},
++            {"id": "DEFEND_FOOL"},
++            {"id": "FOOLISH_SHOT"},
++        ]);
++        msg["run_state"]["relics"] = json!([{"id": "SONG_BOW"}]);
++        let (rm, notes) = graft_run(&msg, "v0.114.0").expect("Fool v0.114.0 graft");
++        assert_eq!(rm.run_state.master_deck.len(), 3, "{notes:?}");
++        assert_eq!(rm.run_state.relics.len(), 1, "{notes:?}");
++        assert!(notes.iter().all(|n| !n.contains("left out")), "{notes:?}");
++    }
+ }
 diff --git a/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs b/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
-index e4ac7b0..f6dd349 100644
+index e4ac7b0..75101a7 100644
 --- a/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
-@@ -307,4 +307,19 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+@@ -75,6 +75,31 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+         "co-op: wait for the teammate's {card} ({reason})",
+         "合作：等队友的{card}（{reason}）",
+     ),
++    (
++        "co-op combat uses teammate-aware MCTS",
++        "多人战斗已切换队友感知 MCTS",
++    ),
++    ("Co-op MCTS · teammates down", "联机协同 MCTS · 队友已倒下"),
++    (
++        "Co-op MCTS · {n} teammate(s) still acting",
++        "联机协同 MCTS · {n} 位队友尚未结束回合",
++    ),
++    (
++        "Co-op MCTS · teammates ended turn",
++        "联机协同 MCTS · 队友均已结束回合",
++    ),
++    (
++        "Wait for {who}'s {card}: {reason}",
++        "建议先等队友（{who}）出「{card}」：{reason}",
++    ),
++    (
++        "Teammate {name} faces lethal {dmg} unblocked (HP {hp}/{max_hp})",
++        "队友危急：{name} 面临致死伤害 {dmg}（血量 {hp}/{max_hp}）",
++    ),
++    (
++        "Teammate {name} takes {dmg} unblocked (HP {hp}/{max_hp})",
++        "队友承压：{name} 将受未格挡伤 {dmg}（血量 {hp}/{max_hp}）",
++    ),
+     // -- Instinct ----------------------------------------------------------
+     (
+         "Instinct (e2e net, no search) · {dtype} · {p}% · {ms} ms",
+@@ -307,4 +332,19 @@ pub(super) const TABLE: &[(&str, &str)] = &[
      ("the AI's line", "AI 的打法"),
      ("{subject} {events}", "{subject}{events}"),
      (" on turn {n}", "（第{n}回合）"),
@@ -407,7 +1109,7 @@ index e4ac7b0..f6dd349 100644
 +    ),
  ];
 diff --git a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
-index e27ac31..7bc671e 100644
+index e27ac31..d2e3f56 100644
 --- a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
 @@ -36,8 +36,16 @@ pub const WEIGHTS_RELPATH: &str = "data/e2e/allchar_e2e_d4500_ema0999.e2ew";
@@ -449,7 +1151,23 @@ index e27ac31..7bc671e 100644
  /// Why Instinct did not answer.
  #[derive(Debug, Clone, PartialEq, Eq)]
  pub enum InstinctError {
-@@ -164,8 +187,14 @@ struct Slot {
+@@ -140,6 +163,15 @@ pub fn is_coop(state: &Value) -> bool {
+     }
+ }
+ 
++/// True when the board represents a multiplayer run or carries teammate seats
++/// (`allies[]` on the board or its embedded `combat` board).
++#[must_use]
++pub fn is_coop_state(state: &Value) -> bool {
++    is_coop(state)
++        || !py::list(state, "allies").is_empty()
++        || !py::list(get(state, "combat"), "allies").is_empty()
++}
++
+ /// `_room_kind`: the fight's room as the card reward after it reads it.
+ fn room_name(state: &Value) -> &'static str {
+     match instinct_combat::room_kind(state) {
+@@ -164,8 +196,14 @@ struct Slot {
  struct Inner {
      /// The all-character student.
      main: Slot,
@@ -465,7 +1183,7 @@ index e27ac31..7bc671e 100644
      run_key: Option<RunKey>,
      driver: Option<(Driver, TokCache)>,
      /// The last fight's room (`monster` / `elite` / `boss`): the card reward
-@@ -179,6 +208,8 @@ struct Inner {
+@@ -179,6 +217,8 @@ struct Inner {
      event_track: Option<Value>,
      /// The win probe's estimate of the request's position (GH #1222).
      first_estimate: Option<Value>,
@@ -474,7 +1192,7 @@ index e27ac31..7bc671e 100644
      /// The last position a screen handler asked the student about.
      last_pick: Option<Pick>,
  }
-@@ -219,8 +250,17 @@ impl InstinctAdvisor {
+@@ -219,8 +259,17 @@ impl InstinctAdvisor {
      /// The already-loaded student for `state`'s character (no load).
      fn loaded_for(t: &Inner, state: &Value) -> Option<Arc<E2eNet>> {
          if is_fool(state) {
@@ -492,7 +1210,7 @@ index e27ac31..7bc671e 100644
              t.main.student.clone()
          }
      }
-@@ -244,11 +284,27 @@ impl Evaluator for RunEvaluator<'_> {
+@@ -244,11 +293,27 @@ impl Evaluator for RunEvaluator<'_> {
              return Err(tr("no Instinct net loaded").to_string());
          };
          let expect: Vec<String> = expect.iter().map(|s| (*s).to_string()).collect();
@@ -520,7 +1238,7 @@ index e27ac31..7bc671e 100644
          if self.inner.first_estimate.is_none() {
              self.inner.first_estimate.clone_from(&ev.estimate);
          }
-@@ -274,6 +330,10 @@ pub struct Context<'a> {
+@@ -274,6 +339,10 @@ pub struct Context<'a> {
  pub struct InstinctAdvisor {
      weights: PathBuf,
      fool_weights: Option<PathBuf>,
@@ -531,7 +1249,7 @@ index e27ac31..7bc671e 100644
      inner: Mutex<Inner>,
  }
  
-@@ -284,17 +344,49 @@ impl InstinctAdvisor {
+@@ -284,17 +353,49 @@ impl InstinctAdvisor {
          Self {
              weights,
              fool_weights: None,
@@ -582,7 +1300,7 @@ index e27ac31..7bc671e 100644
      /// The student that plays `state`'s character, loading it on first use,
      /// with why it is not loaded.
      fn net_for(
-@@ -304,6 +396,30 @@ impl InstinctAdvisor {
+@@ -304,6 +405,30 @@ impl InstinctAdvisor {
          log: &mut Vec<(&'static str, String)>,
      ) -> (Option<Arc<E2eNet>>, Option<String>) {
          let fool = is_fool(state);
@@ -613,7 +1331,7 @@ index e27ac31..7bc671e 100644
          let slot = if fool { &mut t.fool } else { &mut t.main };
          match (fool, self.fool_weights.as_deref()) {
              (true, None) => (None, Some(tr("no Instinct net for the Fool").into())),
-@@ -387,6 +503,36 @@ impl InstinctAdvisor {
+@@ -387,6 +512,36 @@ impl InstinctAdvisor {
          t.fool.student.is_some()
      }
  
@@ -650,7 +1368,7 @@ index e27ac31..7bc671e 100644
      /// `capabilities.instinct`: what this advisor's Instinct plays.
      pub fn capabilities(&self, log: &mut Vec<(&'static str, String)>) -> Value {
          let mut out: Vec<Value> = Vec::new();
-@@ -396,6 +542,8 @@ impl InstinctAdvisor {
+@@ -396,6 +551,8 @@ impl InstinctAdvisor {
                      .iter()
                      .map(move |v| json!({"character": c, "game_version": v}))
              }));
@@ -659,7 +1377,7 @@ index e27ac31..7bc671e 100644
          }
          if self.fool_available(log) {
              out.extend(
-@@ -403,6 +551,9 @@ impl InstinctAdvisor {
+@@ -403,6 +560,9 @@ impl InstinctAdvisor {
                      .iter()
                      .map(|v| json!({"character": "Fool", "game_version": v})),
              );
@@ -669,7 +1387,7 @@ index e27ac31..7bc671e 100644
          }
          Value::Array(out)
      }
-@@ -421,6 +572,8 @@ impl InstinctAdvisor {
+@@ -421,6 +581,8 @@ impl InstinctAdvisor {
          t.last_screen = None;
          t.shop_removal = None;
          t.event_track = None;
@@ -678,7 +1396,7 @@ index e27ac31..7bc671e 100644
          line
      }
  
-@@ -482,7 +635,7 @@ impl InstinctAdvisor {
+@@ -482,7 +644,7 @@ impl InstinctAdvisor {
          let t = &mut *guard;
          let net = Self::loaded_for(t, state);
          let _tables = tables(net.as_deref());
@@ -687,7 +1405,7 @@ index e27ac31..7bc671e 100644
      }
  
      /// An in-combat `card_select` on the mirror's fork, without a net load
-@@ -670,7 +823,16 @@ impl InstinctAdvisor {
+@@ -670,7 +832,16 @@ impl InstinctAdvisor {
          };
          let _tables = tables(Some(&net));
          t.first_estimate = None;
@@ -705,7 +1423,7 @@ index e27ac31..7bc671e 100644
          t.last_screen = Some(advice_for.to_string());
          let estimate = t.first_estimate.clone();
          drop(guard);
-@@ -700,10 +862,11 @@ impl InstinctAdvisor {
+@@ -700,10 +871,18 @@ impl InstinctAdvisor {
          state: &Value,
          advice_for: &str,
          ctx: Context<'_>,
@@ -714,11 +1432,38 @@ index e27ac31..7bc671e 100644
      ) -> Result<Value, InstinctError> {
          match advice_for {
 -            "combat_action" => return Self::advise_combat(net, t, state, ctx, log),
-+            "combat_action" => return Self::advise_combat(net, t, state, ctx, deep, log),
++            "combat_action" => {
++                if is_coop_state(state) {
++                    return Err(InstinctError::Unavailable(
++                        tr("co-op combat uses teammate-aware MCTS").into(),
++                    ));
++                }
++                return Self::advise_combat(net, t, state, ctx, deep, log);
++            }
              "map_select" => {
                  // The session's cached act graph, when the message omits it.
                  let patched = ctx
-@@ -832,7 +995,26 @@ impl InstinctAdvisor {
+@@ -723,9 +902,19 @@ impl InstinctAdvisor {
+                 );
+             }
+             "card_select" if !get(state, "combat").is_null() => {
++                if is_coop_state(state) {
++                    return Err(InstinctError::Unavailable(
++                        tr("co-op combat uses teammate-aware MCTS").into(),
++                    ));
++                }
+                 return Self::advise_combat_select(net, t, state, ctx, log);
+             }
+             "card_reward" if crate::screen_advice::is_fight_offer(state) => {
++                if is_coop_state(state) {
++                    return Err(InstinctError::Unavailable(
++                        tr("co-op combat uses teammate-aware MCTS").into(),
++                    ));
++                }
+                 // A card generated into the fight (Discovery, a Skill
+                 // Potion's offer): the in-combat selection it is.
+                 let select = crate::screen_advice::fight_offer_as_select(state);
+@@ -832,7 +1021,26 @@ impl InstinctAdvisor {
                  ))
              }
          };
@@ -746,7 +1491,7 @@ index e27ac31..7bc671e 100644
      }
  
      /// A `combat_action` board: the student stands in the fight the search
-@@ -842,6 +1024,7 @@ impl InstinctAdvisor {
+@@ -842,6 +1050,7 @@ impl InstinctAdvisor {
          t: &mut Inner,
          state: &Value,
          ctx: Context<'_>,
@@ -754,7 +1499,7 @@ index e27ac31..7bc671e 100644
          log: &mut Vec<(&'static str, String)>,
      ) -> Result<Value, InstinctError> {
          let (mut rm, _notes) = graft::graft_run(state, engine_game_version(state))?;
-@@ -854,8 +1037,8 @@ impl InstinctAdvisor {
+@@ -854,8 +1063,8 @@ impl InstinctAdvisor {
          let cfg = ctx.cfg.unwrap_or(&default_cfg);
          let mut lines = Vec::new();
          let (driver, cache) = t.driver_for(state, i64::from(rm.seed));
@@ -765,8 +1510,38 @@ index e27ac31..7bc671e 100644
          );
          let out = match out {
              Ok(o) => o,
+@@ -1042,6 +1251,29 @@ mod tests {
+         assert!(is_coop(&json!({"player_count": 2})));
+         assert!(!is_coop(&json!({"player_count": null})));
+         assert!(!is_coop(&json!({"player_count": "x"})));
++        assert!(is_coop_state(&json!({"allies": [{"hp": 50}]})));
++        assert!(is_coop_state(
++            &json!({"combat": {"allies": [{"hp": 50}]}})
++        ));
++        assert!(!is_coop_state(&json!({"player_count": 1, "allies": []})));
++    }
++
++    #[test]
++    fn coop_combat_routes_away_from_solo_instinct() {
++        let adv = InstinctAdvisor::new(PathBuf::from("/nonexistent.e2ew"));
++        let names = names();
++        let coop_combat = json!({
++            "player_count": 2,
++            "run_state": {"character": "IRONCLAD"},
++            "allies": [{"character": "SILENT", "hp": 60, "max_hp": 70}]
++        });
++        let err = adv
++            .dispatch_unloaded(&coop_combat, "combat_action", ctx(&names), &mut Vec::new())
++            .unwrap_err();
++        assert!(
++            matches!(err, InstinctError::Unavailable(ref m) if m.contains("MCTS")),
++            "expected Unavailable routing to MCTS, got {err:?}"
++        );
+     }
+ 
+     #[test]
 diff --git a/sts2-rs/crates/sts2-advisor/src/instinct_combat.rs b/sts2-rs/crates/sts2-advisor/src/instinct_combat.rs
-index 875785a..b6ca41f 100644
+index 875785a..bd32872 100644
 --- a/sts2-rs/crates/sts2-advisor/src/instinct_combat.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/instinct_combat.rs
 @@ -217,6 +217,23 @@ pub fn advise_combat(
@@ -793,7 +1568,7 @@ index 875785a..b6ca41f 100644
  ) -> Result<InstinctCombat, InstinctCombatError> {
      let (fight, wire, remap) = combat_fight_remapped(state, cfg, mirror)?;
      if let Some(pairs) = remap {
-@@ -229,10 +246,42 @@ pub fn advise_combat(
+@@ -229,10 +246,45 @@ pub fn advise_combat(
          log.push(note);
      }
      let expect = ["COMBAT_TURN".to_string(), "COMBAT_CHOICE".to_string()];
@@ -805,6 +1580,9 @@ index 875785a..b6ca41f 100644
 +        .as_ref()
 +        .and_then(|e| e.get("p_fight"))
 +        .and_then(Value::as_f64);
++    let deep = (!crate::instinct_advisor::is_coop_state(state))
++        .then_some(deep)
++        .flatten();
 +    let deep_res = deep.and_then(|dcfg| {
 +        crate::deep_search::refine_combat(
 +            net,
@@ -837,7 +1615,7 @@ index 875785a..b6ca41f 100644
      let best = get(&advice, "best").clone();
      // A drawing must never cost the advice.
      let mut plan_failed = None;
-@@ -248,6 +297,82 @@ pub fn advise_combat(
+@@ -248,6 +300,82 @@ pub fn advise_combat(
      })
  }
  
@@ -933,7 +1711,7 @@ index c8de3d3..1bf0fab 100644
  pub mod graft;
  pub mod hand_select;
 diff --git a/sts2-rs/crates/sts2-advisor/src/serve.rs b/sts2-rs/crates/sts2-advisor/src/serve.rs
-index 1cfe7a1..b1ebe34 100644
+index 1cfe7a1..d23b3a7 100644
 --- a/sts2-rs/crates/sts2-advisor/src/serve.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/serve.rs
 @@ -410,6 +410,8 @@ pub struct Settings {
@@ -953,6 +1731,24 @@ index 1cfe7a1..b1ebe34 100644
          }
      }
  }
+@@ -1231,7 +1234,8 @@ impl Advisor {
+         }
+         let mut advice = if let Some(a) = instinct_advice {
+             if advice_for == "combat_action" {
+-                crate::coop::apply_ally_wait(state, a)
++                let a = crate::coop::apply_ally_wait(state, a);
++                crate::coop::apply_coop_context(state, a)
+             } else {
+                 a
+             }
+@@ -1259,6 +1263,7 @@ impl Advisor {
+                 e => Refusal::Error(e.to_string()),
+             })?;
+             let advice = crate::coop::apply_ally_wait(state, out.advice);
++            let advice = crate::coop::apply_coop_context(state, advice);
+             // GH #1918: `best.target_index` is already in board space.
+             self.mirror
+                 .set_advice_target(get(get(&advice, "best"), "target_index").clone());
 diff --git a/sts2-rs/crates/sts2-e2e/src/net.rs b/sts2-rs/crates/sts2-e2e/src/net.rs
 index 445e588..5b4fbf3 100644
 --- a/sts2-rs/crates/sts2-e2e/src/net.rs
@@ -966,31 +1762,6 @@ index 445e588..5b4fbf3 100644
          let l = &self.header.layout;
          let d = self.d;
          let nt = row.sec.len();
-diff --git a/sts2-rs/crates/sts2-advisor/src/graft.rs b/sts2-rs/crates/sts2-advisor/src/graft.rs
-index 4c5363f..2c8a321 100644
---- a/sts2-rs/crates/sts2-advisor/src/graft.rs
-+++ b/sts2-rs/crates/sts2-advisor/src/graft.rs
-@@ -1206,4 +1206,20 @@ pub(crate) mod tests {
-         let e = graft_run(&msg, "v0.111.0").unwrap_err();
-         assert!(matches!(e, GraftError::Unavailable(m) if m.contains("act map")));
-     }
-+
-+    #[test]
-+    fn fool_v0114_run_grafts_cleanly() {
-+        let mut msg = seedless_message(&screen_map(&reference_run(1)), 1);
-+        msg["run_state"]["character"] = json!("FOOL");
-+        msg["run_state"]["master_deck"] = json!([
-+            {"id": "STRIKE_FOOL"},
-+            {"id": "DEFEND_FOOL"},
-+            {"id": "FOOLISH_SHOT"},
-+        ]);
-+        msg["run_state"]["relics"] = json!([{"id": "SONG_BOW"}]);
-+        let (rm, notes) = graft_run(&msg, "v0.114.0").expect("Fool v0.114.0 graft");
-+        assert_eq!(rm.run_state.master_deck.len(), 3, "{notes:?}");
-+        assert_eq!(rm.run_state.relics.len(), 1, "{notes:?}");
-+        assert!(notes.iter().all(|n| !n.contains("left out")), "{notes:?}");
-+    }
- }
 diff --git a/sts2-rs/crates/sts2-workbench/src/state_import.rs b/sts2-rs/crates/sts2-workbench/src/state_import.rs
 index a1ac4d6..335d629 100644
 --- a/sts2-rs/crates/sts2-workbench/src/state_import.rs

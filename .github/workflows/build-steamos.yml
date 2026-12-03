@@ -87,10 +87,12 @@ jobs:
           python scripts/repack_win64_zip.py `
             work-win64/bundle `
             dist-win64/STS2-AI-Advisor-v0.114.0-win64.zip `
-            dist-win64/SHA256SUMS-win64.txt
+            dist-win64/SHA256SUMS-win64.txt `
+            dist-win64/STS2-AI-Advisor-v0.114.0-win64-bin.zip
 
           gh release upload $env:RELEASE_TAG `
             dist-win64/STS2-AI-Advisor-v0.114.0-win64.zip `
+            dist-win64/STS2-AI-Advisor-v0.114.0-win64-bin.zip `
             dist-win64/SHA256SUMS-win64.txt `
             --clobber
 

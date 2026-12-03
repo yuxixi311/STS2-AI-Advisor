@@ -112,10 +112,36 @@ with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compressle
 if ($LASTEXITCODE -ne 0) { throw "Python zipfile compression failed" }
 
 $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
-$shaFile = Join-Path $relDir "SHA256SUMS-win64.txt"
-[System.IO.File]::WriteAllText($shaFile, "$hash  $zipName`n", (New-Object System.Text.UTF8Encoding($false)))
 $sizeMB = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
 Write-Host "[4/5] Built $zipPath ($sizeMB MB, sha256=$hash)" -ForegroundColor Green
+
+# Also build a lightweight binary-only hotfix zip (~11 MB) for fast updates on already-installed PCs
+$binZipName = "STS2-AI-Advisor-$VersionTag-win64-bin.zip"
+$binZipPath = Join-Path $relDir $binZipName
+if (Test-Path $binZipPath) { Remove-Item -Force $binZipPath }
+& $py -c @"
+import pathlib, zipfile
+staging = pathlib.Path(r'$staging')
+bin_zip = pathlib.Path(r'$binZipPath')
+wanted = [
+    'mods/SpireMentor/SpireMentor.dll',
+    'mods/SpireMentor/SpireMentor.json',
+    'mods/SpireMentor/SimAdvisor/SimAdvisor.exe',
+]
+with zipfile.ZipFile(bin_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for rel in wanted:
+        p = staging / rel
+        if not p.is_file():
+            raise FileNotFoundError(f'Missing {p}')
+        zf.write(p, rel)
+"@
+if ($LASTEXITCODE -ne 0) { throw "Python bin zipfile compression failed" }
+$binHash = (Get-FileHash -Algorithm SHA256 $binZipPath).Hash.ToLowerInvariant()
+$binSizeMB = [math]::Round((Get-Item $binZipPath).Length / 1MB, 1)
+Write-Host "      Built $binZipPath ($binSizeMB MB, sha256=$binHash)" -ForegroundColor Green
+
+$shaFile = Join-Path $relDir "SHA256SUMS-win64.txt"
+[System.IO.File]::WriteAllText($shaFile, "$hash  $zipName`n$binHash  $binZipName`n", (New-Object System.Text.UTF8Encoding($false)))
 
 if ($DeployLocal) {
     Write-Host "[5/5] Deploying to local STS2 installation ($LocalGameDir) and running in-place --smoke..." -ForegroundColor Yellow

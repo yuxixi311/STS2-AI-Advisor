@@ -33,16 +33,25 @@ def main() -> int:
     ap.add_argument("--max-wall-s", type=float, default=0.0)
     ap.add_argument("--state-every", type=int, default=500_000)
     ap.add_argument("--pin-every", type=int, default=2_000_000)
+    ap.add_argument("--full-every", type=int, default=0, help="0 = max(state_every*2, 1M)")
+    ap.add_argument("--slim-every", type=int, default=0, help="0 = max(state_every, 500k)")
+    ap.add_argument("--budget-decisions", type=int, default=800_000_000)
     ap.add_argument("--lr-trunk", type=float, default=5e-5)
     ap.add_argument("--lr-value", type=float, default=1.5e-4)
     ap.add_argument("--lr-input", type=float, default=None)
+    ap.add_argument("--kl-low", type=float, default=0.005)
+    ap.add_argument("--kl-high", type=float, default=0.02)
+    ap.add_argument("--kl-stop", type=float, default=0.06)
     ap.add_argument("--kl-m-max", type=float, default=1.0)
     ap.add_argument("--floor-coef", type=float, default=0.0)
     ap.add_argument("--floor-ramp", type=int, default=2_000_000)
     ap.add_argument("--value-only-iters", type=int, default=2)
     ap.add_argument("--lr-warmup-iters", type=int, default=5)
     ap.add_argument("--ent-combat", type=float, default=0.003)
+    ap.add_argument("--ent-combat-end", type=float, default=-1.0, help="<0 uses --ent-combat")
     ap.add_argument("--ent-ooc", type=float, default=0.006)
+    ap.add_argument("--ent-ooc-end", type=float, default=-1.0, help="<0 uses --ent-ooc")
+    ap.add_argument("--ent-end", type=int, default=4_000_000_000)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--seed-offset", type=int, default=0)
     ap.add_argument("--serve-groups", type=int, default=4)
@@ -61,6 +70,8 @@ def main() -> int:
     save_dir.mkdir(parents=True, exist_ok=True)
 
     filled = [s.strip() for s in args.filled.split(",") if s.strip()]
+    ent_c_end = args.ent_combat if args.ent_combat_end < 0 else args.ent_combat_end
+    ent_o_end = args.ent_ooc if args.ent_ooc_end < 0 else args.ent_ooc_end
     sched = {
         "lr_trunk": args.lr_trunk,
         "lr_value": args.lr_value,
@@ -69,15 +80,19 @@ def main() -> int:
         "lr_warmup_iters": args.lr_warmup_iters,
         "u0_end": 1,
         "ks_end": 2,
-        "ent_combat": [args.ent_combat, args.ent_combat],
-        "ent_ooc": [args.ent_ooc, args.ent_ooc],
+        "ent_combat": [args.ent_combat, ent_c_end],
+        "ent_ooc": [args.ent_ooc, ent_o_end],
+        "ent_end": args.ent_end,
+        "kl_low": args.kl_low,
+        "kl_high": args.kl_high,
+        "kl_stop": args.kl_stop,
         "kl_m_max": args.kl_m_max,
         "floor_coef": args.floor_coef,
         "floor_start": 1 if args.floor_coef > 0 else 0,
         "floor_ramp": args.floor_ramp,
         "anneal_start": 1893456000,
         "kl_freeze_at": 1893456000,
-        "budget_decisions": 200_000_000,
+        "budget_decisions": args.budget_decisions,
     }
     if args.lr_input is not None:
         sched["lr_input"] = args.lr_input
@@ -149,9 +164,9 @@ def main() -> int:
         "--pin-every",
         str(args.pin_every),
         "--full-every",
-        str(max(args.state_every * 2, 1_000_000)),
+        str(args.full_every if args.full_every > 0 else max(args.state_every * 2, 1_000_000)),
         "--slim-every",
-        str(max(args.state_every, 500_000)),
+        str(args.slim_every if args.slim_every > 0 else max(args.state_every, 500_000)),
         "--sched",
         json.dumps(sched),
     ]
