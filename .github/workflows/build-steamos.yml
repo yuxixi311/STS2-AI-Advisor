@@ -186,6 +186,7 @@ jobs:
           chmod +x dist-steamos/SimAdvisor-linux-x64
           mkdir -p work-smoke
           gh release download "$RELEASE_TAG" \
+            -R "${{ github.repository }}" \
             --pattern "STS2-AI-Advisor-v0.114.0-win64.zip" \
             --dir work-smoke --clobber
           python3 -m zipfile -e work-smoke/STS2-AI-Advisor-v0.114.0-win64.zip work-smoke/bundle
@@ -201,6 +202,7 @@ jobs:
           cat dist-steamos/SHA256SUMS-steamos.txt
 
           gh release upload "$RELEASE_TAG" \
+            -R "${{ github.repository }}" \
             dist-steamos/SimAdvisor-linux-x64 \
             dist-steamos/STS2-AI-Advisor-v0.114.0-steamos.zip \
             dist-steamos/SHA256SUMS-steamos.txt \
