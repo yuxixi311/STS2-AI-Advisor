@@ -36,7 +36,7 @@ index e88f128..100eff8 100644
          TaskHelper.RunSafely(SimHelp.ShowBootHintWhenReadyAsync());
  
 diff --git a/spire-mentor-mod/SimAdvisor.cs b/spire-mentor-mod/SimAdvisor.cs
-index ea1abab..c449dc2 100644
+index ea1abab..82a18b2 100644
 --- a/spire-mentor-mod/SimAdvisor.cs
 +++ b/spire-mentor-mod/SimAdvisor.cs
 @@ -139,6 +139,12 @@ internal sealed class SimAdvisor
@@ -162,7 +162,7 @@ index ea1abab..c449dc2 100644
 +            catch (Exception)
 +            {
 +            }
-+            ScheduleAdvice(0.75);
++            ScheduleAdvice(SimMp.PlayerCount >= 3 ? 0.90 : 0.75);
 +            return;
 +        }
          ScheduleAdvice();
@@ -242,7 +242,7 @@ index ea1abab..c449dc2 100644
                  _inflightScreen = null;
                  _inflightEpoch = -1;
                  _inflightSignature = "";
-@@ -2923,7 +3024,8 @@ internal sealed class SimAdvisor
+@@ -2923,30 +3024,38 @@ internal sealed class SimAdvisor
  
      /// <param name="advisorOn">False in Off: write the action log only (no
      /// wire reports, no verdicts, no advice labels).</param>
@@ -252,20 +252,32 @@ index ea1abab..c449dc2 100644
      {
          CombatManager cm = CombatManager.Instance;
          RunState? runState = RunManager.Instance.DebugOnlyGetState();
-@@ -2937,16 +3039,21 @@ internal sealed class SimAdvisor
+         Player? player = LocalContext.GetMe(runState);
+         var playerCreature = player?.Creature;
+ 
+-        List<CombatHistoryEntry> entries = cm.History.Entries.ToList();
++        IReadOnlyList<CombatHistoryEntry> entries =
++            cm.History.Entries as IReadOnlyList<CombatHistoryEntry> ?? cm.History.Entries.ToList();
++        int entryCount = entries.Count;
+         if (SimCombatUndo.Replaying)
+         {
+             // The undo replay re-plays recorded moves through the normal
              // queue; swallowing them here keeps them out of the wire and
              // the workbench event log (they already happened once).
-             _historySeen = entries.Count;
+-            _historySeen = entries.Count;
 -            return;
++            _historySeen = entryCount;
 +            return false;
          }
-         if (entries.Count < _historySeen)
+-        if (entries.Count < _historySeen)
++        if (entryCount < _historySeen)
          {
              _historySeen = 0; // history was cleared (new combat)
          }
  
+-        for (int i = _historySeen; i < entries.Count; i++)
 +        bool anyOwnAction = false;
-         for (int i = _historySeen; i < entries.Count; i++)
++        for (int i = _historySeen; i < entryCount; i++)
          {
              CombatHistoryEntry entry = entries[i];
 +            if (playerCreature != null && entry.Actor == playerCreature)
@@ -275,7 +287,7 @@ index ea1abab..c449dc2 100644
              if (!ShouldLog(entry))
              {
                  continue;
-@@ -3060,6 +3167,7 @@ internal sealed class SimAdvisor
+@@ -3060,6 +3169,7 @@ internal sealed class SimAdvisor
              SendHumanAction("card_play", detail, PlayOf(entry), DrinkOf(entry));
          }
          _historySeen = entries.Count;
@@ -322,7 +334,7 @@ index efd085a..cc4aee0 100644
                  _process = process;
                  Logger.Log($"[SimAdvisorProcess] Launched advisor (pid {process.Id}); output -> {logPath}");
 diff --git a/spire-mentor-mod/SimCombatHandler.cs b/spire-mentor-mod/SimCombatHandler.cs
-index 99800ce..6e5a875 100644
+index 99800ce..235f469 100644
 --- a/spire-mentor-mod/SimCombatHandler.cs
 +++ b/spire-mentor-mod/SimCombatHandler.cs
 @@ -786,6 +786,103 @@ public class SimCombatHandler : IRoomHandler, IHandler
@@ -429,7 +441,52 @@ index 99800ce..6e5a875 100644
      private const string SerializationFailedJson = "{\"type\":\"combat_action\",\"error\":\"serialization_failed\"}";
  
      /// <summary>The combat_action message for the agent, and its state_id (-1 on failure).</summary>
-@@ -866,15 +963,25 @@ public class SimCombatHandler : IRoomHandler, IHandler
+@@ -820,6 +917,7 @@ public class SimCombatHandler : IRoomHandler, IHandler
+             RunState? runState = RunManager.Instance.DebugOnlyGetState();
+             IReadOnlyList<Creature> foes = combatState?.Enemies ?? new List<Creature>();
+ 
++            SimCombatLog.PlayerHistoryStats pStats = SimCombatLog.ComputePlayerStats(combatState, creature, foes);
+             var playerInfo = new Dictionary<string, object>
+             {
+                 ["hp"] = creature?.CurrentHp ?? 0,
+@@ -827,26 +925,26 @@ public class SimCombatHandler : IRoomHandler, IHandler
+                 ["block"] = creature?.Block ?? 0,
+                 ["energy"] = pcs?.Energy ?? 0,
+                 ["max_energy"] = pcs?.MaxEnergy ?? 3,
+-                ["powers"] = creature?.Powers.Select(SimStateExtractor.SerializePower).ToList()
++                ["powers"] = creature?.Powers.Select(p => SimStateExtractor.SerializePower(p, includeDescription: false)).ToList()
+                              ?? new List<Dictionary<string, object?>>(),
+                 ["cards_played_this_turn"] = CountCardsPlayedThisTurn(combatState, creature),
+                 ["bound_card_played_this_turn"] = BoundCardPlayedThisTurn(combatState, creature),
+-                ["hp_lost_this_turn"] = SimCombatLog.LostHpThisTurn(creature),
++                ["hp_lost_this_turn"] = pStats.LostHpThisTurn,
+                 // History counts a rebuilt board cannot redo (GH #989): Tear
+                 // Asunder's hits, and the hits a teammate's Gang Up counts.
+-                ["unblocked_hits_this_combat"] = SimCombatLog.UnblockedHitsThisCombat(creature),
+-                ["powered_hits_this_turn"] = SimCombatLog.PoweredHitsThisTurn(creature, foes),
++                ["unblocked_hits_this_combat"] = pStats.UnblockedHitsThisCombat,
++                ["powered_hits_this_turn"] = pStats.PoweredHitsThisTurn,
+                 // Our exhausts: a Midnight entering combat counts everyone's.
+-                ["cards_exhausted_this_combat"] = SimCombatLog.CardsExhaustedThisCombat(creature),
++                ["cards_exhausted_this_combat"] = pStats.CardsExhaustedThisCombat,
+                 // This turn's exhausts (Evil Eye) and card block gains
+                 // (Unmovable), which a rebuilt board cannot recount (GH #989).
+-                ["cards_exhausted_this_turn"] = SimCombatLog.CardsExhaustedThisTurn(creature),
+-                ["card_block_gains_this_turn"] = SimCombatLog.CardBlockGainsThisTurn(creature),
++                ["cards_exhausted_this_turn"] = pStats.CardsExhaustedThisTurn,
++                ["card_block_gains_this_turn"] = pStats.CardBlockGainsThisTurn,
+                 // Memento Mori's discards, Murder's draws and Supermassive's
+                 // generated cards, the host's keys (GH #1906).
+-                ["discards_this_turn"] = SimCombatLog.DiscardsThisTurn(creature),
+-                ["cards_drawn_this_combat"] = SimCombatLog.CardsDrawnThisCombat(creature),
+-                ["cards_generated_this_combat"] = SimCombatLog.CardsGeneratedThisCombat(creature),
++                ["discards_this_turn"] = pStats.DiscardsThisTurn,
++                ["cards_drawn_this_combat"] = pStats.CardsDrawnThisCombat,
++                ["cards_generated_this_combat"] = pStats.CardsGeneratedThisCombat,
+                 // TurnNumber - RoundNumber: the turn-number gates read the
+                 // turn, and a rebuilt board otherwise sets it to the round.
+                 ["extra_turns_taken_this_combat"] = ExtraTurnsTakenThisCombat(pcs, combatState),
+@@ -866,20 +964,31 @@ public class SimCombatHandler : IRoomHandler, IHandler
                  Logger.Log($"[SimCombat] Could not read stars: {ex.Message}");
              }
  
@@ -440,7 +497,8 @@ index 99800ce..6e5a875 100644
 +
              List<Dictionary<string, object?>> hand = combatState != null && pcs != null
                  ? PileType.Hand.GetPile(player).Cards
-                     .Select(c => SimStateExtractor.SerializeCard(c, includeLegality: true))
+-                    .Select(c => SimStateExtractor.SerializeCard(c, includeLegality: true))
++                    .Select(c => SimStateExtractor.SerializeCard(c, includeLegality: true, includeDescription: false))
                      .ToList()
                  : new List<Dictionary<string, object?>>();
  
@@ -450,7 +508,8 @@ index 99800ce..6e5a875 100644
 +            List<Dictionary<string, object?>> enemies = new(foes.Count);
 +            for (int i = 0; i < foes.Count; i++)
 +            {
-+                Dictionary<string, object?> enemyDict = SimStateExtractor.SerializeCreature(foes[i]);
++                Dictionary<string, object?> enemyDict = SimStateExtractor.SerializeCreature(
++                    foes[i], includeIntents: true, includeDescription: false);
 +                if (impaledByEnemy.TryGetValue(i, out List<int>? impaledSlots) && impaledSlots.Count > 0)
 +                    enemyDict["impaled_slots"] = impaledSlots;
 +                enemies.Add(enemyDict);
@@ -458,28 +517,329 @@ index 99800ce..6e5a875 100644
  
              List<Dictionary<string, object?>> orbs = SimStateExtractor.SerializeOrbs(player, out int orbCapacity);
  
-@@ -948,7 +1055,7 @@ public class SimCombatHandler : IRoomHandler, IHandler
+             List<Dictionary<string, object?>> potions = player.PotionSlots
+-                .Select((potion, slot) => SimStateExtractor.SerializePotionSlot(potion, slot))
++                .Select((potion, slot) => SimStateExtractor.SerializePotionSlot(potion, slot, includeDescription: false))
+                 .ToList();
+ 
+             var state = new Dictionary<string, object>
+@@ -887,17 +996,17 @@ public class SimCombatHandler : IRoomHandler, IHandler
+                 ["type"] = "combat_action",
+                 ["player"] = playerInfo,
+                 ["hand"] = hand,
+-                ["draw_pile"] = SimStateExtractor.SerializePile(pcs?.DrawPile),
+-                ["discard_pile"] = SimStateExtractor.SerializePile(pcs?.DiscardPile),
+-                ["exhaust_pile"] = SimStateExtractor.SerializePile(pcs?.ExhaustPile),
++                ["draw_pile"] = SimStateExtractor.SerializePile(pcs?.DrawPile, includeDescription: false),
++                ["discard_pile"] = SimStateExtractor.SerializePile(pcs?.DiscardPile, includeDescription: false),
++                ["exhaust_pile"] = SimStateExtractor.SerializePile(pcs?.ExhaustPile, includeDescription: false),
+                 // A card whose OnPlay awaits a selection sits in the play pile
+                 // until the pick resolves; a board serialized during that
+                 // screen must still show it.
+-                ["play_pile"] = SimStateExtractor.SerializePile(pcs?.PlayPile),
++                ["play_pile"] = SimStateExtractor.SerializePile(pcs?.PlayPile, includeDescription: false),
+                 ["enemies"] = enemies,
+                 ["orbs"] = orbs,
+                 ["orb_capacity"] = orbCapacity,
+-                ["pets"] = SimStateExtractor.SerializePets(player),
++                ["pets"] = SimStateExtractor.SerializePets(player, includeDescription: false),
+                 ["potions"] = potions,
+                 ["available_actions"] = GetAvailableActions(potions),
+                 ["draw_pile_count"] = pcs?.DrawPile?.Cards.Count ?? 0,
+@@ -915,7 +1024,7 @@ public class SimCombatHandler : IRoomHandler, IHandler
+             if (!string.IsNullOrEmpty(encounterId))
+                 state["encounter_id"] = encounterId;
+ 
+-            SimStateExtractor.ApplyEnvelope(state, runState, player);
++            SimStateExtractor.ApplyEnvelope(state, runState, player, includeDescription: false);
+             return state;
+         }
+         catch (Exception ex)
+@@ -938,6 +1047,11 @@ public class SimCombatHandler : IRoomHandler, IHandler
+         var allies = new List<Dictionary<string, object?>>();
+         if (runState == null)
+             return allies;
++        // During live human co-op play, the advisor only needs teammates' HP,
++        // block, energy, powers, ended_turn, and hand (for ally_wait / danger).
++        // Skipping teammates' 4 hidden piles + relics + potions + 11 history
++        // scans eliminates main-thread stutter in 3-4 player late-game fights.
++        bool fullReplaySeat = SimConfig.Instance.AdvisorAutoplay;
+         foreach (Player other in runState.Players)
+         {
+             if (ReferenceEquals(other, me))
+@@ -946,9 +1060,7 @@ public class SimCombatHandler : IRoomHandler, IHandler
+             {
+                 Creature? c = other.Creature;
                  PlayerCombatState? pcs = other.PlayerCombatState;
-                 List<Dictionary<string, object?>> orbs =
-                     SimStateExtractor.SerializeOrbs(other, out int orbCapacity);
+-                List<Dictionary<string, object?>> orbs =
+-                    SimStateExtractor.SerializeOrbs(other, out int orbCapacity);
 -                allies.Add(new Dictionary<string, object?>
 +                var allyDict = new Dictionary<string, object?>
                  {
                      ["character"] = other.Character?.Id.Entry ?? "",
                      ["hp"] = c?.CurrentHp ?? 0,
-@@ -1001,7 +1108,11 @@ public class SimCombatHandler : IRoomHandler, IHandler
-                     // Their pets, as ours (GH #1017): a Necrobinder's Osty
-                     // soaks the hits on them and deals their Osty attacks.
-                     ["pets"] = SimStateExtractor.SerializePets(other),
+@@ -957,51 +1069,50 @@ public class SimCombatHandler : IRoomHandler, IHandler
+                     ["is_dead"] = c?.IsDead ?? true,
+                     ["energy"] = pcs?.Energy ?? 0,
+                     ["max_energy"] = pcs?.MaxEnergy ?? 0,
+-                    ["powers"] = c?.Powers.Select(SimStateExtractor.SerializePower).ToList()
++                    ["powers"] = c?.Powers.Select(p => SimStateExtractor.SerializePower(p, includeDescription: false)).ToList()
+                                  ?? new List<Dictionary<string, object?>>(),
+                     ["hand"] = pcs != null
+                         ? PileType.Hand.GetPile(other).Cards
+-                            .Select(card => SimStateExtractor.SerializeCard(card))
++                            .Select(card => SimStateExtractor.SerializeCard(card, includeLegality: false, includeDescription: false))
+                             .ToList()
+                         : new List<Dictionary<string, object?>>(),
+                     ["ended_turn"] = SafeEndedTurn(other),
+-                    // The rest of the seat, so a recorded fight can be replayed
+-                    // as a whole co-op fight: every peer runs every player's draws.
+                     ["net_id"] = other.NetId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+-                    ["draw_pile"] = SimStateExtractor.SerializePile(pcs?.DrawPile),
+-                    ["discard_pile"] = SimStateExtractor.SerializePile(pcs?.DiscardPile),
+-                    ["exhaust_pile"] = SimStateExtractor.SerializePile(pcs?.ExhaustPile),
+-                    ["play_pile"] = SimStateExtractor.SerializePile(pcs?.PlayPile),
+-                    ["relics"] = other.Relics.Select(SimStateExtractor.SerializeRelic).ToList(),
+-                    ["stars"] = pcs?.Stars ?? 0,
+-                    ["hp_lost_this_turn"] = SimCombatLog.LostHpThisTurn(c),
+-                    // Their plays this turn, as ours: their Ripple Basin and
+-                    // Juggling count Attacks (GH #989).
+-                    ["cards_played_this_turn"] = CountCardsPlayedThisTurn(
+-                        CombatManager.Instance.DebugOnlyGetState(), c),
+-                    ["unblocked_hits_this_combat"] = SimCombatLog.UnblockedHitsThisCombat(c),
+-                    ["powered_hits_this_turn"] = SimCombatLog.PoweredHitsThisTurn(c, foes),
+-                    ["cards_exhausted_this_combat"] = SimCombatLog.CardsExhaustedThisCombat(c),
+-                    ["cards_exhausted_this_turn"] = SimCombatLog.CardsExhaustedThisTurn(c),
+-                    ["card_block_gains_this_turn"] = SimCombatLog.CardBlockGainsThisTurn(c),
+-                    ["discards_this_turn"] = SimCombatLog.DiscardsThisTurn(c),
+-                    ["cards_drawn_this_combat"] = SimCombatLog.CardsDrawnThisCombat(c),
+-                    ["cards_generated_this_combat"] = SimCombatLog.CardsGeneratedThisCombat(c),
+-                    ["extra_turns_taken_this_combat"] = ExtraTurnsTakenThisCombat(
+-                        pcs, CombatManager.Instance.DebugOnlyGetState()),
+-                    // Their belt, slot by slot as ours is: a replay plays a
+-                    // teammate's logged potion from it.
+-                    ["potions"] = other.PotionSlots
+-                        .Select((potion, slot) => SimStateExtractor.SerializePotionSlot(potion, slot))
+-                        .ToList(),
+-                    // Their orb belt, as ours: Chaos channels orbs for any
+-                    // character, and a Frost orb blocks at their turn end.
+-                    ["orbs"] = orbs,
+-                    ["orb_capacity"] = orbCapacity,
+-                    // Their pets, as ours (GH #1017): a Necrobinder's Osty
+-                    // soaks the hits on them and deals their Osty attacks.
+-                    ["pets"] = SimStateExtractor.SerializePets(other),
 -                });
 +                };
-+                List<Dictionary<string, object>> allyArrows = SerializeFoolArrows(other, foes, out _);
-+                if (allyArrows.Count > 0)
-+                    allyDict["arrows"] = allyArrows;
++                if (fullReplaySeat)
++                {
++                    CombatState? cs = CombatManager.Instance.DebugOnlyGetState();
++                    SimCombatLog.PlayerHistoryStats aStats = SimCombatLog.ComputePlayerStats(cs, c, foes);
++                    List<Dictionary<string, object?>> orbs =
++                        SimStateExtractor.SerializeOrbs(other, out int orbCapacity);
++                    allyDict["draw_pile"] = SimStateExtractor.SerializePile(pcs?.DrawPile, includeDescription: false);
++                    allyDict["discard_pile"] = SimStateExtractor.SerializePile(pcs?.DiscardPile, includeDescription: false);
++                    allyDict["exhaust_pile"] = SimStateExtractor.SerializePile(pcs?.ExhaustPile, includeDescription: false);
++                    allyDict["play_pile"] = SimStateExtractor.SerializePile(pcs?.PlayPile, includeDescription: false);
++                    allyDict["relics"] = other.Relics.Select(r => SimStateExtractor.SerializeRelic(r, includeDescription: false)).ToList();
++                    allyDict["stars"] = pcs?.Stars ?? 0;
++                    allyDict["hp_lost_this_turn"] = aStats.LostHpThisTurn;
++                    allyDict["cards_played_this_turn"] = CountCardsPlayedThisTurn(cs, c);
++                    allyDict["unblocked_hits_this_combat"] = aStats.UnblockedHitsThisCombat;
++                    allyDict["powered_hits_this_turn"] = aStats.PoweredHitsThisTurn;
++                    allyDict["cards_exhausted_this_combat"] = aStats.CardsExhaustedThisCombat;
++                    allyDict["cards_exhausted_this_turn"] = aStats.CardsExhaustedThisTurn;
++                    allyDict["card_block_gains_this_turn"] = aStats.CardBlockGainsThisTurn;
++                    allyDict["discards_this_turn"] = aStats.DiscardsThisTurn;
++                    allyDict["cards_drawn_this_combat"] = aStats.CardsDrawnThisCombat;
++                    allyDict["cards_generated_this_combat"] = aStats.CardsGeneratedThisCombat;
++                    allyDict["extra_turns_taken_this_combat"] = ExtraTurnsTakenThisCombat(pcs, cs);
++                    allyDict["potions"] = other.PotionSlots
++                        .Select((potion, slot) => SimStateExtractor.SerializePotionSlot(potion, slot, includeDescription: false))
++                        .ToList();
++                    allyDict["orbs"] = orbs;
++                    allyDict["orb_capacity"] = orbCapacity;
++                    allyDict["pets"] = SimStateExtractor.SerializePets(other, includeDescription: false);
++                    List<Dictionary<string, object>> allyArrows = SerializeFoolArrows(other, foes, out _);
++                    if (allyArrows.Count > 0)
++                        allyDict["arrows"] = allyArrows;
++                }
 +                allies.Add(allyDict);
              }
              catch (Exception ex)
              {
+diff --git a/spire-mentor-mod/SimCombatLog.cs b/spire-mentor-mod/SimCombatLog.cs
+index 5019855..6e8c8d9 100644
+--- a/spire-mentor-mod/SimCombatLog.cs
++++ b/spire-mentor-mod/SimCombatLog.cs
+@@ -26,6 +26,7 @@ using System.Text.RegularExpressions;
+ using MegaCrit.Sts2.Core.Combat;
+ using MegaCrit.Sts2.Core.Combat.History;
+ using MegaCrit.Sts2.Core.Combat.History.Entries;
++using MegaCrit.Sts2.Core.Entities.Cards;
+ using MegaCrit.Sts2.Core.Entities.Creatures;
+ using MegaCrit.Sts2.Core.Helpers;
+ using MegaCrit.Sts2.Core.ValueProps;
+@@ -167,6 +168,160 @@ internal static class SimCombatLog
+         }
+     }
+ 
++    /// <summary>
++    /// All per-player combat history counters computed in a single O(N) pass
++    /// over <c>CombatManager.Instance.History.Entries</c> (avoids 9 separate
++    /// LINQ scans + HashSet/List allocations per player on the Godot main
++    /// thread in long 3-player / high-card-count fights).
++    /// </summary>
++    internal sealed class PlayerHistoryStats
++    {
++        public bool LostHpThisTurn;
++        public int UnblockedHitsThisCombat;
++        public int CardsExhaustedThisCombat;
++        public int CardsExhaustedThisTurn;
++        public int CardBlockGainsThisTurn;
++        public int DiscardsThisTurn;
++        public int CardsDrawnThisCombat;
++        public int CardsGeneratedThisCombat;
++        public List<Dictionary<string, object?>> PoweredHitsThisTurn = new();
++    }
++
++    internal static PlayerHistoryStats ComputePlayerStats(
++        CombatState? state, Creature? creature, IReadOnlyList<Creature> enemies)
++    {
++        var stats = new PlayerHistoryStats();
++        try
++        {
++            CombatHistory? history = CombatManager.Instance?.History;
++            if (creature == null || state == null || history == null)
++            {
++                return stats;
++            }
++
++            bool distinctBlockPlays = SimGameVersion.Wire == "v0.114.0";
++            HashSet<CardPlay>? finishedPlays = null;
++            HashSet<CardPlay>? seenBlockPlays = null;
++            int[]? poweredHitsByEnemy = enemies.Count > 0 ? new int[enemies.Count] : null;
++
++            foreach (CombatHistoryEntry raw in history.Entries)
++            {
++                switch (raw)
++                {
++                    case DamageReceivedEntry dmg:
++                        if (dmg.Receiver == creature && dmg.Result.UnblockedDamage > 0)
++                        {
++                            stats.UnblockedHitsThisCombat++;
++                            if (!stats.LostHpThisTurn && dmg.HappenedThisTurn(state))
++                            {
++                                stats.LostHpThisTurn = true;
++                            }
++                        }
++                        if (poweredHitsByEnemy != null && dmg.Dealer == creature &&
++                            dmg.Result.Props.IsPoweredAttack() && dmg.HappenedThisTurn(state))
++                        {
++                            for (int i = 0; i < enemies.Count; i++)
++                            {
++                                if (dmg.Receiver == enemies[i])
++                                {
++                                    poweredHitsByEnemy[i]++;
++                                    break;
++                                }
++                            }
++                        }
++                        break;
++
++                    case CardExhaustedEntry exh:
++                        if (exh.Actor == creature)
++                        {
++                            stats.CardsExhaustedThisCombat++;
++                            if (exh.HappenedThisTurn(state))
++                            {
++                                stats.CardsExhaustedThisTurn++;
++                            }
++                        }
++                        break;
++
++                    case BlockGainedEntry blk:
++                        if (blk.CardPlay != null &&
++                            blk.CardPlay.Card?.Owner?.Creature == creature &&
++                            blk.Props.IsCardOrMonsterMove() &&
++                            blk.HappenedThisTurn(state))
++                        {
++                            if (finishedPlays == null)
++                            {
++                                finishedPlays = new HashSet<CardPlay>();
++                                foreach (CardPlayFinishedEntry f in history.CardPlaysFinished)
++                                {
++                                    if (f.CardPlay != null)
++                                    {
++                                        finishedPlays.Add(f.CardPlay);
++                                    }
++                                }
++                            }
++                            if (finishedPlays.Contains(blk.CardPlay))
++                            {
++                                if (distinctBlockPlays)
++                                {
++                                    seenBlockPlays ??= new HashSet<CardPlay>();
++                                    if (seenBlockPlays.Add(blk.CardPlay))
++                                    {
++                                        stats.CardBlockGainsThisTurn++;
++                                    }
++                                }
++                                else
++                                {
++                                    stats.CardBlockGainsThisTurn++;
++                                }
++                            }
++                        }
++                        break;
++
++                    case CardDiscardedEntry disc:
++                        if (disc.Actor == creature && disc.HappenedThisTurn(state))
++                        {
++                            stats.DiscardsThisTurn++;
++                        }
++                        break;
++
++                    case CardDrawnEntry drawn:
++                        if (drawn.Actor == creature)
++                        {
++                            stats.CardsDrawnThisCombat++;
++                        }
++                        break;
++
++                    case CardGeneratedEntry gen:
++                        if (gen.Creator != null && gen.Creator.Creature == creature)
++                        {
++                            stats.CardsGeneratedThisCombat++;
++                        }
++                        break;
++                }
++            }
++
++            if (poweredHitsByEnemy != null)
++            {
++                for (int i = 0; i < poweredHitsByEnemy.Length; i++)
++                {
++                    if (poweredHitsByEnemy[i] > 0)
++                    {
++                        stats.PoweredHitsThisTurn.Add(new Dictionary<string, object?>
++                        {
++                            ["enemy"] = i,
++                            ["hits"] = poweredHitsByEnemy[i],
++                        });
++                    }
++                }
++            }
++        }
++        catch (Exception)
++        {
++            // Degrade cleanly to zero counts on any unexpected game state.
++        }
++        return stats;
++    }
++
+     /// <summary>
+     /// Whether <paramref name="creature"/> lost HP this turn: C#
+     /// `Spite.LostHpThisTurn`, a History scan for unblocked damage received
 diff --git a/spire-mentor-mod/SimHelp.cs b/spire-mentor-mod/SimHelp.cs
 index ecaeffe..0d8371f 100644
 --- a/spire-mentor-mod/SimHelp.cs
@@ -504,7 +864,7 @@ index ecaeffe..0d8371f 100644
          if (_hint != null && GodotObject.IsInstanceValid(_hint))
          {
 diff --git a/spire-mentor-mod/SimHud.cs b/spire-mentor-mod/SimHud.cs
-index f4dbb45..9e51023 100644
+index f4dbb45..c13e2ce 100644
 --- a/spire-mentor-mod/SimHud.cs
 +++ b/spire-mentor-mod/SimHud.cs
 @@ -153,6 +153,9 @@ internal sealed class SimBestAction
@@ -727,6 +1087,24 @@ index f4dbb45..9e51023 100644
          }
  
          // The turn's plan in words, numbered like the cards' badges. Without a
+@@ -1528,7 +1685,16 @@ internal sealed class SimHud
+                 perCard[ci] = o;
+             }
+         }
+-        foreach (SimAdviceOption o in perCard.Values)
++        // Cap floating per-card score panels when holding huge hands (e.g. 30+
++        // cards on Fool) so ProcessFrame does not reposition dozens of stacked
++        // labels every frame.
++        IEnumerable<SimAdviceOption> toLabel = perCard.Count <= 10
++            ? perCard.Values
++            : perCard.Values
++                .OrderByDescending(o => o.IsBest)
++                .ThenByDescending(o => o.Share ?? o.Score ?? o.Q ?? double.NegativeInfinity)
++                .Take(10);
++        foreach (SimAdviceOption o in toLabel)
+         {
+             try
+             {
 diff --git a/spire-mentor-mod/SimScreenAdvice.cs b/spire-mentor-mod/SimScreenAdvice.cs
 index 5eda98e..b2e5609 100644
 --- a/spire-mentor-mod/SimScreenAdvice.cs
@@ -1009,9 +1387,132 @@ index 5eda98e..b2e5609 100644
              Choose = index =>
                  index >= holders.Count
 diff --git a/spire-mentor-mod/SimStateExtractor.cs b/spire-mentor-mod/SimStateExtractor.cs
-index 757d743..cfe28cf 100644
+index 757d743..a12e64e 100644
 --- a/spire-mentor-mod/SimStateExtractor.cs
 +++ b/spire-mentor-mod/SimStateExtractor.cs
+@@ -94,7 +94,7 @@ public static class SimStateExtractor
+     /// fields. Safe to call with a null runState/player (e.g. between runs);
+     /// everything degrades to defaults/empty collections.
+     /// </summary>
+-    public static void ApplyEnvelope(Dictionary<string, object> msg, RunState? runState, Player? player)
++    public static void ApplyEnvelope(Dictionary<string, object> msg, RunState? runState, Player? player, bool includeDescription = true)
+     {
+         // Act map graph on every RUN-LEVEL decision message (see
+         // MapCarryingTypes). Handlers set msg["type"] before calling this
+@@ -136,7 +136,7 @@ public static class SimStateExtractor
+         // builds its engine for it and refuses a build it does not support.
+         // Absent (every mod before the field) means v0.107.1. PROTOCOL.md s1.
+         msg["game_version"] = SimGameVersion.Wire;
+-        msg["run_state"] = SerializeRunState(runState, player);
++        msg["run_state"] = SerializeRunState(runState, player, includeDescription);
+         // The run's RNG position: the once-hashed master seed every per-stream
+         // salt mixes into (`RunRngSet.Seed`, which is what sts2-rs's
+         // `RunRngSet::new` takes) plus each stream's read count. `seed` above
+@@ -228,7 +228,7 @@ public static class SimStateExtractor
+         return d;
+     }
+ 
+-    public static Dictionary<string, object?> SerializeRunState(RunState? runState, Player? player)
++    public static Dictionary<string, object?> SerializeRunState(RunState? runState, Player? player, bool includeDescription = true)
+     {
+         try
+         {
+@@ -238,7 +238,7 @@ public static class SimStateExtractor
+                 int slot = 0;
+                 foreach (PotionModel? potion in player.PotionSlots)
+                 {
+-                    potions.Add(SerializePotionSlot(potion, slot));
++                    potions.Add(SerializePotionSlot(potion, slot, includeDescription));
+                     slot++;
+                 }
+             }
+@@ -247,14 +247,14 @@ public static class SimStateExtractor
+             if (player != null)
+             {
+                 foreach (RelicModel relic in player.Relics)
+-                    relics.Add(SerializeRelic(relic));
++                    relics.Add(SerializeRelic(relic, includeDescription));
+             }
+ 
+             var deck = new List<Dictionary<string, object?>>();
+             if (player != null)
+             {
+                 foreach (CardModel card in player.Deck.Cards)
+-                    deck.Add(SerializeCard(card));
++                    deck.Add(SerializeCard(card, includeLegality: false, includeDescription: includeDescription));
+             }
+ 
+             return new Dictionary<string, object?>
+@@ -352,13 +352,13 @@ public static class SimStateExtractor
+     /// valid_target_indices) -- only meaningful when the card is a live
+     /// hand-play choice; leave false for deck/pile/reward listings.
+     /// </summary>
+-    public static Dictionary<string, object?> SerializeCard(CardModel card, bool includeLegality = false)
++    public static Dictionary<string, object?> SerializeCard(CardModel card, bool includeLegality = false, bool includeDescription = true)
+     {
+         var data = new Dictionary<string, object?>
+         {
+             ["id"] = card.Id.Entry,
+             ["name"] = card.Title,
+-            ["description"] = SafeDescription(card),
++            ["description"] = includeDescription ? SafeDescription(card) : "",
+             ["cost"] = SafeCost(card),
+             ["base_cost"] = SafeBaseCost(card),
+             // What `base_cost` becomes once this turn's cost modifiers wear
+@@ -828,7 +828,7 @@ public static class SimStateExtractor
+     /// CardPileCmd.Draw in the v0.107.1 decomp -- FirstOrDefault() is
+     /// explicitly the "Top"/next-drawn card).
+     /// </summary>
+-    public static Dictionary<string, object?> SerializePile(CardPile? pile, bool includeLegality = false)
++    public static Dictionary<string, object?> SerializePile(CardPile? pile, bool includeLegality = false, bool includeDescription = true)
+     {
+         var cards = new List<Dictionary<string, object?>>();
+         try
+@@ -836,7 +836,7 @@ public static class SimStateExtractor
+             if (pile != null)
+             {
+                 foreach (CardModel card in pile.Cards)
+-                    cards.Add(SerializeCard(card, includeLegality));
++                    cards.Add(SerializeCard(card, includeLegality, includeDescription));
+             }
+         }
+         catch (Exception ex)
+@@ -1045,7 +1045,7 @@ public static class SimStateExtractor
+     /// plus the counter-less once-per-combat latches, see
+     /// <see cref="SafeRelicCounter"/>.
+     /// </summary>
+-    public static Dictionary<string, object?> SerializeRelic(RelicModel relic)
++    public static Dictionary<string, object?> SerializeRelic(RelicModel relic, bool includeDescription = true)
+     {
+         try
+         {
+@@ -1053,7 +1053,7 @@ public static class SimStateExtractor
+             {
+                 ["id"] = relic.Id.Entry,
+                 ["name"] = relic.Title.GetFormattedText(),
+-                ["description"] = relic.DynamicDescription.GetFormattedText(),
++                ["description"] = includeDescription ? relic.DynamicDescription.GetFormattedText() : "",
+                 ["rarity"] = relic.Rarity.ToString(),
+                 ["counter"] = SafeRelicCounter(relic),
+                 ["stack_count"] = relic.StackCount,
+@@ -1073,7 +1073,7 @@ public static class SimStateExtractor
+         }
+     }
+ 
+-    public static Dictionary<string, object?> SerializePotionSlot(PotionModel? potion, int slot)
++    public static Dictionary<string, object?> SerializePotionSlot(PotionModel? potion, int slot, bool includeDescription = true)
+     {
+         if (potion == null)
+         {
+@@ -1089,7 +1089,7 @@ public static class SimStateExtractor
+                 ["empty"] = false,
+                 ["id"] = potion.Id.Entry,
+                 ["name"] = potion.Title.GetFormattedText(),
+-                ["description"] = potion.DynamicDescription.GetFormattedText(),
++                ["description"] = includeDescription ? potion.DynamicDescription.GetFormattedText() : "",
+                 ["rarity"] = potion.Rarity.ToString(),
+                 ["usage"] = potion.Usage.ToString(),
+                 ["can_use"] = potion.Usage != PotionUsage.Automatic,
 @@ -1192,6 +1192,11 @@ public static class SimStateExtractor
                      .GetField("_extraMultiClawCount", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
                      ?.GetValue(subject) is int extraClaws)
@@ -1024,6 +1525,60 @@ index 757d743..cfe28cf 100644
              return d.Count > 0 ? d : null;
          }
          catch { return null; }
+@@ -1326,12 +1331,15 @@ public static class SimStateExtractor
+         catch { return null; }
+     }
+ 
+-    public static Dictionary<string, object?> SerializePower(PowerModel power)
++    public static Dictionary<string, object?> SerializePower(PowerModel power, bool includeDescription = true)
+     {
+         try
+         {
+             string description = "";
+-            try { description = power.DumbHoverTip.Description; } catch { }
++            if (includeDescription)
++            {
++                try { description = power.DumbHoverTip.Description; } catch { }
++            }
+ 
+             var d = new Dictionary<string, object?>
+             {
+@@ -1438,7 +1446,7 @@ public static class SimStateExtractor
+     /// history are only emitted for monster-backed creatures (enemies,
+     /// Osty-style pets when they have a telegraphed move).
+     /// </summary>
+-    public static Dictionary<string, object?> SerializeCreature(Creature creature, bool includeIntents = true)
++    public static Dictionary<string, object?> SerializeCreature(Creature creature, bool includeIntents = true, bool includeDescription = true)
+     {
+         var data = new Dictionary<string, object?>
+         {
+@@ -1464,7 +1472,7 @@ public static class SimStateExtractor
+         try
+         {
+             foreach (PowerModel power in creature.Powers)
+-                powers.Add(SerializePower(power));
++                powers.Add(SerializePower(power, includeDescription));
+         }
+         catch (Exception ex)
+         {
+@@ -1590,7 +1598,7 @@ public static class SimStateExtractor
+         return orbs;
+     }
+ 
+-    public static List<Dictionary<string, object?>> SerializePets(Player player)
++    public static List<Dictionary<string, object?>> SerializePets(Player player, bool includeDescription = true)
+     {
+         var pets = new List<Dictionary<string, object?>>();
+         try
+@@ -1600,7 +1608,7 @@ public static class SimStateExtractor
+                 return pets;
+ 
+             foreach (Creature pet in list)
+-                pets.Add(SerializeCreature(pet));
++                pets.Add(SerializeCreature(pet, includeIntents: true, includeDescription: includeDescription));
+         }
+         catch (Exception ex)
+         {
 diff --git a/spire-mentor-mod/ZhText.Hud.cs b/spire-mentor-mod/ZhText.Hud.cs
 index 60f840b..b813a29 100644
 --- a/spire-mentor-mod/ZhText.Hud.cs
@@ -3667,7 +4222,7 @@ index beb0172..7091e37 100644
              return Outcome::Advice(json!({
                  "note": trf("no run-policy net: {error}", &[("error", &error)]),
 diff --git a/sts2-rs/crates/sts2-advisor/src/serve.rs b/sts2-rs/crates/sts2-advisor/src/serve.rs
-index 1cfe7a1..97ed42d 100644
+index 1cfe7a1..b631b61 100644
 --- a/sts2-rs/crates/sts2-advisor/src/serve.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/serve.rs
 @@ -398,6 +398,11 @@ pub struct Settings {
@@ -3709,23 +4264,43 @@ index 1cfe7a1..97ed42d 100644
          }
      }
  }
-@@ -1179,7 +1190,14 @@ impl Advisor {
+@@ -1179,17 +1190,46 @@ impl Advisor {
          }
          freeze_fight_run_hp(&mut self.room_hp, &mut self.fight_hp, state);
          let is_boss = get(state, "room_type").as_str() == Some("Boss");
 -        let sims = if is_boss {
 +        let is_coop = crate::instinct_advisor::is_coop_state(state);
-+        let sims = if is_coop && advice_for == "combat_action" {
++        let hand_len = py::list(state, "hand").len();
++        let mut sims = if is_coop && advice_for == "combat_action" {
 +            if is_boss {
-+                self.settings.coop_boss_sims.unwrap_or(self.settings.boss_sims)
++                self.settings
++                    .coop_boss_sims
++                    .unwrap_or_else(|| self.settings.boss_sims.min(6000))
 +            } else {
-+                self.settings.coop_sims.unwrap_or(self.settings.sims)
++                self.settings
++                    .coop_sims
++                    .unwrap_or_else(|| self.settings.sims.min(2000))
 +            }
 +        } else if is_boss {
              self.settings.boss_sims
          } else {
              self.settings.sims
-@@ -1187,9 +1205,11 @@ impl Advisor {
+         };
++        // Large-hand guard (e.g. 30+ hand cards on Fool in 3-player co-op):
++        // branching factor explodes with 50-90 legal actions, so cap MCTS
++        // sims to keep advice responsive on both desktop PC and Steam Deck.
++        if advice_for == "combat_action" && hand_len >= 15 {
++            let cap = if is_coop {
++                if self.settings.coop_sims.is_some_and(|s| s <= 1200) {
++                    600
++                } else {
++                    1200
++                }
++            } else {
++                2000
++            };
++            sims = sims.min(cap);
++        }
          let fight_cfg = fight_search_cfg(&self.cfg, state);
          // The player's brain: Instinct answers when it can read the
          // position; otherwise the search answers and says why.
@@ -3738,7 +4313,7 @@ index 1cfe7a1..97ed42d 100644
              let mut log = Vec::new();
              let out = {
                  let mut session = lock(&self.session);
-@@ -1231,7 +1251,8 @@ impl Advisor {
+@@ -1231,7 +1271,8 @@ impl Advisor {
          }
          let mut advice = if let Some(a) = instinct_advice {
              if advice_for == "combat_action" {
@@ -3748,14 +4323,16 @@ index 1cfe7a1..97ed42d 100644
              } else {
                  a
              }
-@@ -1239,11 +1260,28 @@ impl Advisor {
+@@ -1239,11 +1280,30 @@ impl Advisor {
              self.screen_advice(state, advice_for, &fight_cfg, sims)?
          } else if advice_for == "combat_action" {
              let mut log = Vec::new();
 +            // In co-op combat, teammates actively changing the board invalidate
 +            // deep multi-card turn-plan re-searches; use the free MCTS PV while
 +            // teammates are still acting and a bounded budget once they finish.
-+            let plan_budget_s = if is_coop {
++            let plan_budget_s = if hand_len >= 15 {
++                0.0
++            } else if is_coop {
 +                let any_ally_acting = py::list(state, "allies")
 +                    .iter()
 +                    .any(|a| !truthy(get(a, "is_dead")) && !truthy(get(a, "ended_turn")));
@@ -3778,7 +4355,7 @@ index 1cfe7a1..97ed42d 100644
                  Some(&mut self.mirror),
                  &self.names,
                  &mut log,
-@@ -1259,6 +1297,7 @@ impl Advisor {
+@@ -1259,6 +1319,7 @@ impl Advisor {
                  e => Refusal::Error(e.to_string()),
              })?;
              let advice = crate::coop::apply_ally_wait(state, out.advice);
