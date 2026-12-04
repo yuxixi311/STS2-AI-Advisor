@@ -1579,6 +1579,101 @@ index 757d743..a12e64e 100644
          }
          catch (Exception ex)
          {
+diff --git a/spire-mentor-mod/SimVfxCap.cs b/spire-mentor-mod/SimVfxCap.cs
+index 4165af4..88020fe 100644
+--- a/spire-mentor-mod/SimVfxCap.cs
++++ b/spire-mentor-mod/SimVfxCap.cs
+@@ -56,15 +56,7 @@ namespace SpireMentor;
+ 
+ internal static class SimVfxCap
+ {
+-    /// <summary>
+-    /// How many children either combat VFX container may hold before the
+-    /// oldest are freed.
+-    ///
+-    /// Meant as a backstop, not a budget -- but at autopilot speed an honest
+-    /// combat does exceed it (65-83 children seen live), which is why freeing
+-    /// is also gated on age (MinAgeSeconds).
+-    /// </summary>
+-    private const int MaxVfxChildren = 64;
++    private static readonly System.Reflection.Assembly GameAssembly = typeof(NCombatRoom).Assembly;
+ 
+     /// <summary>Poll period. The leak needs seconds of standing still to
+     /// matter, and the check is one GetChildCount per container.</summary>
+@@ -77,7 +69,7 @@ internal static class SimVfxCap
+     /// mattering for the other (PunchOff leaks ~8 nodes a second, so the
+     /// container peaks near cap + 40 before the age bar lets trimming start).
+     /// </summary>
+-    private const double MinAgeSeconds = 5.0;
++    private const double MinAgeSeconds = VfxCapRules.MinAgeSeconds;
+ 
+     /// <summary>Per container: first time each child was seen, by instance
+     /// id. Rebuilt every tick from the current children, so entries for freed
+@@ -147,7 +139,8 @@ internal static class SimVfxCap
+             tree.Root.AddChildSafely(timer);
+             _installed = true;
+             Logger.Log(
+-                $"[SimVfxCap] armed: combat VFX containers capped at {MaxVfxChildren} children.");
++                $"[SimVfxCap] armed: combat VFX containers capped at {VfxCapRules.HumanMaxVfxChildren} children " +
++                $"({VfxCapRules.SpeedupMaxVfxChildren} under speedups, game-owned VFX only).");
+         }
+         catch (Exception ex)
+         {
+@@ -199,7 +192,8 @@ internal static class SimVfxCap
+         }
+         _firstSeen[which] = seen;
+ 
+-        int excess = children.Count - MaxVfxChildren;
++        int cap = VfxCapRules.MaxChildren(SimRuntime.SpeedupsEngaged);
++        int excess = children.Count - cap;
+         if (excess <= 0)
+         {
+             return;
+@@ -220,15 +214,16 @@ internal static class SimVfxCap
+             {
+                 continue;
+             }
+-            if (!seen.TryGetValue(child.GetInstanceId(), out double since) || now - since < MinAgeSeconds)
+-            {
+-                continue; // still animating, or might be: never free a live effect
+-            }
+-            // Pooled nodes (cards flying through the container) are reused
+-            // under the same instance id, so one that left and came back
+-            // between two ticks would look old. Leave them alone; the leak
+-            // this cap exists for is effects, which are not pooled.
+-            if (IsPooled(child))
++            double age = seen.TryGetValue(child.GetInstanceId(), out double since) ? now - since : 0.0;
++            // Never free third-party mod nodes (bare Godot Node2D/BackBufferCopy/ColorRect,
++            // GDScript-attached nodes, or other mod assemblies) or pooled sts2 nodes:
++            // skin/VFX mods legitimately keep persistent & self-pooled nodes here.
++            if (!VfxCapRules.CanTrimChild(
++                isGameAssembly: child.GetType().Assembly == GameAssembly,
++                hasGdScript: HasGdScript(child),
++                isPooled: IsPooled(child),
++                ageSeconds: age,
++                minAgeSeconds: MinAgeSeconds))
+             {
+                 continue;
+             }
+@@ -253,11 +248,17 @@ internal static class SimVfxCap
+                 .Select(kv => $"{kv.Key} x{kv.Value}"));
+             Logger.Log(
+                 $"[SimVfxCap] {which} held {children.Count} children; freed {freed} " +
+-                $"older than {MinAgeSeconds:0}s (cap {MaxVfxChildren}): {types}");
++                $"older than {MinAgeSeconds:0}s (cap {cap}): {types}");
+         }
+         _trimTicks++;
+     }
+ 
++    private static bool HasGdScript(Node node)
++    {
++        Variant script = node.GetScript();
++        return script.VariantType == Variant.Type.Object && script.AsGodotObject() is GDScript;
++    }
++
+     /// <summary>
+     /// Whether the node implements the game's IPoolable (only NCard and
+     /// NGridCardHolder do, v0.107.1). Checked by name to keep this file free of
 diff --git a/spire-mentor-mod/ZhText.Hud.cs b/spire-mentor-mod/ZhText.Hud.cs
 index 60f840b..b813a29 100644
 --- a/spire-mentor-mod/ZhText.Hud.cs
@@ -1602,8 +1697,19 @@ index 60f840b..b813a29 100644
 +        ("Wait for teammate: {0}", "等队友「{0}」"),
      };
  }
+diff --git a/spire-mentor-mod/tests/unit/ModUnitTests.csproj b/spire-mentor-mod/tests/unit/ModUnitTests.csproj
+index 42f59ce..86d7629 100644
+--- a/spire-mentor-mod/tests/unit/ModUnitTests.csproj
++++ b/spire-mentor-mod/tests/unit/ModUnitTests.csproj
+@@ -57,5 +57,6 @@
+     <Compile Include="../../FrameLaunchRules.cs" Link="FrameLaunchRules.cs" />
+     <Compile Include="../../AutopilotAttach.cs" Link="AutopilotAttach.cs" />
+     <Compile Include="../../AgentHeartbeat.cs" Link="AgentHeartbeat.cs" />
++    <Compile Include="../../VfxCapRules.cs" Link="VfxCapRules.cs" />
+   </ItemGroup>
+ </Project>
 diff --git a/spire-mentor-mod/tests/unit/Program.cs b/spire-mentor-mod/tests/unit/Program.cs
-index 38a9046..79bea48 100644
+index 38a9046..8ca97e3 100644
 --- a/spire-mentor-mod/tests/unit/Program.cs
 +++ b/spire-mentor-mod/tests/unit/Program.cs
 @@ -1337,6 +1337,17 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
@@ -1624,6 +1730,29 @@ index 38a9046..79bea48 100644
      // Search: a Q within the band is as good as the pick.
      var qs = new List<MarkOption>
      {
+@@ -1526,6 +1537,22 @@ CoachL10nTests.Run(Check);
+ AutopilotAttachTests.Run(Check);
+ AgentHeartbeatTests.Run(Check);
+ 
++// VfxCapRules: never trim third-party / bare Godot / GDScript / pooled nodes in CombatVfxContainer.
++{
++    Check("vfxcap: speedup cap is 64", VfxCapRules.MaxChildren(speedupsEngaged: true).ToString(), "64");
++    Check("vfxcap: human/co-op cap is 256", VfxCapRules.MaxChildren(speedupsEngaged: false).ToString(), "256");
++    Check("vfxcap: old vanilla sts2 VFX eligible",
++        VfxCapRules.CanTrimChild(isGameAssembly: true, hasGdScript: false, isPooled: false, ageSeconds: 5.0).ToString(), "True");
++    Check("vfxcap: young vanilla sts2 VFX kept",
++        VfxCapRules.CanTrimChild(isGameAssembly: true, hasGdScript: false, isPooled: false, ageSeconds: 4.9).ToString(), "False");
++    Check("vfxcap: bare Godot / mod Node2D never freed",
++        VfxCapRules.CanTrimChild(isGameAssembly: false, hasGdScript: false, isPooled: false, ageSeconds: 60.0).ToString(), "False");
++    Check("vfxcap: GDScript-owned node never freed",
++        VfxCapRules.CanTrimChild(isGameAssembly: true, hasGdScript: true, isPooled: false, ageSeconds: 60.0).ToString(), "False");
++    Check("vfxcap: pooled IPoolable node never freed",
++        VfxCapRules.CanTrimChild(isGameAssembly: true, hasGdScript: false, isPooled: true, ageSeconds: 60.0).ToString(), "False");
++}
++
+ if (OperatingSystem.IsWindows())
+ {
+     WindowsChildProcessTests.Run(Check);
 diff --git a/sts2-pycli/python/ppo/e2e/factory.py b/sts2-pycli/python/ppo/e2e/factory.py
 index 59cf430..e30184d 100644
 --- a/sts2-pycli/python/ppo/e2e/factory.py
