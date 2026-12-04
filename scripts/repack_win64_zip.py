@@ -53,15 +53,25 @@ def main() -> int:
             "mods/SpireMentor/SpireMentor.json",
             "mods/SpireMentor/SimAdvisor/SimAdvisor.exe",
         ]
+        optional_models = [
+            "mods/SpireMentor/SimAdvisor/data/e2e/fool_v0114.e2ew",
+        ]
+        packed_bin = 0
         with zipfile.ZipFile(out_bin, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             for rel in wanted:
                 p = root / rel
                 if not p.is_file():
                     raise FileNotFoundError(f"Missing {p}")
                 zf.write(p, rel)
+                packed_bin += 1
+            for rel in optional_models:
+                p = root / rel
+                if p.is_file():
+                    zf.write(p, rel)
+                    packed_bin += 1
         bin_digest = sha256_file(out_bin)
         sha_lines.append(f"{bin_digest}  {out_bin.name}\n")
-        print(f"Packed {len(wanted)} files -> {out_bin} ({out_bin.stat().st_size:,} bytes) sha256={bin_digest}")
+        print(f"Packed {packed_bin} files -> {out_bin} ({out_bin.stat().st_size:,} bytes) sha256={bin_digest}")
 
     out_sha.write_text("".join(sha_lines), encoding="utf-8")
     return 0

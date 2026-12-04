@@ -68,7 +68,7 @@ STS2-AI-Advisor (SpireMentor $VersionTag) — Portable Windows Package
 
 Zero Python, zero GPU required at runtime. Includes native Rust SimAdvisor.exe,
 5 calibrated v0.114.0/v0.113.0/v0.111.0 +probe neural nets (Ironclad 76.3% A10,
-Silent 63.3% A10, Necrobinder 61.0% A10, Fool 27.3% A10), EN/ZH localization,
+Silent 63.3% A10, Necrobinder 61.0% A10, Fool 39.0% A10), EN/ZH localization,
 Danger-Triggered Survival Search, and cross-platform SpireMentor.dll with
 Steam Deck / Gamepad L3 chord support.
 
@@ -128,12 +128,19 @@ wanted = [
     'mods/SpireMentor/SpireMentor.json',
     'mods/SpireMentor/SimAdvisor/SimAdvisor.exe',
 ]
+optional_models = [
+    'mods/SpireMentor/SimAdvisor/data/e2e/fool_v0114.e2ew',
+]
 with zipfile.ZipFile(bin_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
     for rel in wanted:
         p = staging / rel
         if not p.is_file():
             raise FileNotFoundError(f'Missing {p}')
         zf.write(p, rel)
+    for rel in optional_models:
+        p = staging / rel
+        if p.is_file():
+            zf.write(p, rel)
 "@
 if ($LASTEXITCODE -ne 0) { throw "Python bin zipfile compression failed" }
 $binHash = (Get-FileHash -Algorithm SHA256 $binZipPath).Hash.ToLowerInvariant()

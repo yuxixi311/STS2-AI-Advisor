@@ -40,6 +40,16 @@ PRACTICE_MIX_DAY1 = {
     },
 }
 
+PRACTICE_MIX_DAY2 = {
+    "share": 0.20,
+    "boss": 1.0,
+    "boss_mix": {
+        "BOSS_ACT3_DOUBLE": 0.65,
+        "BOSS_ACT1": 0.20,
+        "BOSS_ACT2": 0.15,
+    },
+}
+
 FORCED_DAY1 = {
     "p": 0.06,
     "cards": {
@@ -61,8 +71,32 @@ FORCED_DAY1 = {
     },
 }
 
+FORCED_DAY2 = {
+    "p": 0.03,
+    "cards": FORCED_DAY1["cards"],
+}
 
-def build_train_cmd(save_dir: Path, max_iters: int, seed: int, seed_offset: int, resume: bool = False) -> list[str]:
+
+def build_train_cmd(
+    save_dir: Path,
+    max_iters: int,
+    seed: int,
+    seed_offset: int,
+    resume: bool = False,
+    day: int = 1,
+) -> list[str]:
+    is_day2 = day >= 2
+    ascensions = "10" if is_day2 else "10,10,10,10,9"
+    lr_trunk = "4.8e-5" if is_day2 else "5.5e-5"
+    lr_value = "1.6e-4" if is_day2 else "1.8e-4"
+    ent_c_start = "0.0040"
+    ent_c_end = "0.0012" if is_day2 else "0.0020"
+    ent_o_start = "0.0095"
+    ent_o_end = "0.0030" if is_day2 else "0.0050"
+    ent_end = "500000000" if is_day2 else "350000000"
+    practice_mix = PRACTICE_MIX_DAY2 if is_day2 else PRACTICE_MIX_DAY1
+    forced = FORCED_DAY2 if is_day2 else FORCED_DAY1
+
     cmd = [
         str(PY),
         "-u",
@@ -74,7 +108,7 @@ def build_train_cmd(save_dir: Path, max_iters: int, seed: int, seed_offset: int,
         "--version",
         "v0.114.0",
         "--ascensions",
-        "10,10,10,10,9",
+        ascensions,
         "--filled",
         "WP-ENG-1,chars,content-prior,fool",
         "--workers",
@@ -94,9 +128,9 @@ def build_train_cmd(save_dir: Path, max_iters: int, seed: int, seed_offset: int,
         "--no-packed-serve",
         "--no-packed-update",
         "--lr-trunk",
-        "5.5e-5",
+        lr_trunk,
         "--lr-value",
-        "1.8e-4",
+        lr_value,
         "--kl-low",
         "0.004",
         "--kl-high",
@@ -110,21 +144,21 @@ def build_train_cmd(save_dir: Path, max_iters: int, seed: int, seed_offset: int,
         "--lr-warmup-iters",
         "12",
         "--ent-combat",
-        "0.0040",
+        ent_c_start,
         "--ent-combat-end",
-        "0.0020",
+        ent_c_end,
         "--ent-ooc",
-        "0.0095",
+        ent_o_start,
         "--ent-ooc-end",
-        "0.0050",
+        ent_o_end,
         "--ent-end",
-        "350000000",
+        ent_end,
         "--ema-decays",
         "0.99,0.996,0.999",
         "--practice-mix",
-        json.dumps(PRACTICE_MIX_DAY1),
+        json.dumps(practice_mix),
         "--forced",
-        json.dumps(FORCED_DAY1),
+        json.dumps(forced),
         "--budget-decisions",
         "800000000",
         "--state-every",
@@ -155,17 +189,21 @@ def build_train_cmd(save_dir: Path, max_iters: int, seed: int, seed_offset: int,
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["preflight", "day1"], required=True)
+    ap.add_argument("--mode", choices=["preflight", "day1", "day2"], required=True)
     ap.add_argument("--max-iters", type=int, default=0)
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
 
     if args.mode == "preflight":
         iters = args.max_iters or 14
-        cmd = build_train_cmd(PREFLIGHT_DIR, max_iters=iters, seed=701, seed_offset=200_000_000, resume=False)
-    else:
+        cmd = build_train_cmd(PREFLIGHT_DIR, max_iters=iters, seed=701, seed_offset=200_000_000, resume=False, day=1)
+    elif args.mode == "day1":
         iters = args.max_iters or 3050  # ~200M decisions (~24 hours at ~2350 dec/s)
-        cmd = build_train_cmd(CAMPAIGN_DIR, max_iters=iters, seed=777, seed_offset=210_000_000, resume=args.resume)
+        cmd = build_train_cmd(CAMPAIGN_DIR, max_iters=iters, seed=777, seed_offset=210_000_000, resume=args.resume, day=1)
+    else:
+        # Day 2: pure A10, Act 3 Double Boss focus, 200M -> ~450M decisions (+3800 iters)
+        iters = args.max_iters or 6850
+        cmd = build_train_cmd(CAMPAIGN_DIR, max_iters=iters, seed=778, seed_offset=220_000_000, resume=True, day=2)
 
     print("Running mode:", args.mode, "iters:", iters, flush=True)
     return subprocess.run(cmd).returncode

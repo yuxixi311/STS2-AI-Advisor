@@ -35,6 +35,292 @@ index e88f128..100eff8 100644
          TaskHelper.RunSafely(SimToolbar.Instance.InstallWhenReadyAsync());
          TaskHelper.RunSafely(SimHelp.ShowBootHintWhenReadyAsync());
  
+diff --git a/spire-mentor-mod/SimAdvisor.cs b/spire-mentor-mod/SimAdvisor.cs
+index ea1abab..c449dc2 100644
+--- a/spire-mentor-mod/SimAdvisor.cs
++++ b/spire-mentor-mod/SimAdvisor.cs
+@@ -139,6 +139,12 @@ internal sealed class SimAdvisor
+     private long _generation;
+     private string? _inflightRequestId;
+     private long _inflightStateId = -1;
++    private ulong _inflightSentAtMs;
++    private const ulong InflightTimeoutMs = 12_000;
++    private int _combatIdlePolls;
++
++    /// <summary>Crystal Sphere tool hint ("big" / "small") on the standing recommendation.</summary>
++    internal string? LastBestTool => _lastBest?.Tool;
+ 
+     // v5 coach correlation (PROTOCOL.md section 5, `human_action` v5): every
+     // human action names the advice rendered for EXACTLY the position it was
+@@ -641,9 +647,44 @@ internal sealed class SimAdvisor
+                     _adviceDeferredNoClient = false;
+                     Logger.Log("[SimAdvisor] Advisor connected; re-requesting advice for the current decision.");
+                     ScheduleAdvice();
++                    return;
++                }
++                // Inflight watchdog: if a request ever got dropped/skipped or
++                // wedged during lag, release and re-request instead of hanging
++                // the screen or fight until save-reload.
++                if (_inflightRequestId != null && _inflightSentAtMs > 0 &&
++                    Time.GetTicksMsec() - _inflightSentAtMs > InflightTimeoutMs)
++                {
++                    Logger.Log($"[SimAdvisor] Advice request {_inflightRequestId} timed out after {InflightTimeoutMs / 1000}s; retrying.");
++                    DropInflight();
++                    ScheduleAdvice();
++                    return;
++                }
++                // Combat idle recovery: when a card-select overlay closes while
++                // the game lags (PlayerActionsDisabled briefly still true), the
++                // debounced combat request can bail early and leave the fight
++                // silent. If we are genuinely idle in Play phase with no advice
++                // shown or in-flight for ~1s, re-request cleanly.
++                if (current == null && _inflightRequestId == null &&
++                    _lastBest == null && _shownRequestId == null &&
++                    BridgeServer.Instance.IsClientConnected &&
++                    IsPlayableCombatIdle())
++                {
++                    _combatIdlePolls++;
++                    if (_combatIdlePolls >= 2)
++                    {
++                        _combatIdlePolls = 0;
++                        Logger.Log("[SimAdvisor] Combat board idle with no standing advice; re-requesting.");
++                        ScheduleAdvice();
++                    }
++                }
++                else
++                {
++                    _combatIdlePolls = 0;
+                 }
+                 return;
+             }
++            _combatIdlePolls = 0;
+             _polledScreen = screen;
+             _polledSignature = signature;
+             if (current != null)
+@@ -920,6 +961,32 @@ internal sealed class SimAdvisor
+         });
+     }
+ 
++    private static bool IsPlayableCombatIdle()
++    {
++        try
++        {
++            CombatManager cm = CombatManager.Instance;
++            if (!cm.IsInProgress || cm.PlayerActionsDisabled)
++            {
++                return false;
++            }
++            Player? me = LocalContext.GetMe(RunManager.Instance.DebugOnlyGetState());
++            if (me == null || me.PlayerCombatState?.Phase != PlayerTurnPhase.Play)
++            {
++                return false;
++            }
++            if (SimMp.IsMultiplayer && cm.IsPlayerReadyToEndTurn(me))
++            {
++                return false;
++            }
++            return true;
++        }
++        catch (Exception)
++        {
++            return false;
++        }
++    }
++
+     private void OnHistoryChanged()
+     {
+         // Off: the action log still records the fight (bug report
+@@ -941,14 +1008,36 @@ internal sealed class SimAdvisor
+         {
+             return;
+         }
++        bool anyOwnAction = true;
+         try
+         {
+-            ReportNewHumanActions(advisorOn: true);
++            anyOwnAction = ReportNewHumanActions(advisorOn: true);
+         }
+         catch (Exception ex)
+         {
+             Logger.Log($"[SimAdvisor] OnHistoryChanged: {ex.Message}");
+         }
++        if (SimMp.IsMultiplayer && !Unattended && !anyOwnAction)
++        {
++            // Co-op performance (especially Steam Deck): teammates playing
++            // cards emit bursts of History.Changed events. If we have already
++            // ended our turn, skip completely; otherwise coalesce teammate
++            // bursts with a wider 0.75s debounce instead of killing & restarting
++            // MCTS multiple times a second.
++            try
++            {
++                Player? me = LocalContext.GetMe(RunManager.Instance.DebugOnlyGetState());
++                if (me != null && CombatManager.Instance.IsPlayerReadyToEndTurn(me))
++                {
++                    return;
++                }
++            }
++            catch (Exception)
++            {
++            }
++            ScheduleAdvice(0.75);
++            return;
++        }
+         ScheduleAdvice();
+     }
+ 
+@@ -986,7 +1075,7 @@ internal sealed class SimAdvisor
+     // Debounce + request
+     // ------------------------------------------------------------------
+ 
+-    private void ScheduleAdvice()
++    private void ScheduleAdvice(double? delayOverride = null)
+     {
+         _lastBest = null; // board is (about to be) different; stale recommendation must not execute
+         _lastScreen = null;
+@@ -1013,7 +1102,7 @@ internal sealed class SimAdvisor
+             {
+                 return;
+             }
+-            SceneTreeTimer timer = tree.CreateTimer(DebounceSeconds);
++            SceneTreeTimer timer = tree.CreateTimer(delayOverride ?? DebounceSeconds);
+             timer.Connect(SceneTreeTimer.SignalName.Timeout, Callable.From(() =>
+             {
+                 if (gen == _generation)
+@@ -1359,6 +1448,13 @@ internal sealed class SimAdvisor
+             {
+                 return;
+             }
++            // Co-op: once we have clicked End Turn and are only waiting for
++            // teammates to finish theirs, do not run heavy MCTS searches on
++            // every teammate card play.
++            if (SimMp.IsMultiplayer && cm.IsPlayerReadyToEndTurn(player))
++            {
++                return;
++            }
+ 
+             Dictionary<string, object>? state = SimCombatHandler.BuildCombatState(player);
+             if (state == null)
+@@ -1457,6 +1553,7 @@ internal sealed class SimAdvisor
+                 _adviceDeferredNoClient = false;
+                 _inflightRequestId = requestId;
+                 _inflightStateId = stateId;
++                _inflightSentAtMs = Time.GetTicksMsec();
+                 _inflightEpoch = _positionEpoch;
+                 _inflightSignature = "";
+                 _inflightBrain = brain;
+@@ -1492,7 +1589,8 @@ internal sealed class SimAdvisor
+         // after a cancellation, so a card reward screen showed nothing at
+         // all. Let a request for the same screen node run to completion.
+         if (!screen.Local && _inflightRequestId != null &&
+-            _inflightScreen != null && ReferenceEquals(_inflightScreen, screen.Screen))
++            _inflightScreen != null && ReferenceEquals(_inflightScreen, screen.Screen) &&
++            _inflightSignature == screen.SignatureOrDefault)
+         {
+             return;
+         }
+@@ -1586,6 +1684,7 @@ internal sealed class SimAdvisor
+             _adviceDeferredNoClient = false;
+             _inflightRequestId = requestId;
+             _inflightStateId = stateId;
++            _inflightSentAtMs = Time.GetTicksMsec();
+             _inflightScreen = screen.Screen;
+             _inflightEpoch = _positionEpoch;
+             _inflightSignature = screen.SignatureOrDefault;
+@@ -1654,6 +1753,7 @@ internal sealed class SimAdvisor
+         string? previous = _inflightRequestId;
+         _inflightRequestId = null;
+         _inflightStateId = -1;
++        _inflightSentAtMs = 0;
+         _inflightScreen = null;
+         _inflightEpoch = -1;
+         _inflightSignature = "";
+@@ -1750,6 +1850,7 @@ internal sealed class SimAdvisor
+                     : ReferenceEquals(forScreen, _polledScreen) && forSignature == _polledSignature;
+                 _inflightRequestId = null;
+                 _inflightStateId = -1;
++                _inflightSentAtMs = 0;
+                 _inflightScreen = null;
+                 _inflightEpoch = -1;
+                 _inflightSignature = "";
+@@ -2923,7 +3024,8 @@ internal sealed class SimAdvisor
+ 
+     /// <param name="advisorOn">False in Off: write the action log only (no
+     /// wire reports, no verdicts, no advice labels).</param>
+-    private void ReportNewHumanActions(bool advisorOn)
++    /// <returns>True when any newly observed history entry was acted by the local player.</returns>
++    private bool ReportNewHumanActions(bool advisorOn)
+     {
+         CombatManager cm = CombatManager.Instance;
+         RunState? runState = RunManager.Instance.DebugOnlyGetState();
+@@ -2937,16 +3039,21 @@ internal sealed class SimAdvisor
+             // queue; swallowing them here keeps them out of the wire and
+             // the workbench event log (they already happened once).
+             _historySeen = entries.Count;
+-            return;
++            return false;
+         }
+         if (entries.Count < _historySeen)
+         {
+             _historySeen = 0; // history was cleared (new combat)
+         }
+ 
++        bool anyOwnAction = false;
+         for (int i = _historySeen; i < entries.Count; i++)
+         {
+             CombatHistoryEntry entry = entries[i];
++            if (playerCreature != null && entry.Actor == playerCreature)
++            {
++                anyOwnAction = true;
++            }
+             if (!ShouldLog(entry))
+             {
+                 continue;
+@@ -3060,6 +3167,7 @@ internal sealed class SimAdvisor
+             SendHumanAction("card_play", detail, PlayOf(entry), DrinkOf(entry));
+         }
+         _historySeen = entries.Count;
++        return anyOwnAction;
+     }
+ 
+     /// <summary>One line of combat commentary (not a decision) in the action
+diff --git a/spire-mentor-mod/SimAdvisorProcess.cs b/spire-mentor-mod/SimAdvisorProcess.cs
+index efd085a..cc4aee0 100644
+--- a/spire-mentor-mod/SimAdvisorProcess.cs
++++ b/spire-mentor-mod/SimAdvisorProcess.cs
+@@ -160,20 +160,24 @@ internal static class SimAdvisorProcess
+                 child = AdvisorChild.Start(psi, process => SimJobObject.Adopt(process));
+                 Process process = child.Process;
+                 _stopFlag = stopFlag;
+-                // The advisor's MCTS competes with the game's render loop
+-                // for this machine; the search is the one on the critical
+-                // path (the game is idle while it thinks — SimThinkFps.cs).
+-                // AboveNormal biases the scheduler its way. Direct children
+-                // only (cmd.exe on the dev path — the grandchild python
+-                // inherits nothing), so this is best-effort next to the
+-                // think-time FPS cap, not the mechanism.
++                // Unattended harness runs want the advisor prioritized over
++                // rendering (`AboveNormal`); attended human play must NEVER
++                // starve the game's render loop — especially on Steam Deck /
++                // Linux APUs where `BelowNormal` keeps multiplayer FPS smooth.
+                 try
+                 {
+-                    process.PriorityClass = ProcessPriorityClass.AboveNormal;
++                    if (SimConfig.Instance.AdvisorAutoplay)
++                    {
++                        process.PriorityClass = ProcessPriorityClass.AboveNormal;
++                    }
++                    else if (!OperatingSystem.IsWindows())
++                    {
++                        process.PriorityClass = ProcessPriorityClass.BelowNormal;
++                    }
+                 }
+                 catch (Exception prioEx)
+                 {
+-                    Logger.Log($"[SimAdvisorProcess] Could not raise advisor priority: {prioEx.Message}");
++                    Logger.Log($"[SimAdvisorProcess] Could not adjust advisor priority: {prioEx.Message}");
+                 }
+                 _process = process;
+                 Logger.Log($"[SimAdvisorProcess] Launched advisor (pid {process.Id}); output -> {logPath}");
 diff --git a/spire-mentor-mod/SimCombatHandler.cs b/spire-mentor-mod/SimCombatHandler.cs
 index 99800ce..6e5a875 100644
 --- a/spire-mentor-mod/SimCombatHandler.cs
@@ -218,10 +504,20 @@ index ecaeffe..0d8371f 100644
          if (_hint != null && GodotObject.IsInstanceValid(_hint))
          {
 diff --git a/spire-mentor-mod/SimHud.cs b/spire-mentor-mod/SimHud.cs
-index f4dbb45..0df96f1 100644
+index f4dbb45..9e51023 100644
 --- a/spire-mentor-mod/SimHud.cs
 +++ b/spire-mentor-mod/SimHud.cs
-@@ -220,6 +220,15 @@ internal sealed class SimAdvice
+@@ -153,6 +153,9 @@ internal sealed class SimBestAction
+     /// <summary>Option index for screen decisions ("choose").</summary>
+     public int Index = -1;
+ 
++    /// <summary>Crystal Sphere tool hint ("big" for 3x3, "small" for 1x1).</summary>
++    public string? Tool;
++
+     public string Label = "";
+ }
+ 
+@@ -220,6 +223,15 @@ internal sealed class SimAdvice
      /// move up to this long. 0 on a normal reply and on older advisors.
      /// </summary>
      public int WaitForAllyMs;
@@ -237,7 +533,7 @@ index f4dbb45..0df96f1 100644
  
      /// <summary>Projected route through the act (map advice only).</summary>
      public readonly List<SimPathNode> Path = new();
-@@ -265,6 +274,24 @@ internal sealed class SimAdvice
+@@ -265,6 +277,24 @@ internal sealed class SimAdvice
          if (el.TryGetProperty("wait_for_ally", out JsonElement waitEl) && waitEl.ValueKind == JsonValueKind.Object)
          {
              advice.WaitForAllyMs = Math.Max(0, ReadInt(waitEl, "max_ms") ?? 0);
@@ -262,7 +558,15 @@ index f4dbb45..0df96f1 100644
          }
          if (el.TryGetProperty("pick", out JsonElement pickEl) && pickEl.ValueKind == JsonValueKind.Object)
          {
-@@ -709,8 +736,16 @@ internal sealed class SimHud
+@@ -282,6 +312,7 @@ internal sealed class SimAdvice
+                 AllyIndex = ReadInt(bestEl, "ally_index") ?? -1,
+                 Slot = ReadInt(bestEl, "slot") ?? -1,
+                 Index = ReadInt(bestEl, "index") ?? -1,
++                Tool = ReadString(bestEl, "tool") ?? ReadString(el, "tool"),
+                 Label = ReadString(bestEl, "label") ?? "",
+             };
+         }
+@@ -709,8 +740,16 @@ internal sealed class SimHud
                  SimHighlights.Instance.Clear();
                  return;
              }
@@ -280,15 +584,19 @@ index f4dbb45..0df96f1 100644
                  peek ? null : advice.Plan.ConvertAll(s => s.ToMark()));
              if (peek)
              {
-@@ -915,10 +950,21 @@ internal sealed class SimHud
+@@ -915,10 +954,26 @@ internal sealed class SimHud
          FrameLink.PublishAdvice(advice); // framed, panels inside: keep the frame current
  
          bool hasRanked = advice.Options.Exists(o => o.PWin != null || o.Q != null || o.VisitShare != null);
 +        List<SimAdviceOption> allBest = advice.Options.FindAll(o => o.IsBest);
 +        List<SimAdviceOption> unrankedBest = hasRanked ? new List<SimAdviceOption>() : allBest;
 +        bool isCardSelect = _latestDecision?.AdviceFor == NonCombatBridgeProtocol.CardSelectState;
++        bool isCrystalSphere = _latestDecision?.AdviceFor == NonCombatBridgeProtocol.CrystalSphereState;
 +        bool isHandConfirm = _latestDecision?.Signature?.StartsWith("handselect:confirm:", StringComparison.Ordinal) == true;
 +        bool hasSelectionAction = !hasRanked && (unrankedBest.Count > 0 || advice.Best?.Action == "skip");
++        bool hasFallbackNote = !hasRanked && !hasSelectionAction &&
++                               !string.IsNullOrWhiteSpace(advice.HandBack) &&
++                               !string.IsNullOrWhiteSpace(advice.Note);
 +        bool hasCoopBanner = !string.IsNullOrWhiteSpace(advice.CoopStatus) ||
 +                             !string.IsNullOrWhiteSpace(advice.CoopWaitBanner) ||
 +                             advice.WaitForAllyMs > 0 ||
@@ -298,11 +606,12 @@ index f4dbb45..0df96f1 100644
          bool wantPanel = (SpireMentorModConfig.ShowWinBar && (hasEval || hasEstimate)) ||
                           (SpireMentorModConfig.ShowRankedList && hasRanked) ||
 +                         hasSelectionAction ||
++                         hasFallbackNote ||
 +                         hasCoopBanner ||
                           advice.Pv.Count > 0 || advice.Plan.Count > 0;
          if (!wantPanel || _adviceRows == null || !GodotObject.IsInstanceValid(_adviceRows))
          {
-@@ -955,6 +1001,63 @@ internal sealed class SimHud
+@@ -955,6 +1010,63 @@ internal sealed class SimHud
              _adviceRows.AddChildSafely(BuildEstimateBar(estimate));
          }
  
@@ -366,7 +675,7 @@ index f4dbb45..0df96f1 100644
          if (SpireMentorModConfig.ShowRankedList && hasRanked)
          {
              // Best first, then the plan in its order, then by share. A move
-@@ -1004,6 +1107,39 @@ internal sealed class SimHud
+@@ -1004,6 +1116,51 @@ internal sealed class SimHud
              {
                  _adviceRows.AddChildSafely(SmallLabel(line, new Color(0.7f, 0.7f, 0.75f)));
              }
@@ -383,7 +692,12 @@ index f4dbb45..0df96f1 100644
 +        {
 +            if (!isSelectConfirm)
 +            {
-+                if (!isCardSelect && unrankedBest.Count == 1)
++                if (isCrystalSphere)
++                {
++                    Label hdr = SmallLabel(L10n.T("Crystal Sphere:"), new Color(1f, 0.88f, 0.35f));
++                    _adviceRows.AddChildSafely(hdr);
++                }
++                else if (!isCardSelect && unrankedBest.Count == 1)
 +                {
 +                    Label hdr = SmallLabel(L10n.T("Select 1 card:"), new Color(1f, 0.88f, 0.35f));
 +                    _adviceRows.AddChildSafely(hdr);
@@ -403,11 +717,18 @@ index f4dbb45..0df96f1 100644
 +                noteLbl.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
 +                _adviceRows.AddChildSafely(noteLbl);
 +            }
++        }
++        else if (hasFallbackNote)
++        {
++            Label noteLbl = SmallLabel(advice.Note!, new Color(0.95f, 0.78f, 0.42f));
++            noteLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
++            noteLbl.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
++            _adviceRows.AddChildSafely(noteLbl);
          }
  
          // The turn's plan in words, numbered like the cards' badges. Without a
 diff --git a/spire-mentor-mod/SimScreenAdvice.cs b/spire-mentor-mod/SimScreenAdvice.cs
-index 5eda98e..3c12ac4 100644
+index 5eda98e..b2e5609 100644
 --- a/spire-mentor-mod/SimScreenAdvice.cs
 +++ b/spire-mentor-mod/SimScreenAdvice.cs
 @@ -444,6 +444,39 @@ internal static class SimScreenAdvice
@@ -472,7 +793,172 @@ index 5eda98e..3c12ac4 100644
  
          if (holders.Count == 0)
          {
-@@ -1082,7 +1113,7 @@ internal static class SimScreenAdvice
+@@ -795,67 +826,103 @@ internal static class SimScreenAdvice
+ 
+         // A look at the minigame on every poll, so divinations_total is the
+         // count the screen opened with, not the count when F7 first asks.
+-        SimCrystalSphereScreenHandler.Divinations(screen);
++        (int Left, int Total)? divinations = SimCrystalSphereScreenHandler.Divinations(screen);
+ 
+         // Nothing revealed and nothing to click: the outcome is still
+-        // animating. That is a wait, not a decision. So is an ask in flight,
+-        // or its click not yet landed: describing the same reveal again would
+-        // let autoplay divine twice.
++        // animating. That is a wait, not a decision.
+         if ((hidden.Count == 0 && !canProceed) || SphereAskPending(screen, hidden.Count))
+         {
+             return null;
+         }
+ 
+         bool reveal = hidden.Count > 0 && !canProceed;
+-        int pick = reveal
+-            ? CrystalSpherePick.Pick(hidden.Select(c => (c.Entity.X, c.Entity.Y)).ToList())
+-            : -1;
+-        string blockOrder = reveal
+-            ? $"reveal cell ({hidden[pick].Entity.X},{hidden[pick].Entity.Y})"
+-            : "proceed";
+-        bool askAdvisor = reveal && SimAdvisor.AdvisorCrystalSphereCapability >= 1;
+-        // Asking, the cell is not known until the reply: the label says who
+-        // picks it, and the click itself is logged with its cell.
+-        string label = askAdvisor ? "reveal the advisor's cell" : blockOrder;
+-        string blockOrderText = reveal
+-            ? L10n.F("reveal cell ({0},{1})", hidden[pick].Entity.X, hidden[pick].Entity.Y)
+-            : L10n.T("proceed");
+-        string note = askAdvisor
+-            ? L10n.F("crystal sphere: the advisor picks the cell (its digger, or the #872 rule when the digger cannot answer); without an answer, {0} (fixed 3x3 block order)", blockOrderText)
+-            : L10n.F("crystal sphere: {0} (fixed 3x3 block order; the board's contents are not read)", blockOrderText);
++        if (!reveal)
++        {
++            SimScreenDecision proceedDecision = LocalDecision(
++                NonCombatBridgeProtocol.CrystalSphereState, screen, nameof(NCrystalSphereScreen),
++                L10n.T("crystal sphere: divinations spent — proceed"), "proceed",
++                _ =>
++                {
++                    if (proceed != null && GodotObject.IsInstanceValid(proceed))
++                    {
++                        TaskHelper.RunSafely(UiHelper.Click(proceed));
++                        return true;
++                    }
++                    return false;
++                },
++                signature: $"crystal_sphere:proceed:{hidden.Count}");
++            proceedDecision.OptionNodes = new List<Control?> { proceed };
++            return proceedDecision;
++        }
++
++        // When the advisor is connected, send a real `crystal_sphere`
++        // advice_request so human players IMMEDIATELY see the exact tool
++        // (Big 3x3 vs Small 1x1), target coordinate (x,y), and golden grid
++        // highlight box on the exact NCrystalSphereCell — not only when F7
++        // clicks.
++        if (BridgeServer.Instance.IsClientConnected)
++        {
++            RunState? runState = RunManager.Instance.DebugOnlyGetState();
++            Player? me = LocalContext.GetMe(runState);
++            Dictionary<string, object> state =
++                SimCrystalSphereScreenHandler.BuildState(screen, hidden, proceedOffered: false);
++            SimStateExtractor.ApplyEnvelope(state, runState, me);
++            int divLeft = divinations?.Left ?? -1;
++            int revealedCount = state.TryGetValue("revealed", out object? revObj) &&
++                                revObj is System.Collections.ICollection revCol
++                ? revCol.Count
++                : 0;
++            return new SimScreenDecision
++            {
++                AdviceFor = CrystalSphereWire.AdviceFor,
++                State = state,
++                OptionCount = hidden.Count,
++                OptionLabels = hidden.Select(c => $"({c.Entity.X},{c.Entity.Y})").ToList(),
++                OptionNodes = hidden.Cast<Control?>().ToList(),
++                Screen = screen,
++                ScreenName = nameof(NCrystalSphereScreen),
++                Signature = $"crystal_sphere:ask:{hidden.Count}:{divLeft}:{revealedCount}",
++                Choose = index => ChooseCrystalSphereCell(screen, hidden, index, SimAdvisor.Instance.LastBestTool),
++            };
++        }
++
++        // Offline fallback: fixed 3x3 block order, still with a direct highlight
++        // ring on the recommended cell and an explicit Big 3x3 label.
++        int pick = CrystalSpherePick.Pick(hidden.Select(c => (c.Entity.X, c.Entity.Y)).ToList());
++        int pickX = hidden[pick].Entity.X;
++        int pickY = hidden[pick].Entity.Y;
++        string offlineLabel = L10n.F("Big 3x3 · dig ({0},{1})", pickX, pickY);
+         SimScreenDecision decision = LocalDecision(
+             NonCombatBridgeProtocol.CrystalSphereState, screen, nameof(NCrystalSphereScreen),
+-            note, label,
++            L10n.F("crystal sphere: {0} (offline 3x3 block order)", offlineLabel), offlineLabel,
+             _ =>
+             {
+-                if (askAdvisor)
+-                {
+-                    TaskHelper.RunSafely(AskThenRevealAsync(screen, hidden, pick));
+-                    return true;
+-                }
+-                if (reveal)
+-                {
+-                    SelectBigDivination(screen);
+-                    return ClickHolder(hidden, pick);
+-                }
+-                if (proceed != null && GodotObject.IsInstanceValid(proceed))
+-                {
+-                    TaskHelper.RunSafely(UiHelper.Click(proceed));
+-                    return true;
+-                }
+-                return false;
++                SelectBigDivination(screen);
++                return ClickHolder(hidden, pick);
+             },
+-            // Every reveal is a fresh decision on the same node with the same
+-            // label; without the count in the signature the poll (and the
+-            // runaway guard) would read the second reveal as the first one
+-            // repeating.
+-            signature: $"crystal_sphere:{label}:{hidden.Count}");
+-        // No HandBack: the reveal now follows a policy (GH #872), so F7 plays
+-        // it under the default `pause_on: "unsupported"`. A player who wants to
+-        // read the board themselves lists "CrystalSphere" in `pause_on`.
++            signature: $"crystal_sphere:offline:{pickX},{pickY}:{hidden.Count}");
++        decision.OptionNodes = new List<Control?> { hidden[pick] };
+         return decision;
+     }
+ 
++    private static bool ChooseCrystalSphereCell(
++        NCrystalSphereScreen screen, List<NCrystalSphereCell> hidden, int index, string? tool)
++    {
++        if (!GodotObject.IsInstanceValid(screen) || index < 0 || index >= hidden.Count)
++        {
++            return false;
++        }
++        if (string.Equals(tool, "small", StringComparison.OrdinalIgnoreCase))
++        {
++            SelectSmallDivination(screen);
++        }
++        else
++        {
++            SelectBigDivination(screen);
++        }
++        return ClickHolder(hidden, index);
++    }
++
+     /// <summary>How long F7 waits for the advisor before it plays
+     /// CrystalSpherePick instead.</summary>
+     private const int SphereAskWaitMs = 3000;
+@@ -1047,6 +1114,15 @@ internal static class SimScreenAdvice
+         }
+     }
+ 
++    internal static void SelectSmallDivination(NCrystalSphereScreen screen)
++    {
++        Node? small = screen.GetNodeOrNull<Node>("%SmallDivinationButton");
++        if (small != null && GodotObject.IsInstanceValid(small))
++        {
++            screen.Call(NCrystalSphereScreen.MethodName.SetSmallDivination, small);
++        }
++    }
++
+     /// <summary>
+     /// The run is over. Not a decision, and deliberately NOT clicked: leaving
+     /// the game-over screen is the player's call, and autoplay clicking
+@@ -1082,7 +1158,7 @@ internal static class SimScreenAdvice
              {
                  Note = note,
                  Best = new SimBestAction { Action = "choose", Index = 0, Label = label },
@@ -481,7 +967,7 @@ index 5eda98e..3c12ac4 100644
              },
              Choose = choose,
          };
-@@ -2528,7 +2559,7 @@ internal static class SimScreenAdvice
+@@ -2528,7 +2604,7 @@ internal static class SimScreenAdvice
          if (canConfirm && !CardSelectRules.HandOffersMorePicks(selected, maxSelect, holders.Count))
          {
              string label = selected == 1 ? "confirm" : $"confirm ({selected} cards)";
@@ -490,7 +976,7 @@ index 5eda98e..3c12ac4 100644
                  NonCombatBridgeProtocol.CardSelectState, hand, "NPlayerHand",
                  selected == 1 ? L10n.T("hand select: confirm") : L10n.F("hand select: confirm ({0} cards)", selected), label,
                  _ =>
-@@ -2541,6 +2572,9 @@ internal static class SimScreenAdvice
+@@ -2541,6 +2617,9 @@ internal static class SimScreenAdvice
                      return true;
                  },
                  signature: $"handselect:confirm:{selected}");
@@ -500,7 +986,7 @@ index 5eda98e..3c12ac4 100644
          }
  
          if (holders.Count == 0)
-@@ -2604,6 +2638,8 @@ internal static class SimScreenAdvice
+@@ -2604,6 +2683,8 @@ internal static class SimScreenAdvice
              State = state,
              OptionCount = holders.Count,
              OptionLabels = labels,
@@ -509,6 +995,19 @@ index 5eda98e..3c12ac4 100644
              Screen = hand,
              ScreenName = "NPlayerHand",
              // `index == OptionCount` is the takeover's SKIP leg (SimAdvisor).
+@@ -2988,10 +3069,12 @@ internal static class SimScreenAdvice
+             State = state,
+             OptionCount = holders.Count,
+             OptionLabels = labels,
++            Signature = $"cardselect:{screen.GetType().Name}:{Math.Max(0, selected)}:{holders.Count}:{string.Join("|", labels.Take(8))}",
+             Screen = screen,
+             ScreenName = screen.GetType().Name,
+             OptionRefs = holders.Select(h => (object?)h.CardModel).ToList(),
+             OptionNodes = holders.Select(h => (Control?)h).ToList(),
++            SkipNode = PendingConfirm(screen),
+             // `index == OptionCount` is the takeover's SKIP leg (SimAdvisor).
+             Choose = index =>
+                 index >= holders.Count
 diff --git a/spire-mentor-mod/SimStateExtractor.cs b/spire-mentor-mod/SimStateExtractor.cs
 index 757d743..cfe28cf 100644
 --- a/spire-mentor-mod/SimStateExtractor.cs
@@ -526,10 +1025,10 @@ index 757d743..cfe28cf 100644
          }
          catch { return null; }
 diff --git a/spire-mentor-mod/ZhText.Hud.cs b/spire-mentor-mod/ZhText.Hud.cs
-index 60f840b..4aea8ab 100644
+index 60f840b..b813a29 100644
 --- a/spire-mentor-mod/ZhText.Hud.cs
 +++ b/spire-mentor-mod/ZhText.Hud.cs
-@@ -221,5 +221,14 @@ internal static partial class ZhText
+@@ -221,5 +221,18 @@ internal static partial class ZhText
          ("▴ show fewer", "▴ 收起"),
          ("… {0} more ▾", "… 还有 {0} 项 ▾"),
          ("{0} HP", "{0} 生命"),
@@ -540,8 +1039,12 @@ index 60f840b..4aea8ab 100644
 +        ("Multi-select ({0} cards left):", "多选建议（还需选 {0} 张）："),
 +        ("Pick highlighted cards, then click Confirm", "依次点击高亮卡牌，选完后点确认"),
 +        ("Select 1 card:", "单选建议（选 1 张）："),
++        ("Crystal Sphere:", "水晶球建议："),
++        ("Big 3x3 · dig ({0},{1})", "大格(3×3) · 挖 ({0},{1})"),
++        ("crystal sphere: divinations spent — proceed", "水晶球：占卜已结束，点击继续"),
++        ("crystal sphere: {0} (offline 3x3 block order)", "水晶球：{0}（离线 3×3 顺序）"),
 +        ("confirm", "确认"),
-+        ("Wait for teammate: {0}", "建议先等队友出「{0}」"),
++        ("Wait for teammate: {0}", "等队友「{0}」"),
      };
  }
 diff --git a/spire-mentor-mod/tests/unit/Program.cs b/spire-mentor-mod/tests/unit/Program.cs
@@ -766,10 +1269,29 @@ index 5002476..543bb34 100644
          wlog: Arc::new(wlog),
          alog: None,
 diff --git a/sts2-rs/crates/sim-advisor/src/main.rs b/sts2-rs/crates/sim-advisor/src/main.rs
-index 59928ae..8d1a0d6 100644
+index 59928ae..7451b79 100644
 --- a/sts2-rs/crates/sim-advisor/src/main.rs
 +++ b/sts2-rs/crates/sim-advisor/src/main.rs
-@@ -110,6 +110,19 @@ struct Args {
+@@ -36,9 +36,15 @@ struct Args {
+     sims: u32,
+     #[arg(long, default_value_t = 16000)]
+     boss_sims: u32,
+-    /// Root-parallel search trees (clamped to the core count).
+-    #[arg(long, default_value_t = 4)]
+-    threads: u32,
++    /// Optional co-op combat search budget overrides (auto-tuned on SteamOS/handheld Linux).
++    #[arg(long)]
++    coop_sims: Option<u32>,
++    #[arg(long)]
++    coop_boss_sims: Option<u32>,
++    /// Root-parallel search trees (clamped to the core count; defaults to 2 on
++    /// SteamOS/handheld Linux so gameplay stays smooth, else 4).
++    #[arg(long)]
++    threads: Option<u32>,
+     /// The advice/event JSONL log directory.
+     #[arg(long)]
+     log_dir: Option<PathBuf>,
+@@ -110,6 +116,19 @@ struct Args {
      /// Replay a golden's corpus with its options and compare.
      #[arg(long)]
      check: Option<PathBuf>,
@@ -789,7 +1311,72 @@ index 59928ae..8d1a0d6 100644
  }
  
  fn main() -> ExitCode {
-@@ -307,6 +320,27 @@ fn serve(args: &Args, root: &std::path::Path, log: &sts2_advisor::serve::Logger)
+@@ -271,6 +290,23 @@ fn start_control(
+     );
+ }
+ 
++/// Detect SteamOS / handheld low-core Linux (e.g. Steam Deck 4c/8t APU) so
++/// default co-op MCTS budgets stay smooth without starving Godot rendering.
++fn is_handheld_linux(cores: u32) -> bool {
++    if std::env::var("SteamDeck").is_ok_and(|v| v.trim() == "1") {
++        return true;
++    }
++    if cfg!(target_os = "linux") {
++        if std::fs::read_to_string("/etc/os-release")
++            .is_ok_and(|s| s.to_ascii_lowercase().contains("steamos"))
++        {
++            return true;
++        }
++        return cores <= 8;
++    }
++    false
++}
++
+ /// Serve the mod: connect, answer until the connection drops, reconnect.
+ fn serve(args: &Args, root: &std::path::Path, log: &sts2_advisor::serve::Logger) -> ExitCode {
+     use sts2_advisor::serve::{AdvisorLog, RequestRecorder, Settings};
+@@ -280,7 +316,9 @@ fn serve(args: &Args, root: &std::path::Path, log: &sts2_advisor::serve::Logger)
+     }
+     let cores =
+         std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(1));
+-    let mut threads = args.threads.max(1);
++    let handheld = is_handheld_linux(cores);
++    let default_threads = if handheld { 2 } else { 4 };
++    let mut threads = args.threads.unwrap_or(default_threads).max(1);
+     if threads > cores {
+         log(
+             LogLevel::Warning,
+@@ -289,14 +327,27 @@ fn serve(args: &Args, root: &std::path::Path, log: &sts2_advisor::serve::Logger)
+         );
+         threads = cores;
+     }
++    let coop_sims = args.coop_sims.or(if handheld {
++        Some(args.sims.min(1000))
++    } else {
++        None
++    });
++    let coop_boss_sims = args.coop_boss_sims.or(if handheld {
++        Some(args.boss_sims.min(2500))
++    } else {
++        None
++    });
++    let coop_plan_budget_s = if handheld { Some(0.12) } else { Some(0.25) };
+     log(
+         LogLevel::Info,
+         "realgame_advisor",
+         &format!(
+-            "combat search: sims={} boss_sims={} threads={threads} ({cores} cores, {} sims/tree)",
++            "combat search: sims={} boss_sims={} threads={threads} ({cores} cores, {} sims/tree, handheld={handheld}, coop={}/{})",
+             args.sims,
+             args.boss_sims,
+-            args.sims / threads.max(1)
++            args.sims / threads.max(1),
++            coop_sims.unwrap_or(args.sims),
++            coop_boss_sims.unwrap_or(args.boss_sims),
+         ),
+     );
+     let log_dir = args
+@@ -307,10 +358,34 @@ fn serve(args: &Args, root: &std::path::Path, log: &sts2_advisor::serve::Logger)
          .workbench_logs
          .clone()
          .unwrap_or_else(|| app_data_dir().join("logs").to_string_lossy().into_owned());
@@ -817,7 +1404,14 @@ index 59928ae..8d1a0d6 100644
      let settings = Settings {
          sims: args.sims,
          boss_sims: args.boss_sims,
-@@ -324,6 +358,7 @@ fn serve(args: &Args, root: &std::path::Path, log: &sts2_advisor::serve::Logger)
+         threads,
++        coop_sims,
++        coop_boss_sims,
++        coop_plan_budget_s,
+         log_search_tree: args.log_search_tree,
+         coach_catchup_sims: args.coach_catchup_sims,
+         coach_budget_s: args.coach_budget_s,
+@@ -324,6 +399,7 @@ fn serve(args: &Args, root: &std::path::Path, log: &sts2_advisor::serve::Logger)
                  .join("diag")
                  .join("mirror_divergences.jsonl"),
          ),
@@ -903,7 +1497,7 @@ index aa0499d..cfadc7d 100644
  [build-dependencies]
  # `SRC_HASH`: linked into `sts2_rs`, so part of its content identity
 diff --git a/sts2-rs/crates/sts2-advisor/src/advisor_mirror.rs b/sts2-rs/crates/sts2-advisor/src/advisor_mirror.rs
-index 73ba807..7c96028 100644
+index 73ba807..ca2d5c5 100644
 --- a/sts2-rs/crates/sts2-advisor/src/advisor_mirror.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/advisor_mirror.rs
 @@ -1037,30 +1037,34 @@ impl AdvisorMirror {
@@ -985,7 +1579,149 @@ index 73ba807..7c96028 100644
                  )
              }
              None => (tr(SEARCH_HEAD).to_string(), None, 1, 2, Vec::new()),
-@@ -1913,4 +1930,45 @@ mod tests {
+@@ -1439,50 +1456,74 @@ impl AdvisorMirror {
+             }
+             return Some(confirm_selection_answer(state));
+         }
+-        if self.live().is_none() {
+-            self.decline("no live mirror at the screen");
+-            return None;
+-        }
+         if let Some(r) = self.next_remembered_pick(get(state, "source_model"), &cards) {
+             return Some(self.remembered_pick_answer(state, r));
+         }
+-        let live_state = self.live_state()?;
+-        let already_parked = sts2_wire::emit::pending_choice(live_state).is_some();
+-        let source_kind = get(state, "source_kind");
+-        let skind = if truthy(source_kind) {
+-            py::str_of(source_kind).trim().to_lowercase()
+-        } else {
+-            String::new()
+-        };
+-        let end_of_turn = !already_parked && skind == "power" && live_state.pending_play.is_none();
+-        let hook_sourced =
+-            !already_parked && matches!(skind.as_str(), "relic" | "affliction" | "enchantment");
+-        if !already_parked
+-            && !end_of_turn
+-            && !hook_sourced
+-            && !self.source_is_replayable(get(state, "source_model"), source_kind)
+-        {
+-            return None;
++
++        let mut picker = picker;
++        let mut out: Option<Result<Option<Vec<i64>>, (String, String)>> = None;
++
++        if let Some(live_state) = self.live_state() {
++            let already_parked = sts2_wire::emit::pending_choice(live_state).is_some();
++            let source_kind = get(state, "source_kind");
++            let skind = if truthy(source_kind) {
++                py::str_of(source_kind).trim().to_lowercase()
++            } else {
++                String::new()
++            };
++            let end_of_turn =
++                !already_parked && skind == "power" && live_state.pending_play.is_none();
++            let hook_sourced = !already_parked
++                && matches!(skind.as_str(), "relic" | "affliction" | "enchantment");
++            let replayable = already_parked
++                || end_of_turn
++                || hook_sourced
++                || self.source_is_replayable(get(state, "source_model"), source_kind);
++            if replayable {
++                if let Some(fork) = self.mirror.as_ref().and_then(|m| m.fork("advisor-answer")) {
++                    self.fork = Some(fork);
++                    let res = self.answer_on_fork(
++                        state,
++                        cfg,
++                        sims,
++                        picker.as_deref_mut(),
++                        wire_for,
++                        (already_parked, hook_sourced, end_of_turn),
++                        &skind,
++                    );
++                    if let Some(mut fork) = self.fork.take() {
++                        fork.drop_fight("answered a card_select");
++                        self.divergences.extend(fork.take_divergences());
++                    }
++                    out = Some(res);
++                }
++            }
+         }
+-        let fork = self.mirror.as_ref().and_then(|m| m.fork("advisor-answer"));
+-        let Some(fork) = fork else {
+-            self.decline("could not fork the mirror to answer");
+-            return None;
+-        };
+-        self.fork = Some(fork);
+-        let out = self.answer_on_fork(
+-            state,
+-            cfg,
+-            sims,
+-            picker,
+-            wire_for,
+-            (already_parked, hook_sourced, end_of_turn),
+-            &skind,
+-        );
+-        if let Some(mut fork) = self.fork.take() {
+-            fork.drop_fight("answered a card_select");
+-            self.divergences.extend(fork.take_divergences());
++
++        // Fresh-board fallback: handles opening Turn-1 selects (before the
++        // first combat_action ever seeded the mirror), fights where the mirror
++        // dropped earlier, and mid-fight pile selects (e.g. Wah Ki / Headbutt /
++        // Hologram / Seek) whose opening-play replay did not match.
++        if !matches!(&out, Some(Ok(Some(_)))) {
++            let fresh_res = self.answer_on_fresh_board(state, cfg, sims, picker);
++            if matches!(&fresh_res, Ok(Some(_))) {
++                self.say(
++                    Level::Info,
++                    format!(
++                        "advisor mirror: answered {} via fresh combat board",
++                        py::str_of(get(state, "source_model"))
++                    ),
++                );
++                out = Some(fresh_res);
++            } else if out.is_none() {
++                if self.live().is_none() {
++                    self.decline("no live mirror at the screen");
++                }
++                out = Some(fresh_res);
++            }
+         }
++
++        let out = out?;
+         let picks = match out {
+             Ok(p) => p,
+             Err((type_name, msg)) => {
+@@ -1598,6 +1639,27 @@ impl AdvisorMirror {
+         Ok(picks)
+     }
+ 
++    /// Answer an in-combat `card_select` by seeding a fresh throwaway mirror
++    /// directly from `state["combat"]` and injecting the recognized choice.
++    fn answer_on_fresh_board(
++        &mut self,
++        state: &Value,
++        cfg: &RecommendConfig,
++        sims: Option<u32>,
++        picker: Option<&mut StatePicker<'_>>,
++    ) -> Result<Option<Vec<i64>>, (String, String)> {
++        let mut fresh = CombatMirror::new(Policy::Observe, "advisor-answer-fresh", false);
++        let mut warnings = Vec::new();
++        let out =
++            card_select::pick_card_select_for(&mut fresh, state, cfg, sims, picker, &mut warnings);
++        fresh.drop_fight("answered card_select on fresh board");
++        for w in warnings {
++            self.say(Level::Info, format!("adapter: {w}"));
++        }
++        let (_, picks) = out.map_err(|e| (e.py_type(), e.py_message()))?;
++        Ok(picks)
++    }
++
+     /// `note`: the one-line state summary for the run log.
+     #[must_use]
+     pub fn note(&self) -> String {
+@@ -1913,4 +1975,45 @@ mod tests {
              "forgotten"
          );
      }
@@ -1031,11 +1767,315 @@ index 73ba807..7c96028 100644
 +        assert_eq!(best, [false, true, true, false, false]);
 +    }
  }
+diff --git a/sts2-rs/crates/sts2-advisor/src/card_select.rs b/sts2-rs/crates/sts2-advisor/src/card_select.rs
+index 57ffc7f..1b6c629 100644
+--- a/sts2-rs/crates/sts2-advisor/src/card_select.rs
++++ b/sts2-rs/crates/sts2-advisor/src/card_select.rs
+@@ -54,6 +54,142 @@ const TURN_START_POWER_SOURCES: [(&str, (&str, &str)); 2] = [
+ const TURN_START_RELIC_SOURCES: [(&str, (&str, &str)); 1] =
+     [("TOASTY_MITTENS", ("exhaust_from_hand", "TOASTY_MITTENS"))];
+ 
++/// Deterministic pile selections whose choice kind & source pile are known
++/// directly from `source_model` or `prompt_key` when the live mirror wasn't
++/// parked beforehand (opening selects, dropped mirror, or unreplayable mid-fight
++/// cards such as Fool's `WahKi`, `Hologram`, `Headbutt`, `Seek`, etc.).
++/// Tuple: `(key, choice_kind, wire_deck_pile, engine_pile_name)`.
++const KNOWN_PILE_SOURCES: [(&str, (&str, &str, &str)); 33] = [
++    // Discard pile -> top of draw pile
++    ("WAH_KI", ("put_back", "discard_pile", "discard")),
++    ("RECALL", ("put_back", "discard_pile", "discard")),
++    ("HEADBUTT", ("put_back", "discard_pile", "discard")),
++    ("COSMIC_INDIFFERENCE", ("put_back", "discard_pile", "discard")),
++    // Hand -> top of draw pile
++    ("THINKING_AHEAD", ("put_back", "hand", "hand")),
++    ("GLIMMER", ("put_back", "hand", "hand")),
++    ("PHOTON_CUT", ("put_back", "hand", "hand")),
++    // Discard pile -> hand
++    ("HOLOGRAM", ("add_from_discard_to_hand", "discard_pile", "discard")),
++    ("GRAVEBLAST", ("add_from_discard_to_hand", "discard_pile", "discard")),
++    ("NEOWS_FURY", ("add_from_discard_to_hand", "discard_pile", "discard")),
++    ("DREDGE", ("add_from_discard_to_hand", "discard_pile", "discard")),
++    ("ARROW_STAB", ("add_from_discard_to_hand", "discard_pile", "discard")),
++    ("LIQUID_MEMORIES", ("add_from_discard_free", "discard_pile", "discard")),
++    // Draw pile -> hand
++    ("SEEK", ("add_from_draw_to_hand", "draw_pile", "draw")),
++    ("SEEKER_STRIKE", ("add_from_draw_to_hand", "draw_pile", "draw")),
++    ("WISH", ("add_from_draw_to_hand", "draw_pile", "draw")),
++    ("DROPLET_OF_PRECOGNITION", ("add_from_draw_to_hand", "draw_pile", "draw")),
++    ("STRATAGEM_POWER", ("add_from_draw_to_hand", "draw_pile", "draw")),
++    ("STRATAGEM", ("add_from_draw_to_hand", "draw_pile", "draw")),
++    ("SECRET_TECHNIQUE", ("add_from_draw_by_type", "draw_pile", "draw")),
++    ("SECRET_WEAPON", ("add_from_draw_by_type", "draw_pile", "draw")),
++    (
++        "FOREGONE_CONCLUSION_POWER",
++        ("foregone_conclusion_from_draw", "draw_pile", "draw"),
++    ),
++    (
++        "FOREGONE_CONCLUSION",
++        ("foregone_conclusion_from_draw", "draw_pile", "draw"),
++    ),
++    // Hand mutations / discards / exhausts / upgrades
++    ("GAMBLERS_BREW", ("discard_from_hand_and_draw", "hand", "hand")),
++    ("WELL_LAID_PLANS_POWER", ("retain_at_turn_end", "hand", "hand")),
++    ("WELL_LAID_PLANS", ("retain_at_turn_end", "hand", "hand")),
++    ("TOUCH_OF_INSANITY", ("make_free_in_hand", "hand", "hand")),
++    ("SNAP", ("apply_retain_in_hand", "hand", "hand")),
++    ("HAND_TRICK", ("apply_sly_in_hand", "hand", "hand")),
++    ("SCULPTING_STRIKE", ("apply_ethereal_in_hand", "hand", "hand")),
++    ("TRANSFIGURE", ("transfigure_card_in_hand", "hand", "hand")),
++    ("NIGHTMARE", ("clone_chosen_card_next_turn", "hand", "hand")),
++    ("FLORESCENCE", ("transform_in_hand_to_minion_strike", "hand", "hand")),
++];
++
++/// Shared `CardSelectorPrefs` prompt keys for hand selections.
++const PROMPT_HAND_KINDS: [(&str, &str); 3] = [
++    ("TO_DISCARD", "discard_from_hand"),
++    ("TO_EXHAUST", "exhaust_from_hand"),
++    ("TO_UPGRADE", "upgrade_in_hand"),
++];
++
++fn lookup_known_pile_source(src: &str) -> Option<(&'static str, &'static str, &'static str)> {
++    let clean = src
++        .strip_prefix("CARD.")
++        .or_else(|| src.strip_prefix("POTION."))
++        .or_else(|| src.strip_prefix("RELIC."))
++        .or_else(|| src.strip_prefix("POWER."))
++        .unwrap_or(src);
++    if clean.is_empty() {
++        return None;
++    }
++    let key = source_key(clean);
++    KNOWN_PILE_SOURCES
++        .iter()
++        .find(|(k, _)| source_key(k) == key)
++        .map(|(_, v)| *v)
++}
++
++/// Resolve a `wire.deck.*` card's canonical registry id, including wire
++/// status/curse spellings such as `"status:Burn"` or `"curse:Doubt"`.
++fn wire_pile_card_id(c: &Value, wire_pile: &str) -> Option<String> {
++    let path = format!("$.deck.{wire_pile}");
++    if let Ok(id) = registry_id(c, &path) {
++        return Some(id);
++    }
++    let raw = py::str_of(get(c, "id"));
++    if let Some((_, name)) = raw.split_once(':') {
++        let upper = name.trim().replace(' ', "_").to_uppercase();
++        if let Ok(id) = sts2_workbench::combat_import::registry_card_id(&upper, &path) {
++            return Some(id);
++        }
++        if !upper.is_empty() {
++            return Some(upper);
++        }
++    }
++    None
++}
++
++/// Atomically locate every option in `wire.deck[wire_pile]`, stamping
++/// `{"pile": engine_pile, "index": i}` only when ALL options match distinct
++/// cards in that pile (so partial matches never corrupt the options slice).
++fn locate_options_in_wire_pile(
++    options: &mut [Value],
++    wire: &Value,
++    wire_pile: &str,
++    engine_pile: &str,
++) -> bool {
++    if options.is_empty() {
++        return false;
++    }
++    let deck = get(wire, "deck");
++    // Keep 1-to-1 pile indices (never filter_map, which would shift later slots).
++    let pile_cards: Vec<Option<(String, bool)>> = list(deck, wire_pile)
++        .iter()
++        .map(|c| wire_pile_card_id(c, wire_pile).map(|id| (id, truthy(get(c, "upgraded")))))
++        .collect();
++    if pile_cards.len() < options.len() {
++        return false;
++    }
++    let mut used = vec![false; pile_cards.len()];
++    let mut matched = Vec::with_capacity(options.len());
++    for o in options.iter() {
++        let want = option_key(o);
++        match (0..pile_cards.len()).find(|&i| !used[i] && pile_cards[i].as_ref() == Some(&want)) {
++            Some(i) => {
++                used[i] = true;
++                matched.push(i);
++            }
++            None => return false,
++        }
++    }
++    for (o, idx) in options.iter_mut().zip(matched) {
++        o["pile"] = json!(engine_pile);
++        o["index"] = json!(idx);
++    }
++    true
++}
++
+ /// `TOASTY_MITTENS` and `ToastyMittens` alike.
+ fn source_key(s: &str) -> String {
+     s.chars()
+@@ -267,6 +403,44 @@ pub fn recognize_card_select(
+             block = b;
+         }
+     }
++    // Unparked deterministic pile / hand selections (e.g. opening selects,
++    // dropped fight mirror, or Fool cards like Wah Ki / Recall / Hologram /
++    // Seek whose opening play couldn't be replayed): infer the ChoiceKind and
++    // stamp exact pile locators so Instinct/MCTS can still answer live.
++    if parked.is_none() && kind == "card_select" {
++        let src = str_or_empty(source_model);
++        let pk = str_or_empty(prompt_key);
++        let pk_stem = pk.split('.').next().unwrap_or("");
++        if let Some((pile_kind, wire_pile, engine_pile)) =
++            lookup_known_pile_source(&src).or_else(|| lookup_known_pile_source(pk_stem))
++        {
++            if locate_options_in_wire_pile(options, wire, wire_pile, engine_pile)
++                || (wire_pile == "hand" && locate_options_in_hand(options, board).unwrap_or(false))
++            {
++                kind = pile_kind.to_string();
++            }
++        } else if let Some(hand_kind) = lookup(&PROMPT_HAND_KINDS, &pk.to_uppercase()) {
++            if locate_options_in_wire_pile(options, wire, "hand", "hand")
++                || locate_options_in_hand(options, board).unwrap_or(false)
++            {
++                kind = hand_kind.to_string();
++            }
++        } else if py::str_of(source) == "FromHandForUpgrade" {
++            if locate_options_in_wire_pile(options, wire, "hand", "hand")
++                || locate_options_in_hand(options, board).unwrap_or(false)
++            {
++                kind = "upgrade_in_hand".to_string();
++            }
++        } else if py::str_of(source) == "FromCombatPile" {
++            // Generic combat-pile fallback when a new card's source wasn't in
++            // the table above: locate all offered cards in discard or draw pile.
++            if locate_options_in_wire_pile(options, wire, "discard_pile", "discard") {
++                kind = "add_from_discard_to_hand".to_string();
++            } else if locate_options_in_wire_pile(options, wire, "draw_pile", "draw") {
++                kind = "add_from_draw_to_hand".to_string();
++            }
++        }
++    }
+     (kind, block)
+ }
+ 
+@@ -350,9 +524,16 @@ fn gambling_chip(
+         .iter()
+         .find(|r| is_gambling(r))
+         .filter(|_| pk.is_empty() || pk.to_uppercase().contains("GAMBLING_CHIP"))
+-        .map(|r| TurnStartBlock {
+-            source: "relic",
+-            id: r.clone(),
++        .map(|r| {
++            let upper = r.to_uppercase();
++            let bare = upper
++                .strip_prefix("RELIC.")
++                .unwrap_or(&upper)
++                .replace(' ', "_");
++            TurnStartBlock {
++                source: "relic",
++                id: bare,
++            }
+         });
+     // The locators are best-effort: a miss keeps the kind, as Python's did.
+     let _ = locate_options_in_hand(options, board);
+@@ -839,4 +1020,91 @@ mod tests {
+             (json!({"action": "choose", "indices": [7]}), None)
+         );
+     }
++
++    #[test]
++    fn wah_ki_and_draw_pile_selects_recognize_and_locate_without_parked_mirror() {
++        let wire = json!({
++            "deck": {
++                "hand": [{"id": "STRIKE_FOOL", "upgraded": false}],
++                "discard_pile": [
++                    {"id": "status:Burn", "upgraded": false},
++                    {"id": "WITHER", "upgraded": true},
++                    {"id": "DIVINE_SHOT", "upgraded": true},
++                ],
++                "draw_pile": [
++                    {"id": "CHO_FIRM", "upgraded": false},
++                    {"id": "WAH_KI", "upgraded": true},
++                ],
++            },
++            "encounter": [],
++        });
++        let board = json!({
++            "round": 1,
++            "hand": [{"id": "STRIKE_FOOL", "upgraded": false}],
++            "player": {"relics": [{"id": "RELIC.GAMBLING_CHIP"}]},
++        });
++        let mut discard_opts = vec![
++            json!({"id": "BURN", "upgraded": false}),
++            json!({"id": "WITHER", "upgraded": true}),
++            json!({"id": "DIVINE_SHOT", "upgraded": true}),
++        ];
++        let (kind, _) = recognize_card_select(
++            None,
++            &mut discard_opts,
++            &board,
++            &wire,
++            1,
++            &json!("WAH_KI"),
++            &json!("WAH_KI.selectionScreenPrompt"),
++            &json!("FromCombatPile"),
++        );
++        assert_eq!(kind, "put_back");
++        assert_eq!(discard_opts[0]["pile"], json!("discard"));
++        assert_eq!(discard_opts[0]["index"], json!(0));
++        assert_eq!(discard_opts[1]["pile"], json!("discard"));
++        assert_eq!(discard_opts[1]["index"], json!(1));
++        assert_eq!(discard_opts[2]["pile"], json!("discard"));
++        assert_eq!(discard_opts[2]["index"], json!(2));
++
++        let mut draw_opts = vec![
++            json!({"id": "WAH_KI", "upgraded": true}),
++            json!({"id": "CHO_FIRM", "upgraded": false}),
++        ];
++        let (draw_kind, _) = recognize_card_select(
++            None,
++            &mut draw_opts,
++            &board,
++            &wire,
++            1,
++            &json!("SEEK"),
++            &json!("SEEK.selectionScreenPrompt"),
++            &json!("FromCombatPile"),
++        );
++        assert_eq!(draw_kind, "add_from_draw_to_hand");
++        assert_eq!(draw_opts[0]["pile"], json!("draw"));
++        assert_eq!(draw_opts[0]["index"], json!(1));
++        assert_eq!(draw_opts[1]["pile"], json!("draw"));
++        assert_eq!(draw_opts[1]["index"], json!(0));
++
++        // Gambling Chip with RELIC. prefix strips the prefix for arm_turn_start_resume.
++        let mut chip_opts = vec![json!({"id": "STRIKE_FOOL", "upgraded": false})];
++        let (chip_kind, chip_block) = recognize_card_select(
++            None,
++            &mut chip_opts,
++            &board,
++            &wire,
++            0,
++            &json!("GAMBLING_CHIP"),
++            &json!("GAMBLING_CHIP.selectionScreenPrompt"),
++            &json!("FromHand"),
++        );
++        assert_eq!(chip_kind, "discard_from_hand_and_draw");
++        assert_eq!(
++            chip_block,
++            Some(TurnStartBlock {
++                source: "relic",
++                id: "GAMBLING_CHIP".to_string(),
++            })
++        );
++    }
+ }
 diff --git a/sts2-rs/crates/sts2-advisor/src/coop.rs b/sts2-rs/crates/sts2-advisor/src/coop.rs
-index 48eaa4d..6593a55 100644
+index 48eaa4d..27a8e14 100644
 --- a/sts2-rs/crates/sts2-advisor/src/coop.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/coop.rs
-@@ -211,6 +211,152 @@ pub fn apply_ally_wait(state: &Value, advice: Value) -> Value {
+@@ -211,6 +211,151 @@ pub fn apply_ally_wait(state: &Value, advice: Value) -> Value {
      advice
  }
  
@@ -1122,7 +2162,7 @@ index 48eaa4d..6593a55 100644
 +            let name = ally_character_name(get(ally, "character"), idx);
 +            if unblocked >= hp {
 +                danger.push(trf(
-+                    "Teammate {name} faces lethal {dmg} unblocked (HP {hp}/{max_hp})",
++                    "{name} lethal -{dmg} ({hp}/{max_hp})",
 +                    &[
 +                        ("name", &name),
 +                        ("dmg", &unblocked),
@@ -1132,7 +2172,7 @@ index 48eaa4d..6593a55 100644
 +                ));
 +            } else if unblocked * 2 >= hp || (hp - unblocked) * 10 <= max_hp * 3 {
 +                danger.push(trf(
-+                    "Teammate {name} takes {dmg} unblocked (HP {hp}/{max_hp})",
++                    "{name} -{dmg} HP ({hp}/{max_hp})",
 +                    &[
 +                        ("name", &name),
 +                        ("dmg", &unblocked),
@@ -1145,14 +2185,13 @@ index 48eaa4d..6593a55 100644
 +    }
 +
 +    let status = if living_allies == 0 {
-+        tr("Co-op MCTS · teammates down").to_string()
-+    } else if active_allies > 0 {
-+        trf(
-+            "Co-op MCTS · {n} teammate(s) still acting",
-+            &[("n", &active_allies)],
-+        )
++        tr("Co-op · allies down").to_string()
++    } else if active_allies == 1 {
++        tr("Co-op · ally acting").to_string()
++    } else if active_allies > 1 {
++        trf("Co-op · {n} allies acting", &[("n", &active_allies)])
 +    } else {
-+        tr("Co-op MCTS · teammates ended turn").to_string()
++        tr("Co-op · allies ended").to_string()
 +    };
 +
 +    let wait_banner = advice
@@ -1163,7 +2202,7 @@ index 48eaa4d..6593a55 100644
 +            let card = py::str_of(get(w, "card"));
 +            let reason = py::str_of(get(w, "reason"));
 +            trf(
-+                "Wait for {who}'s {card}: {reason}",
++                "Wait {who}: {card} ({reason})",
 +                &[("who", &who), ("card", &card), ("reason", &reason)],
 +            )
 +        });
@@ -1188,7 +2227,7 @@ index 48eaa4d..6593a55 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -244,4 +390,47 @@ mod tests {
+@@ -244,4 +389,47 @@ mod tests {
              None
          );
      }
@@ -1234,6 +2273,233 @@ index 48eaa4d..6593a55 100644
 +            .as_str()
 +            .unwrap()
 +            .contains("Bash"));
++    }
+ }
+diff --git a/sts2-rs/crates/sts2-advisor/src/crystal_sphere.rs b/sts2-rs/crates/sts2-advisor/src/crystal_sphere.rs
+index 34c2476..826ebaf 100644
+--- a/sts2-rs/crates/sts2-advisor/src/crystal_sphere.rs
++++ b/sts2-rs/crates/sts2-advisor/src/crystal_sphere.rs
+@@ -102,10 +102,10 @@ fn py_int(v: Option<&Value>, key: &str) -> Result<i64, String> {
+     }
+ }
+ 
+-/// `_digger_cell`: the digger's cell for this message, or the reason it
+-/// cannot answer (`"Type: message"`).
+-fn digger_cell(state: &Value, hidden: &[(i64, i64)]) -> Result<(i64, i64), String> {
+-    use sts2_content::events::crystal_sphere_digger::{pick, ItemClass, SphereView};
++/// `_digger_cell`: the digger's cell and tool (`big = true` for 3x3, `false`
++/// for 1x1) for this message, or the reason it cannot answer (`"Type: message"`).
++fn digger_cell(state: &Value, hidden: &[(i64, i64)]) -> Result<(i64, i64, bool), String> {
++    use sts2_content::events::crystal_sphere_digger::{pick_with_tool, ItemClass, SphereView};
+     let cell_bit = |x: i64, y: i64| -> Result<u32, String> {
+         if (0..GRID_SIZE).contains(&x) && (0..GRID_SIZE).contains(&y) {
+             Ok(u32::try_from(x * GRID_SIZE + y).unwrap_or(0))
+@@ -171,14 +171,14 @@ fn digger_cell(state: &Value, hidden: &[(i64, i64)]) -> Result<(i64, i64), Strin
+         #[allow(clippy::cast_possible_truncation)]
+         pieces.push(((x as i32, y as i32), class));
+     }
+-    let cell = pick(&SphereView {
++    let (cx, cy, big) = pick_with_tool(&SphereView {
+         hidden: fog,
+         shown: pieces,
+         remaining,
+         total,
+     })
+     .ok_or("ValueError: no pick (no fogged cell or no divination left)")?;
+-    Ok((i64::from(cell.0), i64::from(cell.1)))
++    Ok((i64::from(cx), i64::from(cy), big))
+ }
+ 
+ /// An option's `index` when it is an int (`True` included, as Python's
+@@ -211,7 +211,7 @@ pub fn choose(state: &Value) -> Choice {
+ /// [`choose`] with the digger standing in (`digger(state, hidden)`).
+ fn choose_with(
+     state: &Value,
+-    digger: impl Fn(&Value, &[(i64, i64)]) -> Result<(i64, i64), String>,
++    digger: impl Fn(&Value, &[(i64, i64)]) -> Result<(i64, i64, bool), String>,
+ ) -> Choice {
+     let enabled: Vec<(usize, &Value)> = list(state, "options")
+         .iter()
+@@ -219,11 +219,15 @@ fn choose_with(
+         .filter(|(_, o)| o.is_object() && o.get("enabled").is_none_or(truthy))
+         .collect();
+     let index = |pos: usize, o: &Value| option_index(pos, o);
+-    let answer = |pos: usize, o: &Value, note: String, policy: &str| {
++    let answer = |pos: usize, o: &Value, note: String, policy: &str, tool: Option<&str>| {
++        let mut ann = json!({"note": note, "policy": policy});
++        if let Some(t) = tool {
++            ann["tool"] = json!(t);
++        }
+         json!({
+             "action": "choose",
+             "index": index(pos, o),
+-            "annotations": {"note": note, "policy": policy},
++            "annotations": ann,
+         })
+     };
+     if let Some((pos, o)) = enabled
+@@ -235,7 +239,7 @@ fn choose_with(
+             &[("policy", &policy_label(POLICY_NAME))],
+         );
+         return Choice {
+-            action: Some(answer(*pos, o, note, POLICY_NAME)),
++            action: Some(answer(*pos, o, note, POLICY_NAME, None)),
+             warning: None,
+         };
+     }
+@@ -257,13 +261,20 @@ fn choose_with(
+     {
+         match digger(state, &hidden) {
+             Err(why) => fell_back = trf(" (digger fell back: {why})", &[("why", &why)]),
+-            Ok(cell) => {
+-                if let Some(i) = hidden.iter().position(|h| *h == cell) {
++            Ok((cx, cy, big)) => {
++                if let Some(i) = hidden.iter().position(|h| *h == (cx, cy)) {
+                     let (pos, o, (x, y)) = cells[i];
++                    let tool = if big { "big" } else { "small" };
++                    let tool_name = if big {
++                        tr("Big 3x3")
++                    } else {
++                        tr("Small 1x1")
++                    };
+                     let note = trf(
+-                        "{policy}: divine cell ({x},{y}) ({left}/{total} divinations left)",
++                        "{policy}: {tool} -> ({x},{y}) ({left}/{total} divinations left)",
+                         &[
+                             ("policy", &policy_label(DIGGER_POLICY_NAME)),
++                            ("tool", &tool_name),
+                             ("x", &x),
+                             ("y", &y),
+                             ("left", &py::str_of(get(state, "divinations_left"))),
+@@ -271,13 +282,13 @@ fn choose_with(
+                         ],
+                     );
+                     return Choice {
+-                        action: Some(answer(pos, o, note, DIGGER_POLICY_NAME)),
++                        action: Some(answer(pos, o, note, DIGGER_POLICY_NAME, Some(tool))),
+                         warning: None,
+                     };
+                 }
+                 fell_back = trf(
+                     " (digger fell back: its cell ({x}, {y}) is not offered)",
+-                    &[("x", &cell.0), ("y", &cell.1)],
++                    &[("x", &cx), ("y", &cy)],
+                 );
+             }
+         }
+@@ -289,7 +300,7 @@ fn choose_with(
+     let action = pick_cell(&hidden).map(|i| {
+         let (pos, o, (x, y)) = cells[i];
+         let note = trf(
+-            "{policy}: divine cell ({x},{y}) (fixed 3x3 block order){fell_back}",
++            "{policy}: Big 3x3 -> ({x},{y}) (fixed 3x3 block order){fell_back}",
+             &[
+                 ("policy", &policy_label(POLICY_NAME)),
+                 ("x", &x),
+@@ -297,7 +308,7 @@ fn choose_with(
+                 ("fell_back", &fell_back),
+             ],
+         );
+-        answer(pos, o, note, POLICY_NAME)
++        answer(pos, o, note, POLICY_NAME, Some("big"))
+     });
+     Choice { action, warning }
+ }
+@@ -317,6 +328,11 @@ pub fn advice(state: &Value) -> (Value, Option<String>) {
+         );
+     };
+     let index = get(&action, "index").clone();
++    let annotations = get(&action, "annotations");
++    let tool = annotations
++        .get("tool")
++        .and_then(Value::as_str)
++        .unwrap_or("big");
+     // `choose` names an option by its `index`, or its position without one.
+     let chosen = list(state, "options")
+         .iter()
+@@ -324,21 +340,41 @@ pub fn advice(state: &Value) -> (Value, Option<String>) {
+         .find(|(pos, o)| o.is_object() && py::eq(&option_index(*pos, o), &index))
+         .map(|(_, o)| o);
+     let label = match chosen {
+-        Some(o) if get(o, "action").as_str() == Some("divine_cell") => trf(
+-            "reveal cell ({x},{y})",
+-            &[
+-                ("x", &py::str_of(get(o, "x"))),
+-                ("y", &py::str_of(get(o, "y"))),
+-            ],
+-        ),
++        Some(o) if get(o, "action").as_str() == Some("divine_cell") => {
++            let tool_text = if tool == "small" {
++                tr("Small 1x1")
++            } else {
++                tr("Big 3x3")
++            };
++            trf(
++                "{tool} · dig ({x},{y})",
++                &[
++                    ("tool", &tool_text),
++                    ("x", &py::str_of(get(o, "x"))),
++                    ("y", &py::str_of(get(o, "y"))),
++                ],
++            )
++        }
+         _ => tr("proceed").to_string(),
+     };
+-    let annotations = get(&action, "annotations");
++    let mut best = json!({"action": "choose", "index": index, "label": label});
++    let mut best_opt = json!({
++        "action": "choose",
++        "index": index,
++        "label": label,
++        "is_best": true,
++    });
++    if chosen.is_some_and(|o| get(o, "action").as_str() == Some("divine_cell")) {
++        best["tool"] = json!(tool);
++        best_opt["tool"] = json!(tool);
++    }
+     (
+         json!({
+-            "best": {"action": "choose", "index": index, "label": label},
++            "best": best,
++            "options": [best_opt],
+             "note": annotations["note"],
+             "policy": annotations["policy"],
++            "tool": tool,
+         }),
+         warning,
+     )
+@@ -385,7 +421,7 @@ mod tests {
+             ],
+             "divinations_left": 6, "divinations_total": 6, "revealed": [],
+         });
+-        let c = choose_with(&state, |_, _| Ok((9, 9)));
++        let c = choose_with(&state, |_, _| Ok((9, 9, true)));
+         let action = c.action.unwrap();
+         assert_eq!(action["index"], 1);
+         assert_eq!(action["annotations"]["policy"], POLICY_NAME);
+@@ -395,4 +431,24 @@ mod tests {
+             .ends_with("(digger fell back: its cell (9, 9) is not offered)"));
+         assert!(c.warning.is_some());
+     }
++
++    #[test]
++    fn advice_emits_tool_and_highlighted_option() {
++        let state = json!({
++            "options": [
++                {"index": 0, "action": "divine_cell", "x": 3, "y": 2},
++                {"index": 1, "action": "divine_cell", "x": 6, "y": 5},
++            ],
++            "divinations_left": 5, "divinations_total": 5, "revealed": [],
++        });
++        let (adv, warn) = advice(&state);
++        assert!(warn.is_none());
++        assert_eq!(adv["tool"], json!("big"));
++        assert!(adv["best"]["label"].as_str().unwrap().contains("Big 3x3"));
++        let opts = adv["options"].as_array().unwrap();
++        assert_eq!(opts.len(), 1);
++        assert_eq!(opts[0]["is_best"], json!(true));
++        assert_eq!(opts[0]["action"], json!("choose"));
++        assert_eq!(opts[0]["tool"], json!("big"));
 +    }
  }
 diff --git a/sts2-rs/crates/sts2-advisor/src/display_names.rs b/sts2-rs/crates/sts2-advisor/src/display_names.rs
@@ -1289,43 +2555,125 @@ index 4c5363f..2c8a321 100644
 +        assert!(notes.iter().all(|n| !n.contains("left out")), "{notes:?}");
 +    }
  }
+diff --git a/sts2-rs/crates/sts2-advisor/src/hand_select.rs b/sts2-rs/crates/sts2-advisor/src/hand_select.rs
+index 153719f..2aaccfa 100644
+--- a/sts2-rs/crates/sts2-advisor/src/hand_select.rs
++++ b/sts2-rs/crates/sts2-advisor/src/hand_select.rs
+@@ -72,16 +72,23 @@ pub const PROMPT_DIRECTION: [(&str, Direction); 6] = [
+ /// DRAWBACK in exchange for something else; DECISIONS_DECISIONS ("Decide a
+ /// Skill") auto-plays the pick, which is a play decision, not a value
+ /// ranking. Neither is a clean dispose-or-boost, so both stay UNKNOWN.
+-pub const SOURCE_DIRECTION: [(&str, Direction); 34] = [
++pub const SOURCE_DIRECTION: [(&str, Direction); 47] = [
+     // -- the chosen card is destroyed / thrown away
+     ("ASHWATER", Dispose),      // "Choose any number of cards to Exhaust."
+     ("PURITY", Dispose),        // "Choose up to {N} cards to Exhaust."
++    ("BURNING_PACT", Dispose),  // Exhaust a card and draw.
++    ("TRUE_GRIT", Dispose),     // Exhaust a card in hand.
++    ("PREPARED", Dispose),      // Discard from hand.
++    ("SURVIVOR", Dispose),      // Discard a card.
++    ("ACROBATICS", Dispose),    // Discard a card.
++    ("FLORESCENCE", Dispose),   // Transform a card in hand into The Shot.
+     ("GAMBLERS_BREW", Dispose), // "Choose any number of cards to replace."
+     ("GAMBLING_CHIP", Dispose), // "Choose any number of cards to replace."
+     ("COMBAT_REWARD_CARD_REMOVAL", Dispose), // "...remove from your deck."
+     ("GUARDS", Dispose),        // "Choose cards to Transform."
+     ("CLAWS", Dispose),         // "Select cards to Transform into Maul."
+     // -- the chosen card is duplicated / improved / retrieved
++    ("ARMAMENTS", Boost),         // Upgrade a card in hand.
+     ("DUAL_WIELD", Boost),        // "Choose a card to Copy."
+     ("DOLLYS_MIRROR", Boost),     // "Select 1 card to Copy"
+     ("NIGHTMARE", Boost),         // "Choose a Card." (copies it next turn)
+@@ -93,6 +100,12 @@ pub const SOURCE_DIRECTION: [(&str, Direction); 34] = [
+     ("SEA_GLASS", Boost),         // "...add to your Deck."
+     // Put on top of the draw pile / back into hand: you want the card you
+     // most want to see next, so the best one.
++    ("WAH_KI", Boost),            // Fool v0.114.0: discard -> top of draw pile
++    ("RECALL", Boost),            // Fool v0.113.0: discard -> top of draw pile
++    ("ARROW_STAB", Boost),        // Fool: Shoot card discard -> hand
++    ("KI_CHANT", Boost),          // Fool: pick from top of draw pile
++    ("NEOWS_FURY", Boost),        // Discard -> hand
++    ("SEEK", Boost),              // Draw pile -> hand
+     ("COSMIC_INDIFFERENCE", Boost),
+     ("GLIMMER", Boost),
+     ("HEADBUTT", Boost),
+@@ -228,6 +241,18 @@ pub fn direction_of(state: &Value) -> (Option<Direction>, String) {
+             }
+         }
+     }
++    // Any in-combat draw/discard-pile selection whose source wasn't listed
++    // explicitly still retrieves or puts a chosen card on top: pick the best.
++    if str_or_empty(state, "source") == "FromCombatPile" {
++        let key = if !source.is_empty() {
++            source
++        } else if !prompt.is_empty() {
++            prompt
++        } else {
++            "FromCombatPile".into()
++        };
++        return (Some(Boost), key);
++    }
+     let key = if !prompt.is_empty() {
+         prompt
+     } else if !source.is_empty() {
 diff --git a/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs b/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
-index e4ac7b0..91019af 100644
+index e4ac7b0..1881d88 100644
 --- a/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
-@@ -75,6 +75,31 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+@@ -28,6 +28,9 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+     ("Remove a card", "移除一张牌"),
+     ("Leave shop", "离开商店"),
+     ("reveal cell ({x},{y})", "揭开格子 ({x},{y})"),
++    ("Big 3x3", "大格(3×3)"),
++    ("Small 1x1", "小格(1×1)"),
++    ("{tool} · dig ({x},{y})", "{tool} · 挖 ({x},{y})"),
+     // -- potion swap ------------------------------------------------------
+     ("the new potion", "新药水"),
+     ("Keep your potions (leave {new})", "保留你的药水（留下{new}）"),
+@@ -68,12 +71,29 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+     ("play the upgraded copy", "打出已升级的那张"),
+     ("the search's choice is not legal here", "搜索的选择在此不合法"),
+     // -- co-op ------------------------------------------------------------
+-    ("Vulnerable before our attack", "我们攻击前先上易伤"),
+-    ("Weak before our block", "我们格挡前先上虚弱"),
+-    ("their block for us first", "先让他们给我们格挡"),
++    ("Vulnerable before our attack", "先上易伤"),
++    ("Weak before our block", "先上虚弱"),
++    ("their block for us first", "先给盾"),
+     (
          "co-op: wait for the teammate's {card} ({reason})",
-         "合作：等队友的{card}（{reason}）",
-     ),
+-        "合作：等队友的{card}（{reason}）",
++        "等队友出「{card}」({reason})",
++    ),
 +    (
 +        "co-op combat uses teammate-aware MCTS",
-+        "多人战斗已切换队友感知 MCTS",
++        "联机协同 MCTS",
 +    ),
-+    ("Co-op MCTS · teammates down", "联机协同 MCTS · 队友已倒下"),
++    ("Co-op · allies down", "联机 · 队友倒下"),
++    ("Co-op · ally acting", "联机 · 队友行动中"),
++    ("Co-op · {n} allies acting", "联机 · {n}队友行动中"),
++    ("Co-op · allies ended", "联机 · 队友已结束"),
++    ("Wait {who}: {card} ({reason})", "等{who}「{card}」({reason})"),
 +    (
-+        "Co-op MCTS · {n} teammate(s) still acting",
-+        "联机协同 MCTS · {n} 位队友尚未结束回合",
-+    ),
-+    (
-+        "Co-op MCTS · teammates ended turn",
-+        "联机协同 MCTS · 队友均已结束回合",
-+    ),
-+    (
-+        "Wait for {who}'s {card}: {reason}",
-+        "建议先等队友（{who}）出「{card}」：{reason}",
++        "{name} lethal -{dmg} ({hp}/{max_hp})",
++        "{name} 致死 -{dmg} ({hp}/{max_hp})",
 +    ),
 +    (
-+        "Teammate {name} faces lethal {dmg} unblocked (HP {hp}/{max_hp})",
-+        "队友危急：{name} 面临致死伤害 {dmg}（血量 {hp}/{max_hp}）",
-+    ),
-+    (
-+        "Teammate {name} takes {dmg} unblocked (HP {hp}/{max_hp})",
-+        "队友承压：{name} 将受未格挡伤 {dmg}（血量 {hp}/{max_hp}）",
-+    ),
++        "{name} -{dmg} HP ({hp}/{max_hp})",
++        "{name} 掉血 -{dmg} ({hp}/{max_hp})",
+     ),
      // -- Instinct ----------------------------------------------------------
      (
-         "Instinct (e2e net, no search) · {dtype} · {p}% · {ms} ms",
-@@ -197,6 +222,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+@@ -116,7 +136,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+         "直觉只支持 {builds}（本游戏为 {version}）",
+     ),
+     ("Instinct hit an error", "直觉出错了"),
+-    ("{note} · co-op: Instinct trained single-player", "{note} · 合作：直觉是在单人模式下训练的"),
++    ("{note} · co-op: Instinct trained single-player", "{note} · 联机"),
+     (
+         "the chest relic is taken, not chosen, in Instinct's game",
+         "在直觉的游戏里，宝箱遗物是直接拿取的，不做选择",
+@@ -197,6 +217,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
      ("forced (single option) — not a net ranking", "强制（只有一个选项）—— 不是网络排序"),
      ("run-policy net · p={p}%", "对局策略网络 · p={p}%"),
      ("scored with the boss-relic head", "用 Boss 遗物头评分"),
@@ -1333,7 +2681,28 @@ index e4ac7b0..91019af 100644
      ("the chest relic pick has no trained policy", "宝箱遗物的选择没有训练过的策略"),
      ("card bundles have no trained policy", "卡包没有训练过的策略"),
      (
-@@ -307,4 +333,19 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+@@ -259,16 +280,16 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+     ("{policy}: divinations spent -> proceed", "{policy}：占卜次数已用完 -> 继续"),
+     (" (digger fell back: {why})", "（挖掘器退回规则：{why}）"),
+     (
+-        "{policy}: divine cell ({x},{y}) ({left}/{total} divinations left)",
+-        "{policy}：占卜格子 ({x},{y})（还剩 {left}/{total} 次占卜）",
++        "{policy}: {tool} -> ({x},{y}) ({left}/{total} divinations left)",
++        "{policy}：{tool} → 挖 ({x},{y})（剩 {left}/{total} 次）",
+     ),
+     (
+         " (digger fell back: its cell ({x}, {y}) is not offered)",
+         "（挖掘器退回规则：它选的格子 ({x}, {y}) 不可选）",
+     ),
+     (
+-        "{policy}: divine cell ({x},{y}) (fixed 3x3 block order){fell_back}",
+-        "{policy}：占卜格子 ({x},{y})（固定的 3x3 区块顺序）{fell_back}",
++        "{policy}: Big 3x3 -> ({x},{y}) (fixed 3x3 block order){fell_back}",
++        "{policy}：大格(3×3) → 挖 ({x},{y})（固定 3×3 顺序）{fell_back}",
+     ),
+     ("crystal sphere: no enabled cell or proceed option", "水晶球：没有可选的格子，也没有继续选项"),
+     ("the crystal sphere has nothing to choose", "水晶球没有可选的"),
+@@ -307,4 +328,19 @@ pub(super) const TABLE: &[(&str, &str)] = &[
      ("the AI's line", "AI 的打法"),
      ("{subject} {events}", "{subject}{events}"),
      (" on turn {n}", "（第{n}回合）"),
@@ -2284,11 +3653,36 @@ index 6cbb443..3d614d6 100644
 +        );
 +    }
  }
+diff --git a/sts2-rs/crates/sts2-advisor/src/screen_advice.rs b/sts2-rs/crates/sts2-advisor/src/screen_advice.rs
+index beb0172..7091e37 100644
+--- a/sts2-rs/crates/sts2-advisor/src/screen_advice.rs
++++ b/sts2-rs/crates/sts2-advisor/src/screen_advice.rs
+@@ -852,6 +852,8 @@ pub fn compute_screen_advice(state: &Value, advice_for: &str, env: &mut ScreenEn
+                 if let Some(answer) = env.in_fight_select(&state) {
+                     return Outcome::Advice(answer);
+                 }
++                let why = trf("no run-policy net: {error}", &[("error", &error)]);
++                return Outcome::Advice(env.unranked(&state, &why, "missing_run_net"));
+             }
+             return Outcome::Advice(json!({
+                 "note": trf("no run-policy net: {error}", &[("error", &error)]),
 diff --git a/sts2-rs/crates/sts2-advisor/src/serve.rs b/sts2-rs/crates/sts2-advisor/src/serve.rs
-index 1cfe7a1..d23b3a7 100644
+index 1cfe7a1..97ed42d 100644
 --- a/sts2-rs/crates/sts2-advisor/src/serve.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/serve.rs
-@@ -410,6 +410,8 @@ pub struct Settings {
+@@ -398,6 +398,11 @@ pub struct Settings {
+     pub sims: u32,
+     pub boss_sims: u32,
+     pub threads: u32,
++    /// Optional co-op combat search budget overrides (e.g. handheld / SteamOS
++    /// auto-tuning so multiplayer stays smooth without hurting desktop PCs).
++    pub coop_sims: Option<u32>,
++    pub coop_boss_sims: Option<u32>,
++    pub coop_plan_budget_s: Option<f64>,
+     /// Sims of the companion tree logged with each combat advice; 0 = off.
+     pub log_search_tree: u32,
+     pub coach_catchup_sims: u32,
+@@ -410,6 +415,8 @@ pub struct Settings {
      pub inline_coach: bool,
      /// Where the mirror's divergence records go (`None`: nowhere).
      pub divergence_log: Option<PathBuf>,
@@ -2297,7 +3691,17 @@ index 1cfe7a1..d23b3a7 100644
  }
  
  impl Default for Settings {
-@@ -425,6 +427,7 @@ impl Default for Settings {
+@@ -418,6 +425,9 @@ impl Default for Settings {
+             sims: 4000,
+             boss_sims: 16000,
+             threads: 4,
++            coop_sims: None,
++            coop_boss_sims: None,
++            coop_plan_budget_s: None,
+             log_search_tree: 0,
+             coach_catchup_sims: 2000,
+             coach_budget_s: 6.0,
+@@ -425,6 +435,7 @@ impl Default for Settings {
              no_mirror: false,
              inline_coach: false,
              divergence_log: None,
@@ -2305,7 +3709,36 @@ index 1cfe7a1..d23b3a7 100644
          }
      }
  }
-@@ -1231,7 +1234,8 @@ impl Advisor {
+@@ -1179,7 +1190,14 @@ impl Advisor {
+         }
+         freeze_fight_run_hp(&mut self.room_hp, &mut self.fight_hp, state);
+         let is_boss = get(state, "room_type").as_str() == Some("Boss");
+-        let sims = if is_boss {
++        let is_coop = crate::instinct_advisor::is_coop_state(state);
++        let sims = if is_coop && advice_for == "combat_action" {
++            if is_boss {
++                self.settings.coop_boss_sims.unwrap_or(self.settings.boss_sims)
++            } else {
++                self.settings.coop_sims.unwrap_or(self.settings.sims)
++            }
++        } else if is_boss {
+             self.settings.boss_sims
+         } else {
+             self.settings.sims
+@@ -1187,9 +1205,11 @@ impl Advisor {
+         let fight_cfg = fight_search_cfg(&self.cfg, state);
+         // The player's brain: Instinct answers when it can read the
+         // position; otherwise the search answers and says why.
++        // Crystal Sphere uses its exact relic solver/digger directly (no
++        // Instinct fallback warning banner).
+         let mut instinct_advice = None;
+         let mut instinct_reason = None;
+-        if get(msg, "brain").as_str() == Some("instinct") {
++        if get(msg, "brain").as_str() == Some("instinct") && advice_for != "crystal_sphere" {
+             let mut log = Vec::new();
+             let out = {
+                 let mut session = lock(&self.session);
+@@ -1231,7 +1251,8 @@ impl Advisor {
          }
          let mut advice = if let Some(a) = instinct_advice {
              if advice_for == "combat_action" {
@@ -2315,7 +3748,37 @@ index 1cfe7a1..d23b3a7 100644
              } else {
                  a
              }
-@@ -1259,6 +1263,7 @@ impl Advisor {
+@@ -1239,11 +1260,28 @@ impl Advisor {
+             self.screen_advice(state, advice_for, &fight_cfg, sims)?
+         } else if advice_for == "combat_action" {
+             let mut log = Vec::new();
++            // In co-op combat, teammates actively changing the board invalidate
++            // deep multi-card turn-plan re-searches; use the free MCTS PV while
++            // teammates are still acting and a bounded budget once they finish.
++            let plan_budget_s = if is_coop {
++                let any_ally_acting = py::list(state, "allies")
++                    .iter()
++                    .any(|a| !truthy(get(a, "is_dead")) && !truthy(get(a, "ended_turn")));
++                if any_ally_acting {
++                    0.0
++                } else {
++                    self.settings
++                        .coop_plan_budget_s
++                        .unwrap_or_else(|| self.settings.plan_budget_s.min(0.25))
++                }
++            } else {
++                self.settings.plan_budget_s
++            };
+             let out = crate::advise_combat::compute_combat_advice(
+                 state,
+                 &fight_cfg,
+                 sims,
+-                self.settings.plan_budget_s,
++                plan_budget_s,
+                 Some(&mut self.mirror),
+                 &self.names,
+                 &mut log,
+@@ -1259,6 +1297,7 @@ impl Advisor {
                  e => Refusal::Error(e.to_string()),
              })?;
              let advice = crate::coop::apply_ally_wait(state, out.advice);
@@ -2323,6 +3786,154 @@ index 1cfe7a1..d23b3a7 100644
              // GH #1918: `best.target_index` is already in board space.
              self.mirror
                  .set_advice_target(get(get(&advice, "best"), "target_index").clone());
+diff --git a/sts2-rs/crates/sts2-content/src/events/crystal_sphere_digger.rs b/sts2-rs/crates/sts2-content/src/events/crystal_sphere_digger.rs
+index 5e25d45..4449223 100644
+--- a/sts2-rs/crates/sts2-content/src/events/crystal_sphere_digger.rs
++++ b/sts2-rs/crates/sts2-content/src/events/crystal_sphere_digger.rs
+@@ -348,6 +348,75 @@ pub fn pick(view: &SphereView) -> Option<(i32, i32)> {
+     best.or_else(|| cells(view.hidden).next())
+ }
+ 
++/// The digger's pick with explicit tool choice: `(x, y, big)` where `big = true`
++/// is the 3x3 Big tool and `big = false` is the 1x1 Small tool.
++///
++/// Uses Big (3x3) by default, switching to Small (1x1) when:
++/// 1. Only a Small click keeps the 4x4 relic guaranteed, OR
++/// 2. A Small click avoids completing a revealed Curse or finishes a 1-cell
++///    item cleanly with strictly higher score while preserving the relic
++///    guarantee.
++pub fn pick_with_tool(view: &SphereView) -> Option<(i32, i32, bool)> {
++    if view.hidden == 0 || view.remaining == 0 {
++        return None;
++    }
++    let digger = Digger::of(view);
++    let (items, claimed) = digger.open_items();
++    let prior = prior();
++
++    let big_relic = digger.relic_keeping();
++    if big_relic.is_empty() {
++        // Only a Small (1x1) click keeps the 4x4 relic guaranteed!
++        let small_relic = digger.relic_keeping_small();
++        if !small_relic.is_empty() {
++            let mut best = None;
++            let mut best_score = f64::NEG_INFINITY;
++            for (x, y) in small_relic {
++                let s = digger.score_small((x, y), &items, claimed, prior);
++                if s > best_score {
++                    best = Some((x, y, false));
++                    best_score = s;
++                }
++            }
++            if best.is_some() {
++                return best;
++            }
++        }
++    }
++
++    let big_candidates = if big_relic.is_empty() {
++        cells(view.hidden).collect()
++    } else {
++        big_relic
++    };
++    let mut best: Option<(i32, i32, bool)> = None;
++    let mut best_score = f64::NEG_INFINITY;
++    for (x, y) in big_candidates {
++        let s = digger.score((x, y, true), &items, claimed, prior);
++        if s > best_score {
++            best = Some((x, y, true));
++            best_score = s;
++        }
++    }
++
++    // Surgical Small (1x1) check: if there is a revealed Curse on the board
++    // (or a 1-cell positive finish near a Curse), consider Small clicks that
++    // still preserve the relic guarantee and score strictly higher than Big.
++    let has_open_curse = items.iter().any(|(c, _)| *c == ItemClass::Curse);
++    if has_open_curse {
++        let small_candidates = digger.relic_keeping_small_or_all();
++        for (x, y) in small_candidates {
++            let s = digger.score_small((x, y), &items, claimed, prior);
++            if s > best_score + 1e-6 {
++                best = Some((x, y, false));
++                best_score = s;
++            }
++        }
++    }
++
++    best.or_else(|| cells(view.hidden).next().map(|(x, y)| (x, y, true)))
++}
++
+ /// The digger's settings for one screen.
+ struct Digger<'v> {
+     view: &'v SphereView,
+@@ -429,6 +498,20 @@ impl<'v> Digger<'v> {
+         score - 1e-3 * f64::from(cleared.count_ones())
+     }
+ 
++    /// Honest score for a Small (1x1) click: `prior` is calibrated on 3x3
++    /// blocks, so a 1-cell probe scales its unrevealed prior by 1/9.
++    fn score_small(&self, cell: (i32, i32), items: &[Open], claimed: u128, prior: &Prior) -> f64 {
++        let cleared = bit(cell.0, cell.1) & self.view.hidden;
++        let mut score = self.finish_score(items, cleared);
++        let share = f64::from((cleared & !claimed).count_ones()) / 9.0;
++        let index = (cell.0 * N + cell.1) as usize;
++        score += share * prior.complete[index];
++        if self.remaining > 1 {
++            score += GAMMA * share * prior.partial[index];
++        }
++        score - 1e-3 * f64::from(cleared.count_ones())
++    }
++
+     /// The Big clicks that keep the relic guaranteed, when it is and the
+     /// digger keeps it; otherwise every fogged cell.
+     fn relic_keeping(&self) -> Vec<(i32, i32)> {
+@@ -454,6 +537,46 @@ impl<'v> Digger<'v> {
+             .filter(|&(x, y)| solver.keeps(hidden, &live, self.remaining, (x, y, true)))
+             .collect()
+     }
++
++    /// The Small (1x1) clicks that keep the relic guaranteed when it is
++    /// guaranteed; empty when not solving or not guaranteed.
++    fn relic_keeping_small(&self) -> Vec<(i32, i32)> {
++        if !self.solved {
++            return Vec::new();
++        }
++        let solver = solver();
++        let (hidden, live) = solver.consistent(self.view);
++        let live: Vec<u8> = live
++            .into_iter()
++            .filter(|&p| solver.pmask[usize::from(p)] & hidden != 0)
++            .collect();
++        if live.is_empty() || !solver.guaranteed(hidden, &live, self.remaining) {
++            return Vec::new();
++        }
++        cells(hidden)
++            .filter(|&(x, y)| solver.keeps(hidden, &live, self.remaining, (x, y, false)))
++            .collect()
++    }
++
++    /// Small (1x1) clicks preserving the relic guarantee if active, else all
++    /// fogged cells.
++    fn relic_keeping_small_or_all(&self) -> Vec<(i32, i32)> {
++        if !self.solved {
++            return cells(self.view.hidden).collect();
++        }
++        let solver = solver();
++        let (hidden, live) = solver.consistent(self.view);
++        let live: Vec<u8> = live
++            .into_iter()
++            .filter(|&p| solver.pmask[usize::from(p)] & hidden != 0)
++            .collect();
++        if live.is_empty() || !solver.guaranteed(hidden, &live, self.remaining) {
++            return cells(self.view.hidden).collect();
++        }
++        cells(hidden)
++            .filter(|&(x, y)| solver.keeps(hidden, &live, self.remaining, (x, y, false)))
++            .collect()
++    }
+ }
+ 
+ /// The relic-keeping first clicks on a fresh board, solved once: with six
 diff --git a/sts2-rs/crates/sts2-e2e/src/net.rs b/sts2-rs/crates/sts2-e2e/src/net.rs
 index 445e588..5b4fbf3 100644
 --- a/sts2-rs/crates/sts2-e2e/src/net.rs

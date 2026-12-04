@@ -136,6 +136,16 @@ try {
     }
     Copy-Item $srcExe (Join-Path $dstMod "SimAdvisor\SimAdvisor.exe") -Force
 
+    $srcE2eDir = Join-Path $extractDir "mods\SpireMentor\SimAdvisor\data\e2e"
+    if (Test-Path $srcE2eDir) {
+        $dstE2eDir = Join-Path $dstMod "SimAdvisor\data\e2e"
+        New-Item -ItemType Directory -Force -Path $dstE2eDir | Out-Null
+        Get-ChildItem $srcE2eDir -Filter "*.e2ew" -File | ForEach-Object {
+            Write-Host "    Updating model: $($_.Name)" -ForegroundColor Cyan
+            Copy-Item $_.FullName (Join-Path $dstE2eDir $_.Name) -Force
+        }
+    }
+
     $legacyCmd = Join-Path $dstMod "SimAdvisor.cmd"
     if (Test-Path $legacyCmd) { Remove-Item -Force $legacyCmd }
 
