@@ -24,10 +24,18 @@ index f996ede..f5c4467 100644
              int? ally = planned ? step.Step.AllyIndex ?? o.AllyIndex : o.AllyIndex;
              marks.Add(new Mark(kind, key, tier, markOrder, target, ally, o.Label, o.Share, o.Q));
 diff --git a/spire-mentor-mod/MainFile.cs b/spire-mentor-mod/MainFile.cs
-index e88f128..100eff8 100644
+index e88f128..20f93e6 100644
 --- a/spire-mentor-mod/MainFile.cs
 +++ b/spire-mentor-mod/MainFile.cs
-@@ -166,6 +166,7 @@ public static class MainFile
+@@ -79,6 +79,7 @@ public static class MainFile
+             ApplyPatch(typeof(ChooseACardOfferPatch));
+             ApplyPatch(typeof(EventOptionClickedPatch));
+             ApplyPatch(typeof(RestOptionSelectedPatch));
++            ApplyPatch(typeof(CardRewardOpenedPatch));
+             SimReduceEffects.Install(_patcher);
+             try
+             {
+@@ -166,6 +167,7 @@ public static class MainFile
  
          TaskHelper.RunSafely(SimVfxCap.InstallWhenReadyAsync());
          TaskHelper.RunSafely(SimHotkeys.InstallWhenReadyAsync());
@@ -35,8 +43,97 @@ index e88f128..100eff8 100644
          TaskHelper.RunSafely(SimToolbar.Instance.InstallWhenReadyAsync());
          TaskHelper.RunSafely(SimHelp.ShowBootHintWhenReadyAsync());
  
+@@ -533,6 +535,38 @@ public static class RestOptionSelectedPatch
+     }
+ }
+ 
++/// <summary>
++/// Records when the local player opens a post-combat <c>CardReward</c> by hand
++/// (not just via AI takeover <c>ChooseReward</c>). Skipping a card reward leaves
++/// its button enabled on <c>NRewardsScreen</c>; tracking it here lets
++/// <c>SimScreenAdvice</c> recognize that it was already inspected/skipped so
++/// full-belt <c>potion_swap</c> advice and autobattle proceed cleanly.
++/// </summary>
++[HarmonyPatch(typeof(MegaCrit.Sts2.Core.Rewards.CardReward), "OnSelect")]
++public static class CardRewardOpenedPatch
++{
++    [HarmonyPrefix]
++    static void Prefix(MegaCrit.Sts2.Core.Rewards.CardReward __instance)
++    {
++        try
++        {
++            if (__instance == null || SimRuntime.Mode != SimMode.Advisor)
++            {
++                return;
++            }
++            if (!MegaCrit.Sts2.Core.Context.LocalContext.IsMe(__instance.Player))
++            {
++                return;
++            }
++            SimScreenAdvice.NoteOpenedCardReward(__instance);
++        }
++        catch (Exception)
++        {
++            // Observation only: never interfere with reward selection.
++        }
++    }
++}
++
+ /// <summary>
+ /// Reports the game as a non-release build while autopilot is engaged.
+ /// IsReleaseGame()==false unlocks the NonInteractiveMode/AutoSlay code paths
+diff --git a/spire-mentor-mod/PotionSwapAdvice.cs b/spire-mentor-mod/PotionSwapAdvice.cs
+index ad4dc55..a6e458e 100644
+--- a/spire-mentor-mod/PotionSwapAdvice.cs
++++ b/spire-mentor-mod/PotionSwapAdvice.cs
+@@ -82,6 +82,45 @@ internal static class PotionSwapAdvice
+     public static bool ShouldAsk(int claimableCount, int blockedCount, int capability) =>
+         claimableCount == 0 && blockedCount > 0 && capability >= 1;
+ 
++    /// <summary>
++    /// Relics that change potion-belt capacity or block potion procurement:
++    /// when one sits unclaimed on the loot screen, claiming it first decides
++    /// whether a full-belt potion is actually blocked at all.
++    /// </summary>
++    public static bool RelicBlocksSwap(string? relicId)
++    {
++        if (string.IsNullOrWhiteSpace(relicId))
++        {
++            return false;
++        }
++        string key = relicId.Trim();
++        int dot = key.LastIndexOf('.');
++        if (dot >= 0 && dot + 1 < key.Length)
++        {
++            key = key[(dot + 1)..];
++        }
++        return key.Equals("POTION_BELT", StringComparison.OrdinalIgnoreCase)
++            || key.Equals("PHIAL_HOLSTER", StringComparison.OrdinalIgnoreCase)
++            || key.Equals("ALCHEMICAL_COFFER", StringComparison.OrdinalIgnoreCase)
++            || key.Equals("SOZU", StringComparison.OrdinalIgnoreCase);
++    }
++
++    /// <summary>
++    /// Ask the advisor about a blocked potion on the post-combat loot screen.
++    /// In attended human Advisor mode (Hints / Coach), show the swap advice
++    /// immediately even while cards, gold, or ordinary relics remain unclaimed
++    /// (and after skipping cards), deferring only to potion-belt-altering
++    /// relics such as Potion Belt or Sozu. In Autoplay / Autobattle /
++    /// unattended mode, keep claiming all claimable loot first.
++    /// </summary>
++    public static bool ShouldAskNow(
++        int claimableCount,
++        int blockingRelicCount,
++        int blockedCount,
++        int capability,
++        bool humanAdvisor) =>
++        blockedCount > 0 && capability >= 1 && (humanAdvisor ? blockingRelicCount == 0 : claimableCount == 0);
++
+     /// <summary>
+     /// The option labels, in option index order: "decline", then
+     /// "discard &lt;POTION_ID&gt;" per belt slot -- the autopilot's labels
 diff --git a/spire-mentor-mod/SimAdvisor.cs b/spire-mentor-mod/SimAdvisor.cs
-index ea1abab..82a18b2 100644
+index ea1abab..e70e961 100644
 --- a/spire-mentor-mod/SimAdvisor.cs
 +++ b/spire-mentor-mod/SimAdvisor.cs
 @@ -139,6 +139,12 @@ internal sealed class SimAdvisor
@@ -52,7 +149,42 @@ index ea1abab..82a18b2 100644
  
      // v5 coach correlation (PROTOCOL.md section 5, `human_action` v5): every
      // human action names the advice rendered for EXACTLY the position it was
-@@ -641,9 +647,44 @@ internal sealed class SimAdvisor
+@@ -189,6 +195,9 @@ internal sealed class SimAdvisor
+     private static IReadOnlyList<InstinctTarget> _advisorInstinct = Array.Empty<InstinctTarget>();
+     public static IReadOnlyList<InstinctTarget> AdvisorInstinctCapability => Volatile.Read(ref _advisorInstinct);
+ 
++    private static int _advisorCapabilitiesKnown;
++    public static bool AdvisorCapabilitiesKnown => Volatile.Read(ref _advisorCapabilitiesKnown) != 0;
++
+     /// <summary>
+     /// The advisor's <c>capabilities.potion_swap</c> from its latest reply
+     /// (v5.2); 0 until one arrives and whenever no advisor is connected. At
+@@ -199,6 +208,16 @@ internal sealed class SimAdvisor
+     private static int _advisorPotionSwapCapability;
+     public static int AdvisorPotionSwapCapability => Volatile.Read(ref _advisorPotionSwapCapability);
+ 
++    /// <summary>
++    /// Effective potion-swap capability: before the first reply arrives from a
++    /// newly connected advisor (e.g., turning AI on via F8 directly on the
++    /// rewards screen), assume v5.2 support (1) so the screen queries the
++    /// advisor instead of stalling on local loot boilerplate. Once a reply
++    /// arrives, the advisor's own advertised capability is authoritative.
++    /// </summary>
++    public static int EffectivePotionSwapCapability =>
++        AdvisorCapabilitiesKnown ? AdvisorPotionSwapCapability : 1;
++
+     /// <summary>
+     /// The advisor's <c>capabilities.crystal_sphere</c> from its latest reply;
+     /// 0 until one arrives and whenever no advisor is connected. At &gt;= 1 F7
+@@ -525,6 +544,7 @@ internal sealed class SimAdvisor
+                 SetAutoPlay(false);
+                 DropInflight();
+                 // The advisor goes with the mode: so does what it could play.
++                Volatile.Write(ref _advisorCapabilitiesKnown, 0);
+                 Volatile.Write(ref _advisorInstinct, Array.Empty<InstinctTarget>());
+                 Volatile.Write(ref _advisorPotionSwapCapability, 0);
+                 Volatile.Write(ref _advisorCrystalSphereCapability, 0);
+@@ -641,9 +661,44 @@ internal sealed class SimAdvisor
                      _adviceDeferredNoClient = false;
                      Logger.Log("[SimAdvisor] Advisor connected; re-requesting advice for the current decision.");
                      ScheduleAdvice();
@@ -97,7 +229,7 @@ index ea1abab..82a18b2 100644
              _polledScreen = screen;
              _polledSignature = signature;
              if (current != null)
-@@ -920,6 +961,32 @@ internal sealed class SimAdvisor
+@@ -920,6 +975,32 @@ internal sealed class SimAdvisor
          });
      }
  
@@ -130,7 +262,7 @@ index ea1abab..82a18b2 100644
      private void OnHistoryChanged()
      {
          // Off: the action log still records the fight (bug report
-@@ -941,14 +1008,36 @@ internal sealed class SimAdvisor
+@@ -941,14 +1022,36 @@ internal sealed class SimAdvisor
          {
              return;
          }
@@ -168,7 +300,7 @@ index ea1abab..82a18b2 100644
          ScheduleAdvice();
      }
  
-@@ -986,7 +1075,7 @@ internal sealed class SimAdvisor
+@@ -986,7 +1089,7 @@ internal sealed class SimAdvisor
      // Debounce + request
      // ------------------------------------------------------------------
  
@@ -177,7 +309,7 @@ index ea1abab..82a18b2 100644
      {
          _lastBest = null; // board is (about to be) different; stale recommendation must not execute
          _lastScreen = null;
-@@ -1013,7 +1102,7 @@ internal sealed class SimAdvisor
+@@ -1013,7 +1116,7 @@ internal sealed class SimAdvisor
              {
                  return;
              }
@@ -186,7 +318,15 @@ index ea1abab..82a18b2 100644
              timer.Connect(SceneTreeTimer.SignalName.Timeout, Callable.From(() =>
              {
                  if (gen == _generation)
-@@ -1359,6 +1448,13 @@ internal sealed class SimAdvisor
+@@ -1281,6 +1384,7 @@ internal sealed class SimAdvisor
+             {
+                 SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.None);
+                 _adviceDeferredNoClient = true;
++                Volatile.Write(ref _advisorCapabilitiesKnown, 0);
+                 Volatile.Write(ref _advisorCoachCapability, 0);
+                 Volatile.Write(ref _advisorInstinct, Array.Empty<InstinctTarget>());
+                 Volatile.Write(ref _advisorPotionSwapCapability, 0);
+@@ -1359,6 +1463,13 @@ internal sealed class SimAdvisor
              {
                  return;
              }
@@ -200,7 +340,7 @@ index ea1abab..82a18b2 100644
  
              Dictionary<string, object>? state = SimCombatHandler.BuildCombatState(player);
              if (state == null)
-@@ -1457,6 +1553,7 @@ internal sealed class SimAdvisor
+@@ -1457,6 +1568,7 @@ internal sealed class SimAdvisor
                  _adviceDeferredNoClient = false;
                  _inflightRequestId = requestId;
                  _inflightStateId = stateId;
@@ -208,7 +348,7 @@ index ea1abab..82a18b2 100644
                  _inflightEpoch = _positionEpoch;
                  _inflightSignature = "";
                  _inflightBrain = brain;
-@@ -1492,7 +1589,8 @@ internal sealed class SimAdvisor
+@@ -1492,7 +1604,8 @@ internal sealed class SimAdvisor
          // after a cancellation, so a card reward screen showed nothing at
          // all. Let a request for the same screen node run to completion.
          if (!screen.Local && _inflightRequestId != null &&
@@ -218,7 +358,15 @@ index ea1abab..82a18b2 100644
          {
              return;
          }
-@@ -1586,6 +1684,7 @@ internal sealed class SimAdvisor
+@@ -1535,6 +1648,7 @@ internal sealed class SimAdvisor
+         {
+             SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.None);
+             _adviceDeferredNoClient = true;
++            Volatile.Write(ref _advisorCapabilitiesKnown, 0);
+             Volatile.Write(ref _advisorCoachCapability, 0);
+             Volatile.Write(ref _advisorInstinct, Array.Empty<InstinctTarget>());
+             Volatile.Write(ref _advisorPotionSwapCapability, 0);
+@@ -1586,6 +1700,7 @@ internal sealed class SimAdvisor
              _adviceDeferredNoClient = false;
              _inflightRequestId = requestId;
              _inflightStateId = stateId;
@@ -226,7 +374,7 @@ index ea1abab..82a18b2 100644
              _inflightScreen = screen.Screen;
              _inflightEpoch = _positionEpoch;
              _inflightSignature = screen.SignatureOrDefault;
-@@ -1654,6 +1753,7 @@ internal sealed class SimAdvisor
+@@ -1654,6 +1769,7 @@ internal sealed class SimAdvisor
          string? previous = _inflightRequestId;
          _inflightRequestId = null;
          _inflightStateId = -1;
@@ -234,7 +382,15 @@ index ea1abab..82a18b2 100644
          _inflightScreen = null;
          _inflightEpoch = -1;
          _inflightSignature = "";
-@@ -1750,6 +1850,7 @@ internal sealed class SimAdvisor
+@@ -1710,6 +1826,7 @@ internal sealed class SimAdvisor
+                 : new SimAdvice();
+             // Every reply speaks for the advisor build that sent it, accepted
+             // or not: absent = an advisor without coach support.
++            Volatile.Write(ref _advisorCapabilitiesKnown, 1);
+             Volatile.Write(ref _advisorCoachCapability, CoachCapabilityOf(root));
+             Volatile.Write(ref _advisorInstinct, AdvisorBrainRules.ParseCapability(root));
+             Volatile.Write(ref _advisorPotionSwapCapability, PotionSwapAdvice.CapabilityOf(root));
+@@ -1750,6 +1867,7 @@ internal sealed class SimAdvisor
                      : ReferenceEquals(forScreen, _polledScreen) && forSignature == _polledSignature;
                  _inflightRequestId = null;
                  _inflightStateId = -1;
@@ -242,7 +398,7 @@ index ea1abab..82a18b2 100644
                  _inflightScreen = null;
                  _inflightEpoch = -1;
                  _inflightSignature = "";
-@@ -2923,30 +3024,38 @@ internal sealed class SimAdvisor
+@@ -2923,30 +3041,38 @@ internal sealed class SimAdvisor
  
      /// <param name="advisorOn">False in Off: write the action log only (no
      /// wire reports, no verdicts, no advice labels).</param>
@@ -287,7 +443,7 @@ index ea1abab..82a18b2 100644
              if (!ShouldLog(entry))
              {
                  continue;
-@@ -3060,6 +3169,7 @@ internal sealed class SimAdvisor
+@@ -3060,6 +3186,7 @@ internal sealed class SimAdvisor
              SendHumanAction("card_play", detail, PlayOf(entry), DrinkOf(entry));
          }
          _historySeen = entries.Count;
@@ -864,7 +1020,7 @@ index ecaeffe..0d8371f 100644
          if (_hint != null && GodotObject.IsInstanceValid(_hint))
          {
 diff --git a/spire-mentor-mod/SimHud.cs b/spire-mentor-mod/SimHud.cs
-index f4dbb45..c13e2ce 100644
+index f4dbb45..7665d23 100644
 --- a/spire-mentor-mod/SimHud.cs
 +++ b/spire-mentor-mod/SimHud.cs
 @@ -153,6 +153,9 @@ internal sealed class SimBestAction
@@ -944,7 +1100,7 @@ index f4dbb45..c13e2ce 100644
                  peek ? null : advice.Plan.ConvertAll(s => s.ToMark()));
              if (peek)
              {
-@@ -915,10 +954,26 @@ internal sealed class SimHud
+@@ -915,10 +954,28 @@ internal sealed class SimHud
          FrameLink.PublishAdvice(advice); // framed, panels inside: keep the frame current
  
          bool hasRanked = advice.Options.Exists(o => o.PWin != null || o.Q != null || o.VisitShare != null);
@@ -952,6 +1108,8 @@ index f4dbb45..c13e2ce 100644
 +        List<SimAdviceOption> unrankedBest = hasRanked ? new List<SimAdviceOption>() : allBest;
 +        bool isCardSelect = _latestDecision?.AdviceFor == NonCombatBridgeProtocol.CardSelectState;
 +        bool isCrystalSphere = _latestDecision?.AdviceFor == NonCombatBridgeProtocol.CrystalSphereState;
++        bool isPotionSwap = _latestDecision?.AdviceFor == PotionSwapAdvice.AdviceFor;
++        bool isCardOffer = _latestDecision?.AdviceFor is NonCombatBridgeProtocol.CardRewardState or NonCombatBridgeProtocol.CardBundleState;
 +        bool isHandConfirm = _latestDecision?.Signature?.StartsWith("handselect:confirm:", StringComparison.Ordinal) == true;
 +        bool hasSelectionAction = !hasRanked && (unrankedBest.Count > 0 || advice.Best?.Action == "skip");
 +        bool hasFallbackNote = !hasRanked && !hasSelectionAction &&
@@ -971,7 +1129,7 @@ index f4dbb45..c13e2ce 100644
                           advice.Pv.Count > 0 || advice.Plan.Count > 0;
          if (!wantPanel || _adviceRows == null || !GodotObject.IsInstanceValid(_adviceRows))
          {
-@@ -955,6 +1010,63 @@ internal sealed class SimHud
+@@ -955,6 +1012,68 @@ internal sealed class SimHud
              _adviceRows.AddChildSafely(BuildEstimateBar(estimate));
          }
  
@@ -1031,15 +1189,20 @@ index f4dbb45..c13e2ce 100644
 +            Label hdr = SmallLabel(L10n.T("Select 1 card:"), new Color(1f, 0.88f, 0.35f));
 +            _adviceRows.AddChildSafely(hdr);
 +        }
++        else if (isPotionSwap)
++        {
++            Label hdr = SmallLabel(L10n.T("Potion swap:"), new Color(1f, 0.88f, 0.35f));
++            _adviceRows.AddChildSafely(hdr);
++        }
 +
          if (SpireMentorModConfig.ShowRankedList && hasRanked)
          {
              // Best first, then the plan in its order, then by share. A move
-@@ -1004,6 +1116,51 @@ internal sealed class SimHud
+@@ -1004,6 +1123,51 @@ internal sealed class SimHud
              {
                  _adviceRows.AddChildSafely(SmallLabel(line, new Color(0.7f, 0.7f, 0.75f)));
              }
-+            if ((isCardSelect || allBest.Count > 1) && !string.IsNullOrWhiteSpace(advice.Note))
++            if ((isCardSelect || isPotionSwap || allBest.Count > 1) && !string.IsNullOrWhiteSpace(advice.Note))
 +            {
 +                Label noteLbl = SmallLabel(advice.Note, new Color(0.72f, 0.76f, 0.82f));
 +                noteLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -1057,7 +1220,7 @@ index f4dbb45..c13e2ce 100644
 +                    Label hdr = SmallLabel(L10n.T("Crystal Sphere:"), new Color(1f, 0.88f, 0.35f));
 +                    _adviceRows.AddChildSafely(hdr);
 +                }
-+                else if (!isCardSelect && unrankedBest.Count == 1)
++                else if (isCardOffer && unrankedBest.Count == 1)
 +                {
 +                    Label hdr = SmallLabel(L10n.T("Select 1 card:"), new Color(1f, 0.88f, 0.35f));
 +                    _adviceRows.AddChildSafely(hdr);
@@ -1087,7 +1250,7 @@ index f4dbb45..c13e2ce 100644
          }
  
          // The turn's plan in words, numbered like the cards' badges. Without a
-@@ -1528,7 +1685,16 @@ internal sealed class SimHud
+@@ -1528,7 +1692,16 @@ internal sealed class SimHud
                  perCard[ci] = o;
              }
          }
@@ -1106,10 +1269,18 @@ index f4dbb45..c13e2ce 100644
              try
              {
 diff --git a/spire-mentor-mod/SimScreenAdvice.cs b/spire-mentor-mod/SimScreenAdvice.cs
-index 5eda98e..b2e5609 100644
+index 5eda98e..26e720a 100644
 --- a/spire-mentor-mod/SimScreenAdvice.cs
 +++ b/spire-mentor-mod/SimScreenAdvice.cs
-@@ -444,6 +444,39 @@ internal static class SimScreenAdvice
+@@ -44,6 +44,7 @@ using MegaCrit.Sts2.Core.Nodes.Events;
+ using MegaCrit.Sts2.Core.Nodes.Events.Custom;
+ using MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere;
+ using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
++using MegaCrit.Sts2.Core.Nodes.Potions;
+ using MegaCrit.Sts2.Core.Nodes.Relics;
+ using MegaCrit.Sts2.Core.Nodes.RestSite;
+ using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
+@@ -444,6 +445,39 @@ internal static class SimScreenAdvice
      private const string TreasureRoomPath =
          "/root/Game/RootSceneContainer/Run/RoomContainer/TreasureRoom";
  
@@ -1149,7 +1320,7 @@ index 5eda98e..b2e5609 100644
      /// <summary>
      /// The chest room. Only the relic pick is a judgement call; opening the
      /// chest and proceeding afterwards are answered here (Local) so autoplay
-@@ -455,7 +488,8 @@ internal static class SimScreenAdvice
+@@ -455,7 +489,8 @@ internal static class SimScreenAdvice
          {
              return null;
          }
@@ -1159,7 +1330,7 @@ index 5eda98e..b2e5609 100644
          if (room == null || !GodotObject.IsInstanceValid(room) || !room.IsVisibleInTree())
          {
              return null;
-@@ -470,10 +504,7 @@ internal static class SimScreenAdvice
+@@ -470,10 +505,7 @@ internal static class SimScreenAdvice
          // the chest animation is done (NTreasureRoom.OpenChest). Since v0.113.0
          // the holders sit in one layout per relic count, all but one hidden,
          // so only IsVisibleInTree says whether a holder is on screen.
@@ -1171,7 +1342,7 @@ index 5eda98e..b2e5609 100644
  
          if (holders.Count == 0)
          {
-@@ -795,67 +826,103 @@ internal static class SimScreenAdvice
+@@ -795,67 +827,103 @@ internal static class SimScreenAdvice
  
          // A look at the minigame on every poll, so divinations_total is the
          // count the screen opened with, not the count when F7 first asks.
@@ -1320,7 +1491,7 @@ index 5eda98e..b2e5609 100644
      /// <summary>How long F7 waits for the advisor before it plays
      /// CrystalSpherePick instead.</summary>
      private const int SphereAskWaitMs = 3000;
-@@ -1047,6 +1114,15 @@ internal static class SimScreenAdvice
+@@ -1047,6 +1115,15 @@ internal static class SimScreenAdvice
          }
      }
  
@@ -1336,7 +1507,7 @@ index 5eda98e..b2e5609 100644
      /// <summary>
      /// The run is over. Not a decision, and deliberately NOT clicked: leaving
      /// the game-over screen is the player's call, and autoplay clicking
-@@ -1082,7 +1158,7 @@ internal static class SimScreenAdvice
+@@ -1082,7 +1159,7 @@ internal static class SimScreenAdvice
              {
                  Note = note,
                  Best = new SimBestAction { Action = "choose", Index = 0, Label = label },
@@ -1345,7 +1516,196 @@ index 5eda98e..b2e5609 100644
              },
              Choose = choose,
          };
-@@ -2528,7 +2604,7 @@ internal static class SimScreenAdvice
+@@ -1730,6 +1807,10 @@ internal static class SimScreenAdvice
+             ShownCardRewards.Add(_openedCardReward);
+             _openedCardReward = null;
+         }
++        else
++        {
++            MarkMatchingCardRewardShown(holders);
++        }
+ 
+         var cards = new List<Dictionary<string, object?>>();
+         var labels = new List<string>();
+@@ -2034,16 +2115,21 @@ internal static class SimScreenAdvice
+     private static SimScreenDecision? DescribeRewards(NRewardsScreen screen)
+     {
+         List<NRewardButton> buttons = ClaimableRewards(screen);
+-        // Everything claimable is taken: a potion the full belt blocks is the
+-        // one real question left on this screen -- for an advisor that can
+-        // answer it (PotionSwapAdvice). Otherwise, as before, proceed past it.
+-        if (buttons.Count == 0)
+-        {
+-            SimScreenDecision? swap = DescribePotionSwap(screen);
+-            if (swap != null)
+-            {
+-                return swap;
+-            }
++        // In attended human Advisor mode (Hints / Coach), show full-belt
++        // potion_swap advice right away even while cards, gold, or ordinary
++        // relics remain unclaimed (and after skipping cards), deferring only
++        // to relics that change potion slots or block procurement (Potion
++        // Belt, Sozu, etc.). Autoplay / Autobattle / unattended runs still
++        // claim all claimable loot first.
++        bool humanAdvisor = !SimRuntime.AdvisorAutoplayArmed &&
++                            !SimAdvisor.Instance.AutobattleOn &&
++                            !SimConfig.Instance.AdvisorAutoplay;
++        int blockingRelics = buttons.Count(b =>
++            b.Reward is RelicReward rr && PotionSwapAdvice.RelicBlocksSwap(rr.Relic?.Id.Entry));
++        SimScreenDecision? swap = DescribePotionSwap(screen, buttons.Count, blockingRelics, humanAdvisor);
++        if (swap != null)
++        {
++            return swap;
+         }
+         NProceedButton? proceed = UiHelper.FindFirst<NProceedButton>(screen);
+         if (buttons.Count == 0 && (proceed == null || !proceed.IsEnabled))
+@@ -2107,9 +2193,13 @@ internal static class SimScreenAdvice
+     /// from 0. Null when the advisor does not advertise
+     /// <c>capabilities.potion_swap</c>, or no such potion is left.
+     /// </summary>
+-    private static SimScreenDecision? DescribePotionSwap(NRewardsScreen screen)
++    private static SimScreenDecision? DescribePotionSwap(
++        NRewardsScreen screen,
++        int claimableCount,
++        int blockingRelicCount,
++        bool humanAdvisor)
+     {
+-        int capability = SimAdvisor.AdvisorPotionSwapCapability;
++        int capability = SimAdvisor.EffectivePotionSwapCapability;
+         RunState? runState = RunManager.Instance.DebugOnlyGetState();
+         Player? me = LocalContext.GetMe(runState);
+         if (me == null)
+@@ -2117,7 +2207,7 @@ internal static class SimScreenAdvice
+             return null;
+         }
+         List<NRewardButton> blocked = FullBeltPotionRewards(screen, me);
+-        if (!PotionSwapAdvice.ShouldAsk(0, blocked.Count, capability))
++        if (!PotionSwapAdvice.ShouldAskNow(claimableCount, blockingRelicCount, blocked.Count, capability, humanAdvisor))
+         {
+             return null;
+         }
+@@ -2161,22 +2251,117 @@ internal static class SimScreenAdvice
+             ["options"] = options,
+         };
+         SimStateExtractor.ApplyEnvelope(state, runState, me);
++        // Option 0 is decline (no ring on the belt); option k+1 discards top-bar
++        // potion slot k so SimHighlights can ring the exact potion to replace.
++        var optionNodes = new List<Control?>(labels.Count) { null };
++        List<NPotionHolder> potionHolders = TopBarPotionHolders();
++        for (int slot = 0; slot < belt.Count; slot++)
++        {
++            optionNodes.Add(slot < potionHolders.Count ? potionHolders[slot] : null);
++        }
++        int relicCount = me.Relics?.Count ?? 0;
++        int deckCount = me.Deck?.Cards?.Count ?? 0;
+         return new SimScreenDecision
+         {
+             AdviceFor = PotionSwapAdvice.AdviceFor,
+             State = state,
+             OptionCount = labels.Count,
+             OptionLabels = labels,
++            OptionNodes = optionNodes,
+             Screen = screen,
+             ScreenName = nameof(NRewardsScreen) + " (potion swap)",
+-            // The reward and the belt: a discard by hand, or the next blocked
+-            // potion, is a new question on the same node.
++            // Include belt + relic/deck counts so claiming a relic (e.g. Sacred
++            // Bark) or taking a card refreshes the swap evaluation cleanly.
+             Signature = $"potion_swap:{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(button.Reward)}:" +
+-                        string.Join(",", belt),
++                        $"{string.Join(",", belt)}:r={relicCount}:d={deckCount}",
+             Choose = index => ChoosePotionSwap(screen, button, index, belt.Count),
+         };
+     }
+ 
++    private static List<NPotionHolder> TopBarPotionHolders()
++    {
++        try
++        {
++            NPotionContainer? container = SimTopBarLayout.TopBar()?.PotionContainer;
++            if (container == null || !GodotObject.IsInstanceValid(container))
++            {
++                return new List<NPotionHolder>();
++            }
++            return UiHelper.FindAll<NPotionHolder>(container);
++        }
++        catch (Exception)
++        {
++            return new List<NPotionHolder>();
++        }
++    }
++
++    /// <summary>
++    /// Called from <see cref="CardRewardOpenedPatch"/> when the local player
++    /// clicks a post-combat <see cref="CardReward"/> directly (not via AI
++    /// takeover). Recording it immediately in <see cref="ShownCardRewards"/>
++    /// ensures that even a quick manual Skip (before the next screen poll)
++    /// marks the card reward as already seen so <c>potion_swap</c> and
++    /// autobattle do not stall behind it.
++    /// </summary>
++    public static void NoteOpenedCardReward(CardReward reward)
++    {
++        _openedCardReward = reward;
++        ShownCardRewards.Add(reward);
++    }
++
++    /// <summary>
++    /// Belt-and-suspenders fallback when <see cref="CardRewardOpenedPatch"/>
++    /// did not fire: match the active card-reward screen's offered cards
++    /// against any underlying <see cref="NRewardsScreen"/>'s <see cref="CardReward"/>
++    /// buttons and record the matching reward in <see cref="ShownCardRewards"/>.
++    /// </summary>
++    private static void MarkMatchingCardRewardShown(List<NGridCardHolder> holders)
++    {
++        try
++        {
++            NOverlayStack? overlays = NOverlayStack.Instance;
++            if (overlays == null || !GodotObject.IsInstanceValid(overlays) || holders.Count == 0)
++            {
++                return;
++            }
++            var shownCards = new HashSet<CardModel>(ReferenceEqualityComparer.Instance);
++            foreach (NGridCardHolder h in holders)
++            {
++                if (h.CardModel != null)
++                {
++                    shownCards.Add(h.CardModel);
++                }
++            }
++            if (shownCards.Count == 0)
++            {
++                return;
++            }
++            foreach (NRewardsScreen rewardsScreen in UiHelper.FindAll<NRewardsScreen>(overlays))
++            {
++                if (!GodotObject.IsInstanceValid(rewardsScreen))
++                {
++                    continue;
++                }
++                foreach (NRewardButton btn in UiHelper.FindAll<NRewardButton>(rewardsScreen))
++                {
++                    if (!GodotObject.IsInstanceValid(btn) || btn.Reward is not CardReward cr)
++                    {
++                        continue;
++                    }
++                    if (cr.Cards.Any(c => shownCards.Contains(c)))
++                    {
++                        ShownCardRewards.Add(cr);
++                        return;
++                    }
++                }
++            }
++        }
++        catch (Exception)
++        {
++            // Fallback only.
++        }
++    }
++
+     /// <summary>Full-belt potion rewards still on the screen that we have not
+     /// declined (SimPotionRules.BlockedOnlyByFullBelt: Sozu-refused ones stay
+     /// hidden, no discard helps there).</summary>
+@@ -2528,7 +2713,7 @@ internal static class SimScreenAdvice
          if (canConfirm && !CardSelectRules.HandOffersMorePicks(selected, maxSelect, holders.Count))
          {
              string label = selected == 1 ? "confirm" : $"confirm ({selected} cards)";
@@ -1354,7 +1714,7 @@ index 5eda98e..b2e5609 100644
                  NonCombatBridgeProtocol.CardSelectState, hand, "NPlayerHand",
                  selected == 1 ? L10n.T("hand select: confirm") : L10n.F("hand select: confirm ({0} cards)", selected), label,
                  _ =>
-@@ -2541,6 +2617,9 @@ internal static class SimScreenAdvice
+@@ -2541,6 +2726,9 @@ internal static class SimScreenAdvice
                      return true;
                  },
                  signature: $"handselect:confirm:{selected}");
@@ -1364,7 +1724,7 @@ index 5eda98e..b2e5609 100644
          }
  
          if (holders.Count == 0)
-@@ -2604,6 +2683,8 @@ internal static class SimScreenAdvice
+@@ -2604,6 +2792,8 @@ internal static class SimScreenAdvice
              State = state,
              OptionCount = holders.Count,
              OptionLabels = labels,
@@ -1373,7 +1733,7 @@ index 5eda98e..b2e5609 100644
              Screen = hand,
              ScreenName = "NPlayerHand",
              // `index == OptionCount` is the takeover's SKIP leg (SimAdvisor).
-@@ -2988,10 +3069,12 @@ internal static class SimScreenAdvice
+@@ -2988,10 +3178,12 @@ internal static class SimScreenAdvice
              State = state,
              OptionCount = holders.Count,
              OptionLabels = labels,
@@ -1675,10 +2035,10 @@ index 4165af4..88020fe 100644
      /// Whether the node implements the game's IPoolable (only NCard and
      /// NGridCardHolder do, v0.107.1). Checked by name to keep this file free of
 diff --git a/spire-mentor-mod/ZhText.Hud.cs b/spire-mentor-mod/ZhText.Hud.cs
-index 60f840b..b813a29 100644
+index 60f840b..6f22206 100644
 --- a/spire-mentor-mod/ZhText.Hud.cs
 +++ b/spire-mentor-mod/ZhText.Hud.cs
-@@ -221,5 +221,18 @@ internal static partial class ZhText
+@@ -221,5 +221,19 @@ internal static partial class ZhText
          ("▴ show fewer", "▴ 收起"),
          ("… {0} more ▾", "… 还有 {0} 项 ▾"),
          ("{0} HP", "{0} 生命"),
@@ -1690,6 +2050,7 @@ index 60f840b..b813a29 100644
 +        ("Pick highlighted cards, then click Confirm", "依次点击高亮卡牌，选完后点确认"),
 +        ("Select 1 card:", "单选建议（选 1 张）："),
 +        ("Crystal Sphere:", "水晶球建议："),
++        ("Potion swap:", "药水替换建议："),
 +        ("Big 3x3 · dig ({0},{1})", "大格(3×3) · 挖 ({0},{1})"),
 +        ("crystal sphere: divinations spent — proceed", "水晶球：占卜已结束，点击继续"),
 +        ("crystal sphere: {0} (offline 3x3 block order)", "水晶球：{0}（离线 3×3 顺序）"),
@@ -1709,10 +2070,39 @@ index 42f59ce..86d7629 100644
    </ItemGroup>
  </Project>
 diff --git a/spire-mentor-mod/tests/unit/Program.cs b/spire-mentor-mod/tests/unit/Program.cs
-index 38a9046..8ca97e3 100644
+index 38a9046..fd9b205 100644
 --- a/spire-mentor-mod/tests/unit/Program.cs
 +++ b/spire-mentor-mod/tests/unit/Program.cs
-@@ -1337,6 +1337,17 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+@@ -1277,6 +1277,28 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+     Check("swap ask: older advisor keeps today's loot screen", PotionSwapAdvice.ShouldAsk(0, 1, 0).ToString(), "False");
+     Check("swap ask: nothing blocked", PotionSwapAdvice.ShouldAsk(0, 0, 1).ToString(), "False");
+ 
++    Check("swap relic blocks: Potion Belt", PotionSwapAdvice.RelicBlocksSwap("POTION_BELT").ToString(), "True");
++    Check("swap relic blocks: prefixed Sozu", PotionSwapAdvice.RelicBlocksSwap("RELIC.SOZU").ToString(), "True");
++    Check("swap relic blocks: Phial Holster", PotionSwapAdvice.RelicBlocksSwap("phial_holster").ToString(), "True");
++    Check("swap relic blocks: Alchemical Coffer", PotionSwapAdvice.RelicBlocksSwap("ALCHEMICAL_COFFER").ToString(), "True");
++    Check("swap relic blocks: ordinary relic", PotionSwapAdvice.RelicBlocksSwap("ANCHOR").ToString(), "False");
++    Check("swap relic blocks: null/blank", PotionSwapAdvice.RelicBlocksSwap(null).ToString(), "False");
++
++    Check("swap ask now: human sees swap with unclaimed cards/gold",
++        PotionSwapAdvice.ShouldAskNow(claimableCount: 2, blockingRelicCount: 0, blockedCount: 1, capability: 1, humanAdvisor: true).ToString(), "True");
++    Check("swap ask now: human defers to unclaimed Potion Belt / Sozu",
++        PotionSwapAdvice.ShouldAskNow(claimableCount: 2, blockingRelicCount: 1, blockedCount: 1, capability: 1, humanAdvisor: true).ToString(), "False");
++    Check("swap ask now: human sees swap after skipping cards",
++        PotionSwapAdvice.ShouldAskNow(claimableCount: 0, blockingRelicCount: 0, blockedCount: 1, capability: 1, humanAdvisor: true).ToString(), "True");
++    Check("swap ask now: autoplay still claims cards/gold first",
++        PotionSwapAdvice.ShouldAskNow(claimableCount: 2, blockingRelicCount: 0, blockedCount: 1, capability: 1, humanAdvisor: false).ToString(), "False");
++    Check("swap ask now: autoplay asks once claimable loot is gone",
++        PotionSwapAdvice.ShouldAskNow(claimableCount: 0, blockingRelicCount: 0, blockedCount: 1, capability: 1, humanAdvisor: false).ToString(), "True");
++    Check("swap ask now: older advisor stays off",
++        PotionSwapAdvice.ShouldAskNow(claimableCount: 2, blockingRelicCount: 0, blockedCount: 1, capability: 0, humanAdvisor: true).ToString(), "False");
++    Check("swap ask now: nothing blocked stays off",
++        PotionSwapAdvice.ShouldAskNow(claimableCount: 0, blockingRelicCount: 0, blockedCount: 0, capability: 1, humanAdvisor: true).ToString(), "False");
++
+     var belt = new List<string?> { "FIRE_POTION", "BLOCK_POTION", "FIRE_POTION" };
+     Check("swap labels: decline, then the autopilot's discard labels",
+         string.Join("|", PotionSwapAdvice.Labels(belt)), "decline|discard FIRE_POTION|discard BLOCK_POTION|discard FIRE_POTION");
+@@ -1337,6 +1359,17 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
      };
      Check("marks: card reward pick + skip alt", Show(AdviceMarks.Build(rewardMarks, null)), "ScreenOption1:Best#1 Skip0:Alt");
  
@@ -1730,7 +2120,7 @@ index 38a9046..8ca97e3 100644
      // Search: a Q within the band is as good as the pick.
      var qs = new List<MarkOption>
      {
-@@ -1526,6 +1537,22 @@ CoachL10nTests.Run(Check);
+@@ -1526,6 +1559,22 @@ CoachL10nTests.Run(Check);
  AutopilotAttachTests.Run(Check);
  AgentHeartbeatTests.Run(Check);
  
