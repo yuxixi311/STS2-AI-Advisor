@@ -122,11 +122,15 @@ trap cleanup EXIT
 download_asset() {
     local asset="$1"
     local out="$2"
+    local url="https://github.com/${REPO}/releases/download/${RELEASE_TAG}/${asset}"
+    if curl -fL --retry 2 "$url" -o "$out"; then
+        return 0
+    fi
     if command -v gh >/dev/null 2>&1; then
         gh release download "$RELEASE_TAG" --repo "$REPO" --pattern "$asset" --dir "$(dirname "$out")" --clobber
-    else
-        curl -fL "https://github.com/${REPO}/releases/download/${RELEASE_TAG}/${asset}" -o "$out"
+        return $?
     fi
+    return 1
 }
 
 EXTRACT_DIR="$TMPDIR/extracted"

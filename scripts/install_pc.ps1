@@ -91,17 +91,26 @@ try {
             $resolvedZip = $localRelease
         } else {
             $resolvedZip = Join-Path $tempDir $AssetName
-            $gh = Get-Command gh -ErrorAction SilentlyContinue
-            if ($gh) {
-                Write-Host "[2/5] Downloading $AssetName from GitHub Release $Repo@$ReleaseTag via gh CLI..." -ForegroundColor Yellow
-                & gh release download $ReleaseTag --repo $Repo --pattern $AssetName --dir $tempDir --clobber
-                if ($LASTEXITCODE -ne 0) {
-                    throw "gh release download failed (if this is a private repo, run 'gh auth login' first)."
-                }
-            } else {
-                $url = "https://github.com/$Repo/releases/download/$ReleaseTag/$AssetName"
+            $url = "https://github.com/$Repo/releases/download/$ReleaseTag/$AssetName"
+            $downloaded = $false
+            try {
                 Write-Host "[2/5] Downloading $url ..." -ForegroundColor Yellow
                 Invoke-WebRequest -Uri $url -OutFile $resolvedZip -UseBasicParsing
+                $downloaded = (Test-Path $resolvedZip) -and ((Get-Item $resolvedZip).Length -gt 0)
+            } catch {
+                Write-Host "    Direct HTTPS download failed ($($_.Exception.Message)); trying gh CLI fallback..." -ForegroundColor DarkYellow
+            }
+            if (-not $downloaded) {
+                $gh = Get-Command gh -ErrorAction SilentlyContinue
+                if ($gh) {
+                    Write-Host "[2/5] Downloading $AssetName from GitHub Release $Repo@$ReleaseTag via gh CLI..." -ForegroundColor Yellow
+                    & gh release download $ReleaseTag --repo $Repo --pattern $AssetName --dir $tempDir --clobber
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "Download failed via both HTTPS and gh CLI. Check your network connection (or run 'gh auth login' for a private fork)."
+                    }
+                } else {
+                    throw "Direct HTTPS download failed from $url. Check your network/proxy or pass -ZipPath to install from a local zip."
+                }
             }
         }
     }

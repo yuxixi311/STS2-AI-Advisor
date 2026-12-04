@@ -106,17 +106,26 @@ New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
 
 try {
     $zipPath = Join-Path $tempDir $assetName
-    $gh = Get-Command gh -ErrorAction SilentlyContinue
-    if ($gh) {
-        Write-Host "[2/4] Downloading fast binary pack $assetName from $Repo@$ReleaseTag via gh CLI..." -ForegroundColor Yellow
-        & gh release download $ReleaseTag --repo $Repo --pattern $assetName --dir $tempDir --clobber
-        if ($LASTEXITCODE -ne 0) {
-            throw "gh release download failed (run 'gh auth login' if this is a private repo)."
-        }
-    } else {
-        $url = "https://github.com/$Repo/releases/download/$ReleaseTag/$assetName"
-        Write-Host "[2/4] Downloading $url ..." -ForegroundColor Yellow
+    $url = "https://github.com/$Repo/releases/download/$ReleaseTag/$assetName"
+    $downloaded = $false
+    try {
+        Write-Host "[2/4] Downloading fast update pack $url ..." -ForegroundColor Yellow
         Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
+        $downloaded = (Test-Path $zipPath) -and ((Get-Item $zipPath).Length -gt 0)
+    } catch {
+        Write-Host "    Direct HTTPS download failed ($($_.Exception.Message)); trying gh CLI fallback..." -ForegroundColor DarkYellow
+    }
+    if (-not $downloaded) {
+        $gh = Get-Command gh -ErrorAction SilentlyContinue
+        if ($gh) {
+            Write-Host "[2/4] Downloading $assetName from $Repo@$ReleaseTag via gh CLI..." -ForegroundColor Yellow
+            & gh release download $ReleaseTag --repo $Repo --pattern $assetName --dir $tempDir --clobber
+            if ($LASTEXITCODE -ne 0) {
+                throw "Download failed via both HTTPS and gh CLI. Check your network connection (or run 'gh auth login' for a private fork)."
+            }
+        } else {
+            throw "Direct HTTPS download failed from $url. Check your network connection or download manually from GitHub Releases."
+        }
     }
 
     Write-Host "[3/4] Applying binary update (preserving models & SpireMentor.conf)..." -ForegroundColor Yellow
