@@ -1,10 +1,10 @@
-﻿<#
+<#
 .SYNOPSIS
     Fast one-command updater for an already-installed STS2-AI-Advisor on Windows.
 .DESCRIPTION
     Auto-detects Slay the Spire 2, checks that the game is closed, preserves SpireMentor.conf,
     and updates ONLY the lightweight binary hotfix bundle (~11 MB: SpireMentor.dll + SimAdvisor.exe)
-    when the neural net models are already present — or automatically falls back to the full bundle
+    when the neural net models are already present -- or automatically falls back to the full bundle
     (~143 MB) if -Full is specified or model files are missing. Runs --smoke to verify SMOKE OK.
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\update_pc.ps1
@@ -89,9 +89,9 @@ $modelsPresent = (Test-Path (Join-Path $dstMod "SimAdvisor\data\e2e\allchar_e2e_
 
 if ($Full -or -not $modelsPresent) {
     if (-not $Full) {
-        Write-Host "[2/4] Existing model pack incomplete or missing — delegating to full installer..." -ForegroundColor Yellow
+        Write-Host "[2/4] Existing model pack incomplete or missing -- delegating to full installer..." -ForegroundColor Yellow
     } else {
-        Write-Host "[2/4] Full update requested (binaries + models) — delegating to install_pc.ps1..." -ForegroundColor Yellow
+        Write-Host "[2/4] Full update requested (binaries + models) -- delegating to install_pc.ps1..." -ForegroundColor Yellow
     }
     $localInstall = if ($PSScriptRoot) { Join-Path $PSScriptRoot "install_pc.ps1" } else { $null }
     if ($localInstall -and (Test-Path $localInstall)) {
