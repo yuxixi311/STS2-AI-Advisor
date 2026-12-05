@@ -153,8 +153,12 @@ try {
     $legacyCmd = Join-Path $dstMod "SimAdvisor.cmd"
     if (Test-Path $legacyCmd) { Remove-Item -Force $legacyCmd }
 
+    $allowedJson = @(
+        (Join-Path $dstMod "SpireMentor.json"),
+        (Join-Path $dstMod "version.json")
+    )
     $strayJson = @(Get-ChildItem $dstMod -Recurse -File -Filter "*.json" |
-        Where-Object { $_.FullName -ne (Join-Path $dstMod "SpireMentor.json") })
+        Where-Object { $allowedJson -notcontains $_.FullName })
     if ($strayJson.Count -gt 0) {
         throw ("Stray .json files found under mods\SpireMentor (STS2 treats every .json as a mod manifest): " +
             (($strayJson | ForEach-Object FullName) -join ", "))

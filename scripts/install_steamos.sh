@@ -213,8 +213,8 @@ if [[ -n "$SAVED_CONF" ]]; then
     echo "    Preserved existing SpireMentor.conf"
 fi
 
-# Verify zero stray .json files
-STRAY_JSON="$(find "$DST_MOD" -type f -name '*.json' ! -path "$DST_MOD/SpireMentor.json" || true)"
+# Verify zero stray .json files (SpireMentor.json manifest + optional version.json updater metadata)
+STRAY_JSON="$(find "$DST_MOD" -type f -name '*.json' ! -path "$DST_MOD/SpireMentor.json" ! -path "$DST_MOD/version.json" || true)"
 if [[ -n "$STRAY_JSON" ]]; then
     echo "ERROR: Stray .json files detected under $DST_MOD:" >&2
     echo "$STRAY_JSON" >&2

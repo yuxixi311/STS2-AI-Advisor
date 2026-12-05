@@ -159,6 +159,13 @@ Write-Host "      Built $binZipPath ($binSizeMB MB, sha256=$binHash)" -Foregroun
 $shaFile = Join-Path $relDir "SHA256SUMS-win64.txt"
 [System.IO.File]::WriteAllText($shaFile, "$hash  $zipName`n$binHash  $binZipName`n", (New-Object System.Text.UTF8Encoding($false)))
 
+$syncScript = Join-Path $PSScriptRoot "sync_version_json.py"
+$repoVersionJson = Join-Path $root "version.json"
+if ((Test-Path $syncScript) -and (Test-Path $repoVersionJson)) {
+    & $py $syncScript --manifest $repoVersionJson --win64-zip $zipPath --win64-bin-zip $binZipPath
+    if ($LASTEXITCODE -ne 0) { throw "sync_version_json.py failed" }
+}
+
 if ($DeployLocal) {
     Write-Host "[5/5] Deploying to local STS2 installation ($LocalGameDir) and running in-place --smoke..." -ForegroundColor Yellow
     $dstMod = Join-Path $LocalGameDir "mods\SpireMentor"
