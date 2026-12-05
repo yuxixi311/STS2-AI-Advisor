@@ -24,7 +24,7 @@ index f996ede..f5c4467 100644
              int? ally = planned ? step.Step.AllyIndex ?? o.AllyIndex : o.AllyIndex;
              marks.Add(new Mark(kind, key, tier, markOrder, target, ally, o.Label, o.Share, o.Q));
 diff --git a/spire-mentor-mod/MainFile.cs b/spire-mentor-mod/MainFile.cs
-index e88f128..20f93e6 100644
+index e88f128..dcfafdd 100644
 --- a/spire-mentor-mod/MainFile.cs
 +++ b/spire-mentor-mod/MainFile.cs
 @@ -79,6 +79,7 @@ public static class MainFile
@@ -35,15 +35,18 @@ index e88f128..20f93e6 100644
              SimReduceEffects.Install(_patcher);
              try
              {
-@@ -166,6 +167,7 @@ public static class MainFile
+@@ -166,8 +167,10 @@ public static class MainFile
  
          TaskHelper.RunSafely(SimVfxCap.InstallWhenReadyAsync());
          TaskHelper.RunSafely(SimHotkeys.InstallWhenReadyAsync());
 +        TaskHelper.RunSafely(SimGamepad.InstallWhenReadyAsync());
          TaskHelper.RunSafely(SimToolbar.Instance.InstallWhenReadyAsync());
          TaskHelper.RunSafely(SimHelp.ShowBootHintWhenReadyAsync());
++        SimUpdater.Instance.StartBackgroundCheck();
  
-@@ -533,6 +535,38 @@ public static class RestOptionSelectedPatch
+         SimAdvisor.Instance.Prime();
+         TaskHelper.RunSafely(InstallAdvisorHooksWhenReadyAsync());
+@@ -533,6 +536,38 @@ public static class RestOptionSelectedPatch
      }
  }
  
@@ -1939,6 +1942,58 @@ index 757d743..a12e64e 100644
          }
          catch (Exception ex)
          {
+diff --git a/spire-mentor-mod/SimToolbar.cs b/spire-mentor-mod/SimToolbar.cs
+index 88bfcc1..cd8ddb1 100644
+--- a/spire-mentor-mod/SimToolbar.cs
++++ b/spire-mentor-mod/SimToolbar.cs
+@@ -94,6 +94,7 @@ internal sealed class SimToolbar
+     private CanvasLayer? _layer;
+     private HBoxContainer? _row;
+     private Button? _badge;
++    private Button? _updatePill;
+     private Button? _partnerGo;
+     private Button? _stop;
+     private Panel? _aiFrame;
+@@ -413,6 +414,15 @@ internal sealed class SimToolbar
+         _exitFullscreen.Visible = false;
+         row.AddChild(_exitFullscreen);
+ 
++        // In-game update pill: shown beside the badge only when a newer build
++        // or AI model is available on GitHub (SimUpdater).
++        _updatePill = SimUiKit.MakeButton(L10n.T("⬆ Update available"),
++            L10n.T("A newer version of STS2-AI-Advisor is ready: click to view details and update in one click"),
++            SimUpdater.Instance.OpenPanel, SetHint);
++        SimUiKit.SetLit(_updatePill, CoachColor);
++        _updatePill.Visible = false;
++        row.AddChild(_updatePill);
++
+         // The drag handle: a Stop region of its own, so the badge keeps plain
+         // click semantics.
+         Label grip = SimUiKit.SmallLabel("⠿", new Color(0.85f, 0.88f, 0.95f), 18);
+@@ -553,6 +563,7 @@ internal sealed class SimToolbar
+                 new(L10n.T("HUD  (F4)"), L10n.T("Show / hide the advice HUD (F4)"), SimActions.ToggleHud),
+                 new(L10n.T("Help  (F1)"), L10n.T("What everything does (F1)"), SimActions.ToggleHelp),
+                 new(L10n.T("Settings"), L10n.T("Mod settings -- works mid-run (the main-menu page is run-locked)"), SimSettingsPanel.Instance.Toggle),
++                new(L10n.T("Check for updates"), L10n.T("Check GitHub for a newer build or AI model and update in one click"), () => SimUpdater.Instance.OpenPanelAndCheck(forceCheck: true)),
+                 new(L10n.T("Report a bug  (Ctrl+Shift+B)"), L10n.T("Send this position and the logs to the developers, with a note on what went wrong"), SimActions.ReportBug),
+                 // The panels in their own window around the game (the
+                 // Spire Mentor frame; SimFrameLauncher): starts it, or,
+@@ -902,6 +913,15 @@ internal sealed class SimToolbar
+         {
+             RefreshPartnerGo(_partnerGo!);
+         }
++        if (Valid(_updatePill))
++        {
++            bool showUpdate = !hidden && SimUpdater.Instance.HasPendingBanner;
++            SetVisible(_updatePill!, showUpdate);
++            if (showUpdate)
++            {
++                SetText(_updatePill!, SimUpdater.Instance.PillText);
++            }
++        }
+ 
+         bool open = _expanded && !hidden;
+         if (Valid(_popover))
 diff --git a/spire-mentor-mod/SimVfxCap.cs b/spire-mentor-mod/SimVfxCap.cs
 index 4165af4..88020fe 100644
 --- a/spire-mentor-mod/SimVfxCap.cs
@@ -2035,10 +2090,10 @@ index 4165af4..88020fe 100644
      /// Whether the node implements the game's IPoolable (only NCard and
      /// NGridCardHolder do, v0.107.1). Checked by name to keep this file free of
 diff --git a/spire-mentor-mod/ZhText.Hud.cs b/spire-mentor-mod/ZhText.Hud.cs
-index 60f840b..6f22206 100644
+index 60f840b..d9a8e97 100644
 --- a/spire-mentor-mod/ZhText.Hud.cs
 +++ b/spire-mentor-mod/ZhText.Hud.cs
-@@ -221,5 +221,19 @@ internal static partial class ZhText
+@@ -221,5 +221,70 @@ internal static partial class ZhText
          ("▴ show fewer", "▴ 收起"),
          ("… {0} more ▾", "… 还有 {0} 项 ▾"),
          ("{0} HP", "{0} 生命"),
@@ -2056,21 +2111,73 @@ index 60f840b..6f22206 100644
 +        ("crystal sphere: {0} (offline 3x3 block order)", "水晶球：{0}（离线 3×3 顺序）"),
 +        ("confirm", "确认"),
 +        ("Wait for teammate: {0}", "等队友「{0}」"),
++        ("⬆ Update available", "⬆ 有新版本"),
++        ("A newer version of STS2-AI-Advisor is ready: click to view details and update in one click", "STS2-AI-Advisor 有新版本可用：点击查看更新内容并一键更新"),
++        ("Check for updates", "检查更新"),
++        ("Check GitHub for a newer build or AI model and update in one click", "检查 GitHub 是否有新版本或新 AI 模型，并支持游戏内一键更新"),
++        ("✓ Restart to finish", "✓ 重启游戏生效"),
++        ("⬇ Updating {0}%", "⬇ 更新中 {0}%"),
++        ("⬇ Updating…", "⬇ 更新中…"),
++        ("Checking for updates…", "正在检查更新…"),
++        ("Could not reach GitHub right now. Check your network or click Open GitHub.", "暂时无法连接 GitHub，请检查网络或点击「打开 GitHub」。"),
++        ("Already up to date ({0}).", "当前已是最新版本（{0}）。"),
++        ("Update check failed: {0}", "检查更新失败：{0}"),
++        ("Preparing download…", "准备下载…"),
++        ("Could not locate mods/SpireMentor directory. Please use Copy update command.", "未能定位 mods/SpireMentor 目录，请使用「复制更新命令」手动更新。"),
++        ("No automatic package for this platform. Please click Open GitHub or Copy update command.", "当前平台暂无自动更新包，请点击「打开 GitHub」或「复制更新命令」。"),
++        ("No write permission to the game folder. Please click Copy update command and run it as administrator.", "游戏目录缺少写入权限，请点击「复制更新命令」并在管理员终端中执行。"),
++        ("Connecting to GitHub release…", "正在连接 GitHub Release…"),
++        ("Downloading update: {0}% ({1} / {2} MB)…", "正在下载更新：{0}%（{1} / {2} MB）…"),
++        ("Downloading update: {0} MB…", "正在下载更新：{0} MB…"),
++        ("Verifying package integrity (SHA-256)…", "正在校验安装包完整性（SHA-256）…"),
++        ("Download integrity check (SHA-256) failed. Please retry or use Copy update command.", "下载文件 SHA-256 校验失败，请重试或使用「复制更新命令」。"),
++        ("Extracting update files…", "正在解压更新文件…"),
++        ("Update archive is missing SpireMentor.dll. Aborted safely.", "更新包缺少 SpireMentor.dll，已安全中止。"),
++        ("Applying update — closing game and restarting…", "正在应用更新——即将关闭游戏并自动重启…"),
++        ("Installing files in place…", "正在覆盖安装新版本文件…"),
++        ("Update installed! Restart Slay the Spire 2 to load the new version.", "更新已安装完成！重启《杀戮尖塔 2》即可加载新版本。"),
++        ("Update failed: {0}", "更新失败：{0}"),
++        ("Spire Mentor Update", "Spire Mentor 更新"),
++        ("Update now", "立即更新"),
++        ("Copy command", "复制更新命令"),
++        ("Open GitHub", "打开 GitHub"),
++        ("Later", "稍后提醒"),
++        ("Close", "关闭"),
++        ("Update Complete", "更新完成"),
++        ("New version installed (your SpireMentor.conf was kept).", "新版本已安装完成（已自动保留你的 SpireMentor.conf 配置）。"),
++        ("Click Quit Game below, then launch Slay the Spire 2 again to use the new version.", "点击下方「退出游戏」，再重新启动《杀戮尖塔 2》即可使用新版本。"),
++        ("Quit game", "退出游戏"),
++        ("Spire Mentor Update Available", "Spire Mentor 发现新版本"),
++        ("includes new AI model", "含新 AI 模型"),
++        ("full bundle", "完整包"),
++        ("fast hotfix", "轻量热修"),
++        ("Current: {0}  →  Latest: {1}  ({2}{3})", "当前版本：{0}  →  最新版本：{1}（{2}{3}）"),
++        ("A newer version of STS2-AI-Advisor is available.", "检测到新版 STS2-AI-Advisor 可供更新。"),
++        ("Note: you are currently in a run. One-click update will close and restart the game (safe to update from main menu or between rooms).", "提示：你当前正处于对局中。一键更新会自动关闭并重启游戏（建议在主菜单或房间切换后再点更新）。"),
++        ("Updating…", "更新中…"),
++        ("Download & Restart", "一键下载并重启更新"),
++        ("Download & Install", "一键下载并安装"),
++        ("Current build: {0}", "当前版本：{0}"),
++        ("Checking GitHub for the latest build and AI models…", "正在从 GitHub 检查最新版本与 AI 模型…"),
++        ("You can re-check anytime from More › Panels › Check for updates.", "随时可在「更多 › 面板 ▾ › 检查更新」中再次检查。"),
++        ("Check again", "重新检查"),
++        ("Update command copied to clipboard!", "更新命令已复制到剪贴板！"),
      };
  }
 diff --git a/spire-mentor-mod/tests/unit/ModUnitTests.csproj b/spire-mentor-mod/tests/unit/ModUnitTests.csproj
-index 42f59ce..86d7629 100644
+index 42f59ce..503873d 100644
 --- a/spire-mentor-mod/tests/unit/ModUnitTests.csproj
 +++ b/spire-mentor-mod/tests/unit/ModUnitTests.csproj
-@@ -57,5 +57,6 @@
+@@ -57,5 +57,7 @@
      <Compile Include="../../FrameLaunchRules.cs" Link="FrameLaunchRules.cs" />
      <Compile Include="../../AutopilotAttach.cs" Link="AutopilotAttach.cs" />
      <Compile Include="../../AgentHeartbeat.cs" Link="AgentHeartbeat.cs" />
 +    <Compile Include="../../VfxCapRules.cs" Link="VfxCapRules.cs" />
++    <Compile Include="../../UpdateRules.cs" Link="UpdateRules.cs" />
    </ItemGroup>
  </Project>
 diff --git a/spire-mentor-mod/tests/unit/Program.cs b/spire-mentor-mod/tests/unit/Program.cs
-index 38a9046..fd9b205 100644
+index 38a9046..fcc1076 100644
 --- a/spire-mentor-mod/tests/unit/Program.cs
 +++ b/spire-mentor-mod/tests/unit/Program.cs
 @@ -1277,6 +1277,28 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
@@ -2120,7 +2227,7 @@ index 38a9046..fd9b205 100644
      // Search: a Q within the band is as good as the pick.
      var qs = new List<MarkOption>
      {
-@@ -1526,6 +1559,22 @@ CoachL10nTests.Run(Check);
+@@ -1526,6 +1559,79 @@ CoachL10nTests.Run(Check);
  AutopilotAttachTests.Run(Check);
  AgentHeartbeatTests.Run(Check);
  
@@ -2138,6 +2245,63 @@ index 38a9046..fd9b205 100644
 +        VfxCapRules.CanTrimChild(isGameAssembly: true, hasGdScript: true, isPooled: false, ageSeconds: 60.0).ToString(), "False");
 +    Check("vfxcap: pooled IPoolable node never freed",
 +        VfxCapRules.CanTrimChild(isGameAssembly: true, hasGdScript: false, isPooled: true, ageSeconds: 60.0).ToString(), "False");
++}
++
++// UpdateRules: manifest parsing, build/model comparison, asset picking, zip-slip, SHA-256, apply script.
++{
++    string manifestJson = """
++    {
++      "build": "2026.12.05.2",
++      "model_version": "fool-325m-43.33",
++      "game_version": "v0.114.0",
++      "summary_zh": "愚者模型升级至 43.33%",
++      "summary_en": "Fool upgraded to 43.33%",
++      "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
++      "assets": {
++        "win64_bin": { "url": "https://example.invalid/bin.zip", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "size_mb": 34 },
++        "win64_full": { "url": "https://example.invalid/full.zip", "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "size_mb": 143 },
++        "steamos_full": { "url": "https://example.invalid/steamos.zip", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size_mb": 166 }
++      }
++    }
++    """;
++    UpdateManifest? remote = UpdateRules.ParseManifest(manifestJson);
++    Check("updater: parse valid manifest", (remote != null).ToString(), "True");
++    Check("updater: parse invalid manifest returns null", (UpdateRules.ParseManifest("not json") == null).ToString(), "True");
++    Check("updater: build numeric compare 10 > 2", (UpdateRules.CompareBuild("2026.12.05.10", "2026.12.05.2") > 0).ToString(), "True");
++    Check("updater: build equal", UpdateRules.CompareBuild("2026.12.05.2", "2026.12.05.2").ToString(), "0");
++
++    // Up to date when build and model_version match.
++    UpdatePlan? same = UpdateRules.Evaluate(null, "2026.12.05.2", "fool-325m-43.33", remote!, isWindows: true, isLinux: false);
++    Check("updater: already up to date returns null", (same == null).ToString(), "True");
++
++    // Same model_version, newer build -> Windows picks fast win64_bin.
++    UpdatePlan? hotfix = UpdateRules.Evaluate(null, "2026.12.05.1", "fool-325m-43.33", remote!, isWindows: true, isLinux: false);
++    Check("updater: win hotfix picks bin zip", hotfix?.Asset?.Url ?? "", "https://example.invalid/bin.zip");
++    Check("updater: win hotfix isFull=False", (hotfix?.IsFullPackage ?? true).ToString(), "False");
++
++    // Newer model_version -> Windows automatically picks win64_full.
++    UpdatePlan? newModel = UpdateRules.Evaluate(null, "2026.12.05.1", "fool-200m-39.00", remote!, isWindows: true, isLinux: false);
++    Check("updater: win model update picks full zip", newModel?.Asset?.Url ?? "", "https://example.invalid/full.zip");
++    Check("updater: win model update isFull=True", (newModel?.IsFullPackage ?? false).ToString(), "True");
++
++    // Linux / SteamOS picks steamos_full.
++    UpdatePlan? steamDeck = UpdateRules.Evaluate(null, "2026.12.05.1", "fool-325m-43.33", remote!, isWindows: false, isLinux: true);
++    Check("updater: linux picks steamos zip", steamDeck?.Asset?.Url ?? "", "https://example.invalid/steamos.zip");
++
++    // SHA-256 & zip-slip safety.
++    Check("updater: sha256 case-insensitive match",
++        UpdateRules.VerifySha256("0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF", remote!.Win64Bin!.Sha256).ToString(), "True");
++    Check("updater: sha256 mismatch rejected",
++        UpdateRules.VerifySha256("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", remote!.Win64Bin!.Sha256).ToString(), "False");
++    Check("updater: safe zip entry allowed", UpdateRules.IsSafeZipEntry("mods/SpireMentor/SpireMentor.dll").ToString(), "True");
++    Check("updater: zip-slip traversal rejected", UpdateRules.IsSafeZipEntry("../evil.dll").ToString(), "False");
++    Check("updater: zip absolute path rejected", UpdateRules.IsSafeZipEntry("/etc/passwd").ToString(), "False");
++    Check("updater: zip drive path rejected", UpdateRules.IsSafeZipEntry("C:/Windows/win.ini").ToString(), "False");
++
++    // PowerShell apply script preserves SpireMentor.conf and relaunches Steam app 2868840.
++    string ps = UpdateRules.BuildWindowsApplyScript(12345, @"C:\tmp\mods\SpireMentor", @"D:\STS2\mods\SpireMentor", @"C:\tmp\version.json", @"C:\tmp");
++    Check("updater: ps script preserves SpireMentor.conf", ps.Contains("SpireMentor.conf").ToString(), "True");
++    Check("updater: ps script relaunches steam app 2868840", ps.Contains("steam://rungameid/2868840").ToString(), "True");
 +}
 +
  if (OperatingSystem.IsWindows())

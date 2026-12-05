@@ -54,6 +54,7 @@ def main() -> int:
             "mods/SpireMentor/SimAdvisor/SimAdvisor.exe",
         ]
         optional_models = [
+            "mods/SpireMentor/version.json",
             "mods/SpireMentor/SimAdvisor/data/e2e/fool_v0114.e2ew",
         ]
         packed_bin = 0

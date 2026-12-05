@@ -41,6 +41,10 @@ $simDir = New-Item -ItemType Directory -Force -Path (Join-Path $staging "mods\Sp
 Copy-Item $modDll $simDir
 Copy-Item (Join-Path $bridge "SpireMentor.json") $simDir
 Copy-Item (Join-Path $bridge "SpireMentor.conf.template") $simDir
+$versionManifest = Join-Path $root "version.json"
+if (Test-Path $versionManifest) {
+    Copy-Item $versionManifest (Join-Path $simDir "version.json") -Force
+}
 Copy-Item (Join-Path $up "LICENSE") (Join-Path $simDir "LICENSE-SpireMentor.txt")
 Copy-Item (Join-Path $up "NOTICE") (Join-Path $simDir "NOTICE-SpireMentor.txt")
 Copy-Item -Recurse $distAdvisor (Join-Path $simDir "SimAdvisor")
@@ -49,8 +53,12 @@ Copy-Item -Recurse $distAdvisor (Join-Path $simDir "SimAdvisor")
 if (Test-Path (Join-Path $simDir "SimAdvisor.cmd")) {
     Remove-Item -Force (Join-Path $simDir "SimAdvisor.cmd")
 }
+$allowedJson = @(
+    (Join-Path $simDir "SpireMentor.json"),
+    (Join-Path $simDir "version.json")
+)
 $strayJson = @(Get-ChildItem $simDir -Recurse -File -Filter "*.json" |
-    Where-Object { $_.FullName -ne (Join-Path $simDir "SpireMentor.json") })
+    Where-Object { $allowedJson -notcontains $_.FullName })
 if ($strayJson.Count -gt 0) {
     throw ("Stray .json files found: " + (($strayJson | ForEach-Object FullName) -join ", "))
 }
@@ -68,9 +76,9 @@ STS2-AI-Advisor (SpireMentor $VersionTag) — Portable Windows Package
 
 Zero Python, zero GPU required at runtime. Includes native Rust SimAdvisor.exe,
 5 calibrated v0.114.0/v0.113.0/v0.111.0 +probe neural nets (Ironclad 76.3% A10,
-Silent 63.3% A10, Necrobinder 61.0% A10, Fool 39.0% A10), EN/ZH localization,
-Danger-Triggered Survival Search, and cross-platform SpireMentor.dll with
-Steam Deck / Gamepad L3 chord support.
+Silent 63.3% A10, Necrobinder 61.0% A10, Fool 43.3% A10), EN/ZH localization,
+Danger-Triggered Survival Search, in-game update notifications & one-click
+updater, and cross-platform SpireMentor.dll with Steam Deck / Gamepad L3 chord support.
 
 Quick Install (Windows):
 1. Subscribe to 'BaseLib' (>= 3.4.7) on the Slay the Spire 2 Steam Workshop.
@@ -129,6 +137,7 @@ wanted = [
     'mods/SpireMentor/SimAdvisor/SimAdvisor.exe',
 ]
 optional_models = [
+    'mods/SpireMentor/version.json',
     'mods/SpireMentor/SimAdvisor/data/e2e/fool_v0114.e2ew',
 ]
 with zipfile.ZipFile(bin_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:

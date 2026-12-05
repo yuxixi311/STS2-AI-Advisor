@@ -93,11 +93,24 @@ if ($Full -or -not $modelsPresent) {
     } else {
         Write-Host "[2/4] Full update requested (binaries + models) — delegating to install_pc.ps1..." -ForegroundColor Yellow
     }
-    $installScript = Join-Path $PSScriptRoot "install_pc.ps1"
-    $argsList = @("-GameDir", $resolvedGameDir, "-Repo", $Repo, "-ReleaseTag", $ReleaseTag)
-    if ($SkipSmoke) { $argsList += "-SkipSmoke" }
-    & $installScript @argsList
-    exit $LASTEXITCODE
+    $localInstall = if ($PSScriptRoot) { Join-Path $PSScriptRoot "install_pc.ps1" } else { $null }
+    if ($localInstall -and (Test-Path $localInstall)) {
+        $argsList = @("-GameDir", $resolvedGameDir, "-Repo", $Repo, "-ReleaseTag", $ReleaseTag)
+        if ($SkipSmoke) { $argsList += "-SkipSmoke" }
+        & $localInstall @argsList
+        exit $LASTEXITCODE
+    }
+    $installUrl = "https://raw.githubusercontent.com/$Repo/main/scripts/install_pc.ps1"
+    $tmpInstall = Join-Path $env:TEMP ("sts2-install-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".ps1")
+    try {
+        Invoke-WebRequest -Uri $installUrl -OutFile $tmpInstall -UseBasicParsing
+        $argsList = @("-GameDir", $resolvedGameDir, "-Repo", $Repo, "-ReleaseTag", $ReleaseTag)
+        if ($SkipSmoke) { $argsList += "-SkipSmoke" }
+        & $tmpInstall @argsList
+        exit $LASTEXITCODE
+    } finally {
+        if (Test-Path $tmpInstall) { Remove-Item -Force $tmpInstall -ErrorAction SilentlyContinue }
+    }
 }
 
 $assetName = "STS2-AI-Advisor-$VersionTag-win64-bin.zip"
@@ -134,6 +147,7 @@ try {
 
     $srcDll = Join-Path $extractDir "mods\SpireMentor\SpireMentor.dll"
     $srcJson = Join-Path $extractDir "mods\SpireMentor\SpireMentor.json"
+    $srcVer = Join-Path $extractDir "mods\SpireMentor\version.json"
     $srcExe = Join-Path $extractDir "mods\SpireMentor\SimAdvisor\SimAdvisor.exe"
     if (-not (Test-Path $srcDll) -or -not (Test-Path $srcExe)) {
         throw "Invalid binary hotfix archive: missing SpireMentor.dll or SimAdvisor.exe"
@@ -142,6 +156,9 @@ try {
     Copy-Item $srcDll (Join-Path $dstMod "SpireMentor.dll") -Force
     if (Test-Path $srcJson) {
         Copy-Item $srcJson (Join-Path $dstMod "SpireMentor.json") -Force
+    }
+    if (Test-Path $srcVer) {
+        Copy-Item $srcVer (Join-Path $dstMod "version.json") -Force
     }
     Copy-Item $srcExe (Join-Path $dstMod "SimAdvisor\SimAdvisor.exe") -Force
 

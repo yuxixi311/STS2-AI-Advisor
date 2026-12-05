@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "build": "2026.12.05.2",
+  "model_version": "fool-325m-43.33",
+  "game_version": "v0.114.0",
+  "published_at": "2026-12-05T11:00:00+08:00",
+  "summary_zh": "愚者模型升级至 A10 43.3% (+4.3pp，含校准胜率探针) · 修复战后奖励满栏药水替换建议被隐藏 · 新增游戏内自动更新提示与一键自更新",
+  "summary_en": "Fool model upgraded to 43.3% A10 (+4.3pp, calibrated +probe) · Fixed hidden reward potion-swap advice · Added in-game update notification & one-click updater",
+  "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
+  "assets": {
+    "win64_bin": {
+      "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
+      "sha256": "f200dd05517bbdeb3683b4a30547f4ad5b2c7b6018743383403e9cb98603c6ea",
+      "size_mb": 34
+    },
+    "win64_full": {
+      "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
+      "sha256": "7ff4b954971acb5289e67bd6bf75a71147fe17c4402f31723a036cad08f5df2c",
+      "size_mb": 143
+    },
+    "steamos_full": {
+      "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-steamos.zip",
+      "sha256": "91d05697951bb3c9f121e5f4ed747de09a41f784c2cb9c5f0ccab105f3bf7c6b",
+      "size_mb": 159
+    }
+  }
+}
