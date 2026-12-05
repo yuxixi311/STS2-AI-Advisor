@@ -136,7 +136,7 @@ index ad4dc55..a6e458e 100644
      /// The option labels, in option index order: "decline", then
      /// "discard &lt;POTION_ID&gt;" per belt slot -- the autopilot's labels
 diff --git a/spire-mentor-mod/SimAdvisor.cs b/spire-mentor-mod/SimAdvisor.cs
-index ea1abab..e70e961 100644
+index ea1abab..36f3b45 100644
 --- a/spire-mentor-mod/SimAdvisor.cs
 +++ b/spire-mentor-mod/SimAdvisor.cs
 @@ -139,6 +139,12 @@ internal sealed class SimAdvisor
@@ -401,7 +401,96 @@ index ea1abab..e70e961 100644
                  _inflightScreen = null;
                  _inflightEpoch = -1;
                  _inflightSignature = "";
-@@ -2923,30 +3041,38 @@ internal sealed class SimAdvisor
+@@ -1770,6 +1888,16 @@ internal sealed class SimAdvisor
+                     }
+                 }
+ 
++                // The screen this reply answers gets its pick ringed (combat: none).
++                SimScreenDecision? shownOn = !isCombat && _lastScreen != null &&
++                                             ReferenceEquals(_lastScreen.Screen, forScreen)
++                    ? _lastScreen
++                    : null;
++                if (shownOn is { IsWaxMeltOrder: true })
++                {
++                    ApplyWaxMeltOrder(advice, shownOn);
++                }
++
+                 _lastBestLabel = advice.Options.FirstOrDefault(o => o.IsBest)?.Label
+                                  ?? advice.Options.FirstOrDefault()?.Label;
+                 // A fight reply that raced a board change (our own play, a
+@@ -1792,11 +1920,6 @@ internal sealed class SimAdvisor
+ 
+                 SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.Connected);
+                 RunState? runState = RunManager.Instance.DebugOnlyGetState();
+-                // The screen this reply answers gets its pick ringed (combat: none).
+-                SimScreenDecision? shownOn = !isCombat && _lastScreen != null &&
+-                                             ReferenceEquals(_lastScreen.Screen, forScreen)
+-                    ? _lastScreen
+-                    : null;
+                 SimHud.Instance.ShowAdvice(advice, LocalContext.GetMe(runState), shownOn);
+                 RenderLatchedPeek();
+ 
+@@ -1830,6 +1953,59 @@ internal sealed class SimAdvisor
+         }
+     }
+ 
++    /// <summary>
++    /// Convert Instinct's best-to-worst relic ranking for a Toy Box wax-relic
++    /// reward screen into optimal pickup order: free-to-melt one-shots and the
++    /// weakest ongoing relics FIRST (melt earliest), strongest passive LAST
++    /// (rightmost -> survives longest). Preserves exact raw option label on
++    /// <c>advice.Best.Label</c> so F6/F7 cross-check matches.
++    /// </summary>
++    private static void ApplyWaxMeltOrder(SimAdvice advice, SimScreenDecision decision)
++    {
++        if (decision.WaxOffers.Count < 2)
++        {
++            return;
++        }
++        var neuralBestToWorst = new List<(int Index, double? Share)>();
++        foreach (SimAdviceOption opt in advice.Options)
++        {
++            if (opt.Index is int idx && idx >= 0 && idx < decision.WaxOffers.Count)
++            {
++                neuralBestToWorst.Add((idx, opt.Share));
++            }
++        }
++        List<WaxRankedItem> ordered = WaxRelicOrder.OrderForMelt(decision.WaxOffers, neuralBestToWorst);
++        if (ordered.Count == 0)
++        {
++            return;
++        }
++        bool zh = L10n.Lang == "zh";
++        advice.Options.Clear();
++        var seqParts = new List<string>(ordered.Count);
++        for (int i = 0; i < ordered.Count; i++)
++        {
++            WaxRankedItem item = ordered[i];
++            string tag = WaxRelicOrder.RoleTag(item, zh);
++            string display = zh ? $"{item.Label}（{tag}）" : $"{item.Label} ({tag})";
++            advice.Options.Add(new SimAdviceOption
++            {
++                Action = "choose",
++                Index = item.Index,
++                Label = display,
++                IsBest = i == 0,
++            });
++            seqParts.Add($"{i + 1}. {item.Label}");
++        }
++        WaxRankedItem first = ordered[0];
++        advice.Best = new SimBestAction
++        {
++            Action = "choose",
++            Index = first.Index,
++            Label = decision.WaxOffers[first.Index].Label,
++        };
++        advice.Note = L10n.F("Pick order: {0}", string.Join(" → ", seqParts));
++    }
++
+     // ------------------------------------------------------------------
+     // Phase 7: takeover ("AI takes this decision" / "AI plays until I stop")
+     // ------------------------------------------------------------------
+@@ -2923,30 +3099,38 @@ internal sealed class SimAdvisor
  
      /// <param name="advisorOn">False in Off: write the action log only (no
      /// wire reports, no verdicts, no advice labels).</param>
@@ -446,7 +535,7 @@ index ea1abab..e70e961 100644
              if (!ShouldLog(entry))
              {
                  continue;
-@@ -3060,6 +3186,7 @@ internal sealed class SimAdvisor
+@@ -3060,6 +3244,7 @@ internal sealed class SimAdvisor
              SendHumanAction("card_play", detail, PlayOf(entry), DrinkOf(entry));
          }
          _historySeen = entries.Count;
@@ -492,6 +581,24 @@ index efd085a..cc4aee0 100644
                  }
                  _process = process;
                  Logger.Log($"[SimAdvisorProcess] Launched advisor (pid {process.Id}); output -> {logPath}");
+diff --git a/spire-mentor-mod/SimChoiceCapture.cs b/spire-mentor-mod/SimChoiceCapture.cs
+index 5f2317a..f23d27f 100644
+--- a/spire-mentor-mod/SimChoiceCapture.cs
++++ b/spire-mentor-mod/SimChoiceCapture.cs
+@@ -208,9 +208,10 @@ internal static class SimChoiceCapture
+ 
+     private static Record? Latch(SimScreenDecision d)
+     {
+-        // potion_swap (v5.2): not graded yet -- an ungraded kind must not
+-        // fall through to the skip report when the loot screen closes.
+-        if (d.Local || d.AdviceFor is "game_over" or "crystal_sphere" or "reward_screen" or PotionSwapAdvice.AdviceFor)
++        // potion_swap (v5.2) and Toy Box wax melt ordering: not graded yet --
++        // an ungraded kind must not fall through to the skip report when the
++        // loot screen closes.
++        if (d.Local || d.IsWaxMeltOrder || d.AdviceFor is "game_over" or "crystal_sphere" or "reward_screen" or PotionSwapAdvice.AdviceFor)
+         {
+             return null;
+         }
 diff --git a/spire-mentor-mod/SimCombatHandler.cs b/spire-mentor-mod/SimCombatHandler.cs
 index 99800ce..235f469 100644
 --- a/spire-mentor-mod/SimCombatHandler.cs
@@ -1023,7 +1130,7 @@ index ecaeffe..0d8371f 100644
          if (_hint != null && GodotObject.IsInstanceValid(_hint))
          {
 diff --git a/spire-mentor-mod/SimHud.cs b/spire-mentor-mod/SimHud.cs
-index f4dbb45..7665d23 100644
+index f4dbb45..5850e24 100644
 --- a/spire-mentor-mod/SimHud.cs
 +++ b/spire-mentor-mod/SimHud.cs
 @@ -153,6 +153,9 @@ internal sealed class SimBestAction
@@ -1103,7 +1210,7 @@ index f4dbb45..7665d23 100644
                  peek ? null : advice.Plan.ConvertAll(s => s.ToMark()));
              if (peek)
              {
-@@ -915,10 +954,28 @@ internal sealed class SimHud
+@@ -915,10 +954,29 @@ internal sealed class SimHud
          FrameLink.PublishAdvice(advice); // framed, panels inside: keep the frame current
  
          bool hasRanked = advice.Options.Exists(o => o.PWin != null || o.Q != null || o.VisitShare != null);
@@ -1112,7 +1219,8 @@ index f4dbb45..7665d23 100644
 +        bool isCardSelect = _latestDecision?.AdviceFor == NonCombatBridgeProtocol.CardSelectState;
 +        bool isCrystalSphere = _latestDecision?.AdviceFor == NonCombatBridgeProtocol.CrystalSphereState;
 +        bool isPotionSwap = _latestDecision?.AdviceFor == PotionSwapAdvice.AdviceFor;
-+        bool isCardOffer = _latestDecision?.AdviceFor is NonCombatBridgeProtocol.CardRewardState or NonCombatBridgeProtocol.CardBundleState;
++        bool isWaxMeltOrder = _latestDecision?.IsWaxMeltOrder == true;
++        bool isCardOffer = !isWaxMeltOrder && _latestDecision?.AdviceFor is NonCombatBridgeProtocol.CardRewardState or NonCombatBridgeProtocol.CardBundleState;
 +        bool isHandConfirm = _latestDecision?.Signature?.StartsWith("handselect:confirm:", StringComparison.Ordinal) == true;
 +        bool hasSelectionAction = !hasRanked && (unrankedBest.Count > 0 || advice.Best?.Action == "skip");
 +        bool hasFallbackNote = !hasRanked && !hasSelectionAction &&
@@ -1132,7 +1240,7 @@ index f4dbb45..7665d23 100644
                           advice.Pv.Count > 0 || advice.Plan.Count > 0;
          if (!wantPanel || _adviceRows == null || !GodotObject.IsInstanceValid(_adviceRows))
          {
-@@ -955,6 +1012,68 @@ internal sealed class SimHud
+@@ -955,6 +1013,68 @@ internal sealed class SimHud
              _adviceRows.AddChildSafely(BuildEstimateBar(estimate));
          }
  
@@ -1201,7 +1309,7 @@ index f4dbb45..7665d23 100644
          if (SpireMentorModConfig.ShowRankedList && hasRanked)
          {
              // Best first, then the plan in its order, then by share. A move
-@@ -1004,6 +1123,51 @@ internal sealed class SimHud
+@@ -1004,6 +1124,73 @@ internal sealed class SimHud
              {
                  _adviceRows.AddChildSafely(SmallLabel(line, new Color(0.7f, 0.7f, 0.75f)));
              }
@@ -1216,7 +1324,29 @@ index f4dbb45..7665d23 100644
 +
 +        else if (hasSelectionAction)
 +        {
-+            if (!isSelectConfirm)
++            if (isWaxMeltOrder)
++            {
++                Label hdr = SmallLabel(L10n.T("Wax relic order (first melts first · save best for last):"), new Color(1f, 0.88f, 0.35f));
++                hdr.AutowrapMode = TextServer.AutowrapMode.WordSmart;
++                hdr.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
++                _adviceRows.AddChildSafely(hdr);
++                for (int i = 0; i < advice.Options.Count; i++)
++                {
++                    bool isFirst = i == 0;
++                    bool isLast = i == advice.Options.Count - 1;
++                    string prefix = isFirst ? "★ " : "  ";
++                    Color rowColor = isFirst
++                        ? new Color(1f, 0.94f, 0.55f)
++                        : isLast
++                            ? new Color(0.55f, 0.92f, 0.72f)
++                            : new Color(0.88f, 0.90f, 0.94f);
++                    Label item = SmallLabel($"{prefix}{i + 1}. {Words(advice.Options[i].Label)}", rowColor);
++                    item.AutowrapMode = TextServer.AutowrapMode.WordSmart;
++                    item.CustomMinimumSize = new Vector2(PanelWidth - 24f, 0);
++                    _adviceRows.AddChildSafely(item);
++                }
++            }
++            else if (!isSelectConfirm)
 +            {
 +                if (isCrystalSphere)
 +                {
@@ -1253,7 +1383,7 @@ index f4dbb45..7665d23 100644
          }
  
          // The turn's plan in words, numbered like the cards' badges. Without a
-@@ -1528,7 +1692,16 @@ internal sealed class SimHud
+@@ -1528,7 +1715,16 @@ internal sealed class SimHud
                  perCard[ci] = o;
              }
          }
@@ -1272,7 +1402,7 @@ index f4dbb45..7665d23 100644
              try
              {
 diff --git a/spire-mentor-mod/SimScreenAdvice.cs b/spire-mentor-mod/SimScreenAdvice.cs
-index 5eda98e..26e720a 100644
+index 5eda98e..8a36a84 100644
 --- a/spire-mentor-mod/SimScreenAdvice.cs
 +++ b/spire-mentor-mod/SimScreenAdvice.cs
 @@ -44,6 +44,7 @@ using MegaCrit.Sts2.Core.Nodes.Events;
@@ -1283,7 +1413,21 @@ index 5eda98e..26e720a 100644
  using MegaCrit.Sts2.Core.Nodes.Relics;
  using MegaCrit.Sts2.Core.Nodes.RestSite;
  using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
-@@ -444,6 +445,39 @@ internal static class SimScreenAdvice
+@@ -155,6 +156,13 @@ internal sealed class SimScreenDecision
+ 
+     /// <summary>The node that skips this screen, when it has one to ring.</summary>
+     public Control? SkipNode;
++
++    /// <summary>True when this decision is Toy Box wax-relic pickup ordering
++    /// (first picked melts earliest; last picked survives longest).</summary>
++    public bool IsWaxMeltOrder;
++
++    /// <summary>Offered wax relics in button index order when <see cref="IsWaxMeltOrder"/> is true.</summary>
++    public List<WaxOffer> WaxOffers = new();
+ }
+ 
+ internal static class SimScreenAdvice
+@@ -444,6 +452,39 @@ internal static class SimScreenAdvice
      private const string TreasureRoomPath =
          "/root/Game/RootSceneContainer/Run/RoomContainer/TreasureRoom";
  
@@ -1323,7 +1467,7 @@ index 5eda98e..26e720a 100644
      /// <summary>
      /// The chest room. Only the relic pick is a judgement call; opening the
      /// chest and proceeding afterwards are answered here (Local) so autoplay
-@@ -455,7 +489,8 @@ internal static class SimScreenAdvice
+@@ -455,7 +496,8 @@ internal static class SimScreenAdvice
          {
              return null;
          }
@@ -1333,7 +1477,7 @@ index 5eda98e..26e720a 100644
          if (room == null || !GodotObject.IsInstanceValid(room) || !room.IsVisibleInTree())
          {
              return null;
-@@ -470,10 +505,7 @@ internal static class SimScreenAdvice
+@@ -470,10 +512,7 @@ internal static class SimScreenAdvice
          // the chest animation is done (NTreasureRoom.OpenChest). Since v0.113.0
          // the holders sit in one layout per relic count, all but one hidden,
          // so only IsVisibleInTree says whether a holder is on screen.
@@ -1345,7 +1489,7 @@ index 5eda98e..26e720a 100644
  
          if (holders.Count == 0)
          {
-@@ -795,67 +827,103 @@ internal static class SimScreenAdvice
+@@ -795,67 +834,103 @@ internal static class SimScreenAdvice
  
          // A look at the minigame on every poll, so divinations_total is the
          // count the screen opened with, not the count when F7 first asks.
@@ -1494,7 +1638,7 @@ index 5eda98e..26e720a 100644
      /// <summary>How long F7 waits for the advisor before it plays
      /// CrystalSpherePick instead.</summary>
      private const int SphereAskWaitMs = 3000;
-@@ -1047,6 +1115,15 @@ internal static class SimScreenAdvice
+@@ -1047,6 +1122,15 @@ internal static class SimScreenAdvice
          }
      }
  
@@ -1510,7 +1654,7 @@ index 5eda98e..26e720a 100644
      /// <summary>
      /// The run is over. Not a decision, and deliberately NOT clicked: leaving
      /// the game-over screen is the player's call, and autoplay clicking
-@@ -1082,7 +1159,7 @@ internal static class SimScreenAdvice
+@@ -1082,7 +1166,7 @@ internal static class SimScreenAdvice
              {
                  Note = note,
                  Best = new SimBestAction { Action = "choose", Index = 0, Label = label },
@@ -1519,7 +1663,7 @@ index 5eda98e..26e720a 100644
              },
              Choose = choose,
          };
-@@ -1730,6 +1807,10 @@ internal static class SimScreenAdvice
+@@ -1730,6 +1814,10 @@ internal static class SimScreenAdvice
              ShownCardRewards.Add(_openedCardReward);
              _openedCardReward = null;
          }
@@ -1530,7 +1674,7 @@ index 5eda98e..26e720a 100644
  
          var cards = new List<Dictionary<string, object?>>();
          var labels = new List<string>();
-@@ -2034,16 +2115,21 @@ internal static class SimScreenAdvice
+@@ -2034,17 +2122,37 @@ internal static class SimScreenAdvice
      private static SimScreenDecision? DescribeRewards(NRewardsScreen screen)
      {
          List<NRewardButton> buttons = ClaimableRewards(screen);
@@ -1538,12 +1682,24 @@ index 5eda98e..26e720a 100644
 -        // one real question left on this screen -- for an advisor that can
 -        // answer it (PotionSwapAdvice). Otherwise, as before, proceed past it.
 -        if (buttons.Count == 0)
--        {
++        // Toy Box (Act 2 Ancient Tezcatara) offers multiple wax RelicRewards on
++        // NRewardsScreen. Every 3 combats, the LEFTMOST unmelted wax relic melts,
++        // so pickup order matters: take free-to-melt one-shots and the weakest
++        // ongoing relics FIRST, saving the strongest passive relic for LAST.
++        List<NRewardButton> waxButtons = buttons
++            .Where(b => b.Reward is RelicReward { Relic: { IsWax: true } })
++            .ToList();
++        if (waxButtons.Count >= 2)
+         {
 -            SimScreenDecision? swap = DescribePotionSwap(screen);
 -            if (swap != null)
--            {
++            SimScreenDecision? waxOrder = DescribeWaxRelicOrder(screen, waxButtons);
++            if (waxOrder != null)
+             {
 -                return swap;
--            }
++                return waxOrder;
+             }
+         }
 +        // In attended human Advisor mode (Hints / Coach), show full-belt
 +        // potion_swap advice right away even while cards, gold, or ordinary
 +        // relics remain unclaimed (and after skipping cards), deferring only
@@ -1559,10 +1715,101 @@ index 5eda98e..26e720a 100644
 +        if (swap != null)
 +        {
 +            return swap;
-         }
++        }
          NProceedButton? proceed = UiHelper.FindFirst<NProceedButton>(screen);
          if (buttons.Count == 0 && (proceed == null || !proceed.IsEnabled))
-@@ -2107,9 +2193,13 @@ internal static class SimScreenAdvice
+         {
+@@ -2085,6 +2193,89 @@ internal static class SimScreenAdvice
+         };
+     }
+ 
++    /// <summary>
++    /// Toy Box wax-relic pickup ordering on <see cref="NRewardsScreen"/>: asks
++    /// Instinct's relic head (<c>advice_for: "treasure"</c>) to score all
++    /// remaining wax relics for this run; <see cref="SimAdvisor"/> then runs
++    /// <see cref="WaxRelicOrder.OrderForMelt"/> so free-to-melt one-shots and
++    /// the weakest ongoing relics are picked first and the strongest passive
++    /// relic is saved for last (rightmost -> melts last).
++    /// </summary>
++    private static SimScreenDecision? DescribeWaxRelicOrder(
++        NRewardsScreen screen,
++        List<NRewardButton> waxButtons)
++    {
++        var options = new List<Dictionary<string, object>>(waxButtons.Count);
++        var labels = new List<string>(waxButtons.Count);
++        var offers = new List<WaxOffer>(waxButtons.Count);
++        var ids = new List<string>(waxButtons.Count);
++        for (int i = 0; i < waxButtons.Count; i++)
++        {
++            if (waxButtons[i].Reward is not RelicReward { Relic: { } relic })
++            {
++                return null;
++            }
++            string id = relic.Id.Entry;
++            string title = SafeRelicTitle(relic);
++            options.Add(SimRelicOptions.Option(i, NonCombatBridgeProtocol.PickRelicAction, relic));
++            labels.Add(title);
++            offers.Add(new WaxOffer(i, id, title));
++            ids.Add(id);
++        }
++
++        RunState? runState = RunManager.Instance.DebugOnlyGetState();
++        Player? me = LocalContext.GetMe(runState);
++        var state = new Dictionary<string, object>
++        {
++            [NonCombatBridgeProtocol.TypeField] = NonCombatBridgeProtocol.TreasureState,
++            ["options"] = options,
++        };
++        SimStateExtractor.ApplyEnvelope(state, runState, me);
++
++        return new SimScreenDecision
++        {
++            AdviceFor = NonCombatBridgeProtocol.TreasureState,
++            State = state,
++            OptionCount = waxButtons.Count,
++            OptionLabels = labels,
++            OptionNodes = waxButtons.Select(b => (Control?)b).ToList(),
++            Screen = screen,
++            ScreenName = nameof(NRewardsScreen) + " (wax order)",
++            Signature = $"wax_order:{string.Join(",", ids)}",
++            IsWaxMeltOrder = true,
++            WaxOffers = offers,
++            Choose = index => ClickWaxReward(screen, waxButtons, index),
++        };
++    }
++
++    private static string SafeRelicTitle(RelicModel relic)
++    {
++        try
++        {
++            string title = relic.Title.GetFormattedText();
++            return string.IsNullOrWhiteSpace(title) ? relic.Id.Entry : title;
++        }
++        catch (Exception)
++        {
++            return relic.Id.Entry;
++        }
++    }
++
++    private static bool ClickWaxReward(NRewardsScreen screen, List<NRewardButton> waxButtons, int index)
++    {
++        if (!GodotObject.IsInstanceValid(screen) || index < 0 || index >= waxButtons.Count)
++        {
++            return false;
++        }
++        NRewardButton button = waxButtons[index];
++        if (!GodotObject.IsInstanceValid(button) || !button.IsEnabled)
++        {
++            return false;
++        }
++        TaskHelper.RunSafely(UiHelper.Click(button));
++        return true;
++    }
++
+     /// <summary>A potion's display name, or its id if the loc lookup throws.</summary>
+     private static string SafePotionTitle(PotionModel potion)
+     {
+@@ -2107,9 +2298,13 @@ internal static class SimScreenAdvice
      /// from 0. Null when the advisor does not advertise
      /// <c>capabilities.potion_swap</c>, or no such potion is left.
      /// </summary>
@@ -1578,7 +1825,7 @@ index 5eda98e..26e720a 100644
          RunState? runState = RunManager.Instance.DebugOnlyGetState();
          Player? me = LocalContext.GetMe(runState);
          if (me == null)
-@@ -2117,7 +2207,7 @@ internal static class SimScreenAdvice
+@@ -2117,7 +2312,7 @@ internal static class SimScreenAdvice
              return null;
          }
          List<NRewardButton> blocked = FullBeltPotionRewards(screen, me);
@@ -1587,7 +1834,7 @@ index 5eda98e..26e720a 100644
          {
              return null;
          }
-@@ -2161,22 +2251,117 @@ internal static class SimScreenAdvice
+@@ -2161,22 +2356,117 @@ internal static class SimScreenAdvice
              ["options"] = options,
          };
          SimStateExtractor.ApplyEnvelope(state, runState, me);
@@ -1708,7 +1955,7 @@ index 5eda98e..26e720a 100644
      /// <summary>Full-belt potion rewards still on the screen that we have not
      /// declined (SimPotionRules.BlockedOnlyByFullBelt: Sozu-refused ones stay
      /// hidden, no discard helps there).</summary>
-@@ -2528,7 +2713,7 @@ internal static class SimScreenAdvice
+@@ -2528,7 +2818,7 @@ internal static class SimScreenAdvice
          if (canConfirm && !CardSelectRules.HandOffersMorePicks(selected, maxSelect, holders.Count))
          {
              string label = selected == 1 ? "confirm" : $"confirm ({selected} cards)";
@@ -1717,7 +1964,7 @@ index 5eda98e..26e720a 100644
                  NonCombatBridgeProtocol.CardSelectState, hand, "NPlayerHand",
                  selected == 1 ? L10n.T("hand select: confirm") : L10n.F("hand select: confirm ({0} cards)", selected), label,
                  _ =>
-@@ -2541,6 +2726,9 @@ internal static class SimScreenAdvice
+@@ -2541,6 +2831,9 @@ internal static class SimScreenAdvice
                      return true;
                  },
                  signature: $"handselect:confirm:{selected}");
@@ -1727,7 +1974,7 @@ index 5eda98e..26e720a 100644
          }
  
          if (holders.Count == 0)
-@@ -2604,6 +2792,8 @@ internal static class SimScreenAdvice
+@@ -2604,6 +2897,8 @@ internal static class SimScreenAdvice
              State = state,
              OptionCount = holders.Count,
              OptionLabels = labels,
@@ -1736,7 +1983,7 @@ index 5eda98e..26e720a 100644
              Screen = hand,
              ScreenName = "NPlayerHand",
              // `index == OptionCount` is the takeover's SKIP leg (SimAdvisor).
-@@ -2988,10 +3178,12 @@ internal static class SimScreenAdvice
+@@ -2988,10 +3283,12 @@ internal static class SimScreenAdvice
              State = state,
              OptionCount = holders.Count,
              OptionLabels = labels,
@@ -2090,10 +2337,10 @@ index 4165af4..88020fe 100644
      /// Whether the node implements the game's IPoolable (only NCard and
      /// NGridCardHolder do, v0.107.1). Checked by name to keep this file free of
 diff --git a/spire-mentor-mod/ZhText.Hud.cs b/spire-mentor-mod/ZhText.Hud.cs
-index 60f840b..d9a8e97 100644
+index 60f840b..16cc2f2 100644
 --- a/spire-mentor-mod/ZhText.Hud.cs
 +++ b/spire-mentor-mod/ZhText.Hud.cs
-@@ -221,5 +221,70 @@ internal static partial class ZhText
+@@ -221,5 +221,72 @@ internal static partial class ZhText
          ("▴ show fewer", "▴ 收起"),
          ("… {0} more ▾", "… 还有 {0} 项 ▾"),
          ("{0} HP", "{0} 生命"),
@@ -2162,22 +2409,25 @@ index 60f840b..d9a8e97 100644
 +        ("You can re-check anytime from More › Panels › Check for updates.", "随时可在「更多 › 面板 ▾ › 检查更新」中再次检查。"),
 +        ("Check again", "重新检查"),
 +        ("Update command copied to clipboard!", "更新命令已复制到剪贴板！"),
++        ("Wax relic order (first melts first · save best for last):", "蜡制遗物拿取顺序（先拿先融 · 强遗物留最后）："),
++        ("Pick order: {0}", "拿取顺序：{0}"),
      };
  }
 diff --git a/spire-mentor-mod/tests/unit/ModUnitTests.csproj b/spire-mentor-mod/tests/unit/ModUnitTests.csproj
-index 42f59ce..503873d 100644
+index 42f59ce..8744025 100644
 --- a/spire-mentor-mod/tests/unit/ModUnitTests.csproj
 +++ b/spire-mentor-mod/tests/unit/ModUnitTests.csproj
-@@ -57,5 +57,7 @@
+@@ -57,5 +57,8 @@
      <Compile Include="../../FrameLaunchRules.cs" Link="FrameLaunchRules.cs" />
      <Compile Include="../../AutopilotAttach.cs" Link="AutopilotAttach.cs" />
      <Compile Include="../../AgentHeartbeat.cs" Link="AgentHeartbeat.cs" />
 +    <Compile Include="../../VfxCapRules.cs" Link="VfxCapRules.cs" />
 +    <Compile Include="../../UpdateRules.cs" Link="UpdateRules.cs" />
++    <Compile Include="../../WaxRelicOrder.cs" Link="WaxRelicOrder.cs" />
    </ItemGroup>
  </Project>
 diff --git a/spire-mentor-mod/tests/unit/Program.cs b/spire-mentor-mod/tests/unit/Program.cs
-index 38a9046..fcc1076 100644
+index 38a9046..ad96992 100644
 --- a/spire-mentor-mod/tests/unit/Program.cs
 +++ b/spire-mentor-mod/tests/unit/Program.cs
 @@ -1277,6 +1277,28 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
@@ -2227,7 +2477,7 @@ index 38a9046..fcc1076 100644
      // Search: a Q within the band is as good as the pick.
      var qs = new List<MarkOption>
      {
-@@ -1526,6 +1559,79 @@ CoachL10nTests.Run(Check);
+@@ -1526,6 +1559,142 @@ CoachL10nTests.Run(Check);
  AutopilotAttachTests.Run(Check);
  AgentHeartbeatTests.Run(Check);
  
@@ -2302,6 +2552,69 @@ index 38a9046..fcc1076 100644
 +    string ps = UpdateRules.BuildWindowsApplyScript(12345, @"C:\tmp\mods\SpireMentor", @"D:\STS2\mods\SpireMentor", @"C:\tmp\version.json", @"C:\tmp");
 +    Check("updater: ps script preserves SpireMentor.conf", ps.Contains("SpireMentor.conf").ToString(), "True");
 +    Check("updater: ps script relaunches steam app 2868840", ps.Contains("steam://rungameid/2868840").ToString(), "True");
++}
++
++// WaxRelicOrder: Toy Box melts leftmost wax relic every 3 combats -> take one-shots and weakest FIRST, strongest LAST.
++{
++    Check("wax: Old Coin is free to melt", WaxRelicOrder.IsFreeToMelt("OLD_COIN").ToString(), "True");
++    Check("wax: prefixed Pear is free to melt", WaxRelicOrder.IsFreeToMelt("RELIC.PEAR").ToString(), "True");
++    Check("wax: Potion Belt is free to melt", WaxRelicOrder.IsFreeToMelt("POTION_BELT").ToString(), "True");
++    Check("wax: War Paint is free to melt", WaxRelicOrder.IsFreeToMelt("WAR_PAINT").ToString(), "True");
++    Check("wax: Vajra is ongoing (not free)", WaxRelicOrder.IsFreeToMelt("VAJRA").ToString(), "False");
++    Check("wax: Lantern is ongoing (not free)", WaxRelicOrder.IsFreeToMelt("LANTERN").ToString(), "False");
++
++    // Case 1: High-rated Old Coin (95%) must STILL be picked FIRST so it absorbs the 3-combat melt for free,
++    // while ongoing relics strictly reverse Instinct's raw order even when softmax shares round to 0.0.
++    var offers = new List<WaxOffer>
++    {
++        new(0, "OLD_COIN", "蜡制古钱币"),
++        new(1, "LANTERN", "蜡制提灯"),
++        new(2, "BAG_OF_PREPARATION", "蜡制备战背包"),
++        new(3, "ANCHOR", "蜡制锚"),
++        new(4, "VAJRA", "蜡制金刚杵"),
++    };
++    // Instinct best-to-worst raw order: Old Coin (0.95) > Vajra (0.05) > Anchor (0.0) > Lantern (0.0) > Bag (0.0)
++    var neural = new List<(int Index, double? Share)>
++    {
++        (0, 0.95),
++        (4, 0.05),
++        (3, 0.0),
++        (1, 0.0),
++        (2, 0.0),
++    };
++    List<WaxRankedItem> pickOrder = WaxRelicOrder.OrderForMelt(offers, neural);
++    Check("wax: Old Coin first, then weakest->strongest ongoing (Bag->Lantern->Anchor->Vajra)",
++        string.Join(",", pickOrder.Select(x => x.Id)),
++        "OLD_COIN,BAG_OF_PREPARATION,LANTERN,ANCHOR,VAJRA");
++    Check("wax: pick #1 role tag (zh)", WaxRelicOrder.RoleTag(pickOrder[0], zh: true), "拾取即生效 · 融化无损");
++    Check("wax: last role tag (zh)", WaxRelicOrder.RoleTag(pickOrder[^1], zh: true), "最后拿 · 留最久");
++
++    // Case 2: All ongoing relics (no one-shot): weakest first, strongest last.
++    var ongoing = new List<WaxOffer>
++    {
++        new(0, "ANCHOR", "Anchor"),
++        new(1, "VAJRA", "Vajra"),
++        new(2, "LANTERN", "Lantern"),
++    };
++    var neuralOngoing = new List<(int Index, double? Share)> { (1, 0.70), (2, 0.25), (0, 0.05) };
++    List<WaxRankedItem> ongoingOrder = WaxRelicOrder.OrderForMelt(ongoing, neuralOngoing);
++    Check("wax: all ongoing -> Anchor (weakest) first, Vajra (strongest) last",
++        string.Join(",", ongoingOrder.Select(x => x.Id)),
++        "ANCHOR,LANTERN,VAJRA");
++    Check("wax: ongoing pick #1 role tag (zh)", WaxRelicOrder.RoleTag(ongoingOrder[0], zh: true), "先拿 · 最早融");
++
++    // Case 3: Unknown/modded relic omitted by Instinct is never dropped and does not displace strongest known relic.
++    var withUnknown = new List<WaxOffer>
++    {
++        new(0, "CUSTOM_MOD_RELIC", "Mod Relic"),
++        new(1, "VAJRA", "Vajra"),
++        new(2, "STRAWBERRY", "Strawberry"),
++    };
++    var neuralPartial = new List<(int Index, double? Share)> { (1, 1.0) };
++    List<WaxRankedItem> partialOrder = WaxRelicOrder.OrderForMelt(withUnknown, neuralPartial);
++    Check("wax: partial neural keeps all 3 -> Strawberry first, unknown mid, Vajra last",
++        string.Join(",", partialOrder.Select(x => x.Id)),
++        "STRAWBERRY,CUSTOM_MOD_RELIC,VAJRA");
 +}
 +
  if (OperatingSystem.IsWindows())
