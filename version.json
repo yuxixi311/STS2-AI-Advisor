@@ -1,26 +1,26 @@
 {
   "schema": 1,
-  "build": "2026.12.07.2",
+  "build": "2026.12.07.3",
   "model_version": "fool-48.0+ic-v0114-78.9",
   "game_version": "v0.114.0",
-  "published_at": "2026-12-07T06:00:00+08:00",
+  "published_at": "2026-12-07T06:09:54+08:00",
   "summary_zh": "新增铁甲战士 v0.114.0 原生微调模型 ironclad_v0114 (+probe)：550 局 A10 胜率跃升至 78.9%（较旧版 +4.0 pp，A0 100% / A5 98.8%，ECE 0.0106），从神经网络根源掌握新版「被遗忘的仪式」与「准备迎战」· 包含跨职业奥斯提护栏与 48.0% 愚者模型",
   "summary_en": "Added native Ironclad v0.114.0 specialist model ironclad_v0114 (+probe): 78.9% A10 across 550 paired seeds (+4.0 pp vs v0.111 allchar, A0 100% / A5 98.8%, ECE 0.0106), natively mastering v0.114 Forgotten Ritual & Expect a Fight · Includes Osty cross-class guard & 48.0% Fool model",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "2a4707e0a25b1e855fdc05e829afdfee54337c7e1f7e522c04d5f368c0dd525a",
+      "sha256": "366044d63af1a03616ce0fbd84d6dcbc07fc5024efeb3478c7f22477e98ea1d6",
       "size_mb": 34
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "aed43f893ca59aa706611fcd10ae6fd3c099ee2ca1c3aa71883c46b025347009",
+      "sha256": "f75953505bbb3232c259bb719c25cdb52965968c0a2c4d91dd906049e4089720",
       "size_mb": 161
     },
     "steamos_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-steamos.zip",
-      "sha256": "a64b22f77f1dc87cd34524be496ea296b6389c245edcb4725603c7c315b7da5f",
+      "sha256": "7296638b926c76464739c2fb2d118d674bcd1f336329ca3da273ca53c44a6b06",
       "size_mb": 177
     }
   }
