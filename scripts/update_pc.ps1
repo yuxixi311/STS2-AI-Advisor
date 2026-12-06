@@ -85,7 +85,8 @@ $dstMod = Join-Path $resolvedGameDir "mods\SpireMentor"
 $modelsPresent = (Test-Path (Join-Path $dstMod "SimAdvisor\data\e2e\allchar_e2e_d4500_ema0999.e2ew")) -and
                  (Test-Path (Join-Path $dstMod "SimAdvisor\data\e2e\fool_v0114.e2ew")) -and
                  (Test-Path (Join-Path $dstMod "SimAdvisor\data\e2e\necro_v0114.e2ew")) -and
-                 (Test-Path (Join-Path $dstMod "SimAdvisor\data\e2e\silent_v0114.e2ew"))
+                 (Test-Path (Join-Path $dstMod "SimAdvisor\data\e2e\silent_v0114.e2ew")) -and
+                 (Test-Path (Join-Path $dstMod "SimAdvisor\data\e2e\ironclad_v0114.e2ew"))
 
 if ($Full -or -not $modelsPresent) {
     if (-not $Full) {

@@ -3174,10 +3174,10 @@ index a32353d..d94763e 100644
          return {"shm": shm.name, "layout": layout, "pos": pos}, time.time() - t0
  
 diff --git a/sts2-pycli/scripts/stage_advisor.py b/sts2-pycli/scripts/stage_advisor.py
-index 7bbf7b2..a51f038 100644
+index 7bbf7b2..8a208c7 100644
 --- a/sts2-pycli/scripts/stage_advisor.py
 +++ b/sts2-pycli/scripts/stage_advisor.py
-@@ -123,6 +123,19 @@ def stage(binary: Path, out: Path, plat: str | None = None) -> list[str]:
+@@ -123,6 +123,20 @@ def stage(binary: Path, out: Path, plat: str | None = None) -> list[str]:
                  f"no Instinct weights at {instinct} (set SIMADVISOR_NO_INSTINCT=1 to build without it)"
              )
  
@@ -3186,6 +3186,7 @@ index 7bbf7b2..a51f038 100644
 +        ("v0.114.0 Fool", "FOOL_V0114_WEIGHTS_RELPATH"),
 +        ("v0.114.0 Necrobinder", "NECRO_V0114_WEIGHTS_RELPATH"),
 +        ("v0.114.0 Silent", "SILENT_V0114_WEIGHTS_RELPATH"),
++        ("v0.114.0 Ironclad", "IRONCLAD_V0114_WEIGHTS_RELPATH"),
 +    ):
 +        opt_rel = instinct_relpath(const)
 +        opt_path = PYCLI / opt_rel
@@ -3210,10 +3211,10 @@ index df8c32d..226e5ac 100644
   "serde_json",
   "smallvec",
 diff --git a/sts2-rs/crates/sim-advisor/src/lib.rs b/sts2-rs/crates/sim-advisor/src/lib.rs
-index 5002476..543bb34 100644
+index 5002476..00c83c8 100644
 --- a/sts2-rs/crates/sim-advisor/src/lib.rs
 +++ b/sts2-rs/crates/sim-advisor/src/lib.rs
-@@ -417,14 +417,20 @@ pub fn build_advisor(
+@@ -417,14 +417,21 @@ pub fn build_advisor(
      let _ = wl;
      let weights =
          instinct_weights.unwrap_or_else(|| data_root.join(instinct_advisor::WEIGHTS_RELPATH));
@@ -3232,6 +3233,7 @@ index 5002476..543bb34 100644
 +                .with_fool_v0114(data_root.join(instinct_advisor::FOOL_V0114_WEIGHTS_RELPATH))
 +                .with_necro_v0114(data_root.join(instinct_advisor::NECRO_V0114_WEIGHTS_RELPATH))
 +                .with_silent_v0114(data_root.join(instinct_advisor::SILENT_V0114_WEIGHTS_RELPATH))
++                .with_ironclad_v0114(data_root.join(instinct_advisor::IRONCLAD_V0114_WEIGHTS_RELPATH))
 +                .with_deep_search(deep_search),
          ),
          wlog: Arc::new(wlog),
@@ -3388,7 +3390,7 @@ index 59928ae..7451b79 100644
      let weights =
          (!args.instinct_weights.is_empty()).then(|| PathBuf::from(&args.instinct_weights));
 diff --git a/sts2-rs/crates/sim-advisor/src/smoke.rs b/sts2-rs/crates/sim-advisor/src/smoke.rs
-index bf91ad0..c442d45 100644
+index bf91ad0..6ff850f 100644
 --- a/sts2-rs/crates/sim-advisor/src/smoke.rs
 +++ b/sts2-rs/crates/sim-advisor/src/smoke.rs
 @@ -114,8 +114,9 @@ fn check_instinct(weights: &Path) -> Result<Option<String>, String> {
@@ -3429,7 +3431,7 @@ index bf91ad0..c442d45 100644
  /// Run every check, printing one line each; `true` when all passed.
  #[must_use]
  pub fn smoke(root: &Path, weights: &Path) -> bool {
-@@ -167,6 +188,21 @@ pub fn smoke(root: &Path, weights: &Path) -> bool {
+@@ -167,6 +188,22 @@ pub fn smoke(root: &Path, weights: &Path) -> bool {
              println!("instinct FAIL: {e}");
          }
      }
@@ -3437,6 +3439,7 @@ index bf91ad0..c442d45 100644
 +        ("v0.114.0 Fool", sts2_advisor::instinct_advisor::FOOL_V0114_WEIGHTS_RELPATH),
 +        ("v0.114.0 Necrobinder", sts2_advisor::instinct_advisor::NECRO_V0114_WEIGHTS_RELPATH),
 +        ("v0.114.0 Silent", sts2_advisor::instinct_advisor::SILENT_V0114_WEIGHTS_RELPATH),
++        ("v0.114.0 Ironclad", sts2_advisor::instinct_advisor::IRONCLAD_V0114_WEIGHTS_RELPATH),
 +    ] {
 +        let p = root.join(relpath);
 +        match check_optional_net(&p, sts2_advisor::instinct_advisor::FOOL_V0114_GAME_VERSION) {
@@ -4691,10 +4694,10 @@ index e4ac7b0..1881d88 100644
 +    ),
  ];
 diff --git a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
-index e27ac31..3f52ced 100644
+index e27ac31..2809c95 100644
 --- a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
-@@ -36,8 +36,16 @@ pub const WEIGHTS_RELPATH: &str = "data/e2e/allchar_e2e_d4500_ema0999.e2ew";
+@@ -36,8 +36,18 @@ pub const WEIGHTS_RELPATH: &str = "data/e2e/allchar_e2e_d4500_ema0999.e2ew";
  /// The Fool's own student (GH #1535), relative to the data root: a
  /// v0.113.0 net, so it answers only a v0.113.0 game.
  pub const FOOL_WEIGHTS_RELPATH: &str = "data/e2e/fool_e2e_d850_ema0996.e2ew";
@@ -4704,6 +4707,8 @@ index e27ac31..3f52ced 100644
 +pub const NECRO_V0114_WEIGHTS_RELPATH: &str = "data/e2e/necro_v0114.e2ew";
 +/// Optional native v0.114.0 Silent specialist student (preferred on v0.114.0 when present).
 +pub const SILENT_V0114_WEIGHTS_RELPATH: &str = "data/e2e/silent_v0114.e2ew";
++/// Optional native v0.114.0 Ironclad specialist student (preferred on v0.114.0 when present).
++pub const IRONCLAD_V0114_WEIGHTS_RELPATH: &str = "data/e2e/ironclad_v0114.e2ew";
  /// The Fool's net's build: the Fool exists only from v0.113.0 on.
  pub const FOOL_GAME_VERSION: &str = "v0.113.0";
 +/// Native v0.114.0 build tag for v0.114.0 fine-tuned specialist nets.
@@ -4711,7 +4716,7 @@ index e27ac31..3f52ced 100644
  /// The builds the Fool's net plays, each on its own rules: its own, and
  /// v0.114.0 until a net is trained there (GH #1924; the v0.114.0 Fool cards
  /// it has not seen read as unknown).
-@@ -49,6 +57,21 @@ fn is_fool(state: &Value) -> bool {
+@@ -49,6 +59,26 @@ fn is_fool(state: &Value) -> bool {
      norm_char(get(get(state, "run_state"), "character")) == "fool"
  }
  
@@ -4725,6 +4730,11 @@ index e27ac31..3f52ced 100644
 +    norm_char(get(get(state, "run_state"), "character")) == "silent"
 +}
 +
++/// Whether the board's character is the Ironclad.
++fn is_ironclad(state: &Value) -> bool {
++    norm_char(get(get(state, "run_state"), "character")) == "ironclad"
++}
++
 +/// Whether the live board is running game build `v0.114.0`.
 +fn is_v0114(state: &Value) -> bool {
 +    matches!(crate::headless::game_version(state), Ok(Some("v0.114.0")))
@@ -4733,7 +4743,7 @@ index e27ac31..3f52ced 100644
  /// Why Instinct did not answer.
  #[derive(Debug, Clone, PartialEq, Eq)]
  pub enum InstinctError {
-@@ -140,6 +163,15 @@ pub fn is_coop(state: &Value) -> bool {
+@@ -140,6 +170,15 @@ pub fn is_coop(state: &Value) -> bool {
      }
  }
  
@@ -4749,7 +4759,7 @@ index e27ac31..3f52ced 100644
  /// `_room_kind`: the fight's room as the card reward after it reads it.
  fn room_name(state: &Value) -> &'static str {
      match instinct_combat::room_kind(state) {
-@@ -164,8 +196,14 @@ struct Slot {
+@@ -164,8 +203,16 @@ struct Slot {
  struct Inner {
      /// The all-character student.
      main: Slot,
@@ -4762,10 +4772,12 @@ index e27ac31..3f52ced 100644
 +    necro_v0114: Slot,
 +    /// Optional native v0.114.0 Silent specialist student.
 +    silent_v0114: Slot,
++    /// Optional native v0.114.0 Ironclad specialist student.
++    ironclad_v0114: Slot,
      run_key: Option<RunKey>,
      driver: Option<(Driver, TokCache)>,
      /// The last fight's room (`monster` / `elite` / `boss`): the card reward
-@@ -179,6 +217,8 @@ struct Inner {
+@@ -179,6 +226,8 @@ struct Inner {
      event_track: Option<Value>,
      /// The win probe's estimate of the request's position (GH #1222).
      first_estimate: Option<Value>,
@@ -4774,7 +4786,7 @@ index e27ac31..3f52ced 100644
      /// The last position a screen handler asked the student about.
      last_pick: Option<Pick>,
  }
-@@ -219,8 +259,17 @@ impl InstinctAdvisor {
+@@ -219,8 +268,20 @@ impl InstinctAdvisor {
      /// The already-loaded student for `state`'s character (no load).
      fn loaded_for(t: &Inner, state: &Value) -> Option<Arc<E2eNet>> {
          if is_fool(state) {
@@ -4789,10 +4801,13 @@ index e27ac31..3f52ced 100644
 +            if is_silent(state) && is_v0114(state) && t.silent_v0114.student.is_some() {
 +                return t.silent_v0114.student.clone();
 +            }
++            if is_ironclad(state) && is_v0114(state) && t.ironclad_v0114.student.is_some() {
++                return t.ironclad_v0114.student.clone();
++            }
              t.main.student.clone()
          }
      }
-@@ -244,11 +293,27 @@ impl Evaluator for RunEvaluator<'_> {
+@@ -244,11 +305,27 @@ impl Evaluator for RunEvaluator<'_> {
              return Err(tr("no Instinct net loaded").to_string());
          };
          let expect: Vec<String> = expect.iter().map(|s| (*s).to_string()).collect();
@@ -4820,24 +4835,26 @@ index e27ac31..3f52ced 100644
          if self.inner.first_estimate.is_none() {
              self.inner.first_estimate.clone_from(&ev.estimate);
          }
-@@ -274,6 +339,10 @@ pub struct Context<'a> {
+@@ -274,6 +351,11 @@ pub struct Context<'a> {
  pub struct InstinctAdvisor {
      weights: PathBuf,
      fool_weights: Option<PathBuf>,
 +    fool_v0114_weights: Option<PathBuf>,
 +    necro_v0114_weights: Option<PathBuf>,
 +    silent_v0114_weights: Option<PathBuf>,
++    ironclad_v0114_weights: Option<PathBuf>,
 +    deep_search: crate::deep_search::DeepSearchConfig,
      inner: Mutex<Inner>,
  }
  
-@@ -284,17 +353,49 @@ impl InstinctAdvisor {
+@@ -284,17 +366,57 @@ impl InstinctAdvisor {
          Self {
              weights,
              fool_weights: None,
 +            fool_v0114_weights: None,
 +            necro_v0114_weights: None,
 +            silent_v0114_weights: None,
++            ironclad_v0114_weights: None,
 +            deep_search: crate::deep_search::DeepSearchConfig::default(),
              inner: Mutex::new(Inner::default()),
          }
@@ -4872,6 +4889,13 @@ index e27ac31..3f52ced 100644
 +        self
 +    }
 +
++    /// Optional native v0.114.0 Ironclad specialist student (used on v0.114.0 when present).
++    #[must_use]
++    pub fn with_ironclad_v0114(mut self, weights: PathBuf) -> Self {
++        self.ironclad_v0114_weights = Some(weights);
++        self
++    }
++
 +    /// Configure PC multi-threaded combat lookahead search.
 +    #[must_use]
 +    pub fn with_deep_search(mut self, cfg: crate::deep_search::DeepSearchConfig) -> Self {
@@ -4882,7 +4906,7 @@ index e27ac31..3f52ced 100644
      /// The student that plays `state`'s character, loading it on first use,
      /// with why it is not loaded.
      fn net_for(
-@@ -304,6 +405,30 @@ impl InstinctAdvisor {
+@@ -304,6 +426,45 @@ impl InstinctAdvisor {
          log: &mut Vec<(&'static str, String)>,
      ) -> (Option<Arc<E2eNet>>, Option<String>) {
          let fool = is_fool(state);
@@ -4910,10 +4934,25 @@ index e27ac31..3f52ced 100644
 +                }
 +            }
 +        }
++        if !fool && is_ironclad(state) && is_v0114(state) {
++            if let Some(w114) = self
++                .ironclad_v0114_weights
++                .as_deref()
++                .filter(|p| p.is_file())
++            {
++                Self::load_slot(&mut t.ironclad_v0114, w114, FOOL_V0114_GAME_VERSION, log);
++                if t.ironclad_v0114.student.is_some() {
++                    return (
++                        t.ironclad_v0114.student.clone(),
++                        t.ironclad_v0114.error.clone(),
++                    );
++                }
++            }
++        }
          let slot = if fool { &mut t.fool } else { &mut t.main };
          match (fool, self.fool_weights.as_deref()) {
              (true, None) => (None, Some(tr("no Instinct net for the Fool").into())),
-@@ -387,6 +512,36 @@ impl InstinctAdvisor {
+@@ -387,6 +548,50 @@ impl InstinctAdvisor {
          t.fool.student.is_some()
      }
  
@@ -4947,19 +4986,34 @@ index e27ac31..3f52ced 100644
 +        t.silent_v0114.student.is_some()
 +    }
 +
++    /// Whether the optional native v0.114.0 Ironclad specialist net loaded.
++    pub fn ironclad_v0114_available(&self, log: &mut Vec<(&'static str, String)>) -> bool {
++        let Some(w) = self
++            .ironclad_v0114_weights
++            .as_deref()
++            .filter(|p| p.is_file())
++        else {
++            return false;
++        };
++        let mut t = self.lock();
++        Self::load_slot(&mut t.ironclad_v0114, w, FOOL_V0114_GAME_VERSION, log);
++        t.ironclad_v0114.student.is_some()
++    }
++
      /// `capabilities.instinct`: what this advisor's Instinct plays.
      pub fn capabilities(&self, log: &mut Vec<(&'static str, String)>) -> Value {
          let mut out: Vec<Value> = Vec::new();
-@@ -396,6 +551,8 @@ impl InstinctAdvisor {
+@@ -396,6 +601,9 @@ impl InstinctAdvisor {
                      .iter()
                      .map(move |v| json!({"character": c, "game_version": v}))
              }));
 +            let _ = self.necro_v0114_available(log);
 +            let _ = self.silent_v0114_available(log);
++            let _ = self.ironclad_v0114_available(log);
          }
          if self.fool_available(log) {
              out.extend(
-@@ -403,6 +560,9 @@ impl InstinctAdvisor {
+@@ -403,6 +611,9 @@ impl InstinctAdvisor {
                      .iter()
                      .map(|v| json!({"character": "Fool", "game_version": v})),
              );
@@ -4969,7 +5023,7 @@ index e27ac31..3f52ced 100644
          }
          Value::Array(out)
      }
-@@ -421,6 +581,8 @@ impl InstinctAdvisor {
+@@ -421,6 +632,8 @@ impl InstinctAdvisor {
          t.last_screen = None;
          t.shop_removal = None;
          t.event_track = None;
@@ -4978,7 +5032,7 @@ index e27ac31..3f52ced 100644
          line
      }
  
-@@ -482,7 +644,7 @@ impl InstinctAdvisor {
+@@ -482,7 +695,7 @@ impl InstinctAdvisor {
          let t = &mut *guard;
          let net = Self::loaded_for(t, state);
          let _tables = tables(net.as_deref());
@@ -4987,7 +5041,7 @@ index e27ac31..3f52ced 100644
      }
  
      /// An in-combat `card_select` on the mirror's fork, without a net load
-@@ -670,7 +832,16 @@ impl InstinctAdvisor {
+@@ -670,7 +883,16 @@ impl InstinctAdvisor {
          };
          let _tables = tables(Some(&net));
          t.first_estimate = None;
@@ -5005,7 +5059,7 @@ index e27ac31..3f52ced 100644
          t.last_screen = Some(advice_for.to_string());
          let estimate = t.first_estimate.clone();
          drop(guard);
-@@ -700,10 +871,18 @@ impl InstinctAdvisor {
+@@ -700,10 +922,18 @@ impl InstinctAdvisor {
          state: &Value,
          advice_for: &str,
          ctx: Context<'_>,
@@ -5025,7 +5079,7 @@ index e27ac31..3f52ced 100644
              "map_select" => {
                  // The session's cached act graph, when the message omits it.
                  let patched = ctx
-@@ -723,9 +902,19 @@ impl InstinctAdvisor {
+@@ -723,9 +953,19 @@ impl InstinctAdvisor {
                  );
              }
              "card_select" if !get(state, "combat").is_null() => {
@@ -5045,7 +5099,7 @@ index e27ac31..3f52ced 100644
                  // A card generated into the fight (Discovery, a Skill
                  // Potion's offer): the in-combat selection it is.
                  let select = crate::screen_advice::fight_offer_as_select(state);
-@@ -748,6 +937,11 @@ impl InstinctAdvisor {
+@@ -748,6 +988,11 @@ impl InstinctAdvisor {
                          json!(tr("Instinct (e2e net, no search) · the chest's one relic"));
                      return Ok(advice);
                  }
@@ -5057,7 +5111,7 @@ index e27ac31..3f52ced 100644
                  return Err(InstinctError::Unavailable(
                      tr("the chest relic is taken, not chosen, in Instinct's game").into(),
                  ));
-@@ -796,6 +990,7 @@ impl InstinctAdvisor {
+@@ -796,6 +1041,7 @@ impl InstinctAdvisor {
              "rest_site" => screens::rest_site(&mut ev, state, version),
              "map_select" => screens::map(&mut ev, state, version),
              "boss_relic" => screens::boss_relic(&mut ev, state, version),
@@ -5065,7 +5119,7 @@ index e27ac31..3f52ced 100644
              "potion_swap" => screens::potion_swap(&mut ev, state, version, names),
              "card_select" => {
                  let mut with_event = state.clone();
-@@ -832,7 +1027,26 @@ impl InstinctAdvisor {
+@@ -832,7 +1078,26 @@ impl InstinctAdvisor {
                  ))
              }
          };
@@ -5093,7 +5147,7 @@ index e27ac31..3f52ced 100644
      }
  
      /// A `combat_action` board: the student stands in the fight the search
-@@ -842,6 +1056,7 @@ impl InstinctAdvisor {
+@@ -842,6 +1107,7 @@ impl InstinctAdvisor {
          t: &mut Inner,
          state: &Value,
          ctx: Context<'_>,
@@ -5101,7 +5155,7 @@ index e27ac31..3f52ced 100644
          log: &mut Vec<(&'static str, String)>,
      ) -> Result<Value, InstinctError> {
          let (mut rm, _notes) = graft::graft_run(state, engine_game_version(state))?;
-@@ -854,8 +1069,8 @@ impl InstinctAdvisor {
+@@ -854,8 +1120,8 @@ impl InstinctAdvisor {
          let cfg = ctx.cfg.unwrap_or(&default_cfg);
          let mut lines = Vec::new();
          let (driver, cache) = t.driver_for(state, i64::from(rm.seed));
@@ -5112,7 +5166,7 @@ index e27ac31..3f52ced 100644
          );
          let out = match out {
              Ok(o) => o,
-@@ -1042,6 +1257,29 @@ mod tests {
+@@ -1042,6 +1308,29 @@ mod tests {
          assert!(is_coop(&json!({"player_count": 2})));
          assert!(!is_coop(&json!({"player_count": null})));
          assert!(!is_coop(&json!({"player_count": "x"})));
