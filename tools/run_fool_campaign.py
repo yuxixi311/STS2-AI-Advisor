@@ -17,6 +17,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(r"E:\WorkSpace\STS2-AI-Advisor\STS2-AI-Advisor")
@@ -27,7 +28,17 @@ EXPORTER = ROOT / "tools" / "export_run_ckpts.py"
 BENCH = ROOT / "tools" / "e2e-bench" / "target" / "release" / "e2e-bench.exe"
 
 INIT_CKPT = ROOT / "experiments" / "fool_v0114" / "eval_r5" / "fool_r5_13.1M_ema099.pt"
+DAY3_INIT_CKPT = (
+    ROOT
+    / "experiments"
+    / "fool_v0114"
+    / "campaign_50pct"
+    / "eval"
+    / "pinned_d0000375031411_milestone"
+    / "pinned_d0000375031411_milestone_ema0999.pt"
+)
 CAMPAIGN_DIR = ROOT / "experiments" / "fool_v0114" / "campaign_50pct"
+DAY3_DIR = ROOT / "experiments" / "fool_v0114" / "day3_polish"
 PREFLIGHT_DIR = ROOT / "experiments" / "fool_v0114" / "preflight_50pct"
 
 PRACTICE_MIX_DAY1 = {
@@ -47,6 +58,16 @@ PRACTICE_MIX_DAY2 = {
         "BOSS_ACT3_DOUBLE": 0.65,
         "BOSS_ACT1": 0.20,
         "BOSS_ACT2": 0.15,
+    },
+}
+
+PRACTICE_MIX_DAY3 = {
+    "share": 0.16,
+    "boss": 1.0,
+    "boss_mix": {
+        "BOSS_ACT3_DOUBLE": 0.70,
+        "BOSS_ACT2": 0.20,
+        "BOSS_ACT1": 0.10,
     },
 }
 
@@ -85,17 +106,48 @@ def build_train_cmd(
     resume: bool = False,
     day: int = 1,
 ) -> list[str]:
-    is_day2 = day >= 2
-    ascensions = "10" if is_day2 else "10,10,10,10,9"
-    lr_trunk = "4.8e-5" if is_day2 else "5.5e-5"
-    lr_value = "1.6e-4" if is_day2 else "1.8e-4"
-    ent_c_start = "0.0040"
-    ent_c_end = "0.0012" if is_day2 else "0.0020"
-    ent_o_start = "0.0095"
-    ent_o_end = "0.0030" if is_day2 else "0.0050"
-    ent_end = "500000000" if is_day2 else "350000000"
-    practice_mix = PRACTICE_MIX_DAY2 if is_day2 else PRACTICE_MIX_DAY1
-    forced = FORCED_DAY2 if is_day2 else FORCED_DAY1
+    is_day3 = day >= 3
+    is_day2 = day == 2
+    ascensions = "10" if day >= 2 else "10,10,10,10,9"
+    if is_day3:
+        lr_trunk = "1.8e-5"
+        lr_value = "7.2e-5"
+        ent_c_start = "0.0015"
+        ent_c_end = "0.0005"
+        ent_o_start = "0.0035"
+        ent_o_end = "0.0015"
+        ent_end = "125000000"
+        kl_m_max = "1.0"
+        value_only = "8"
+        lr_warmup = "24"
+        practice_mix = PRACTICE_MIX_DAY3
+        forced = None
+        pin_every = "20000000"
+        init_ckpt = DAY3_INIT_CKPT
+        now = int(time.time())
+        anneal_start = str(now + 5400)  # hold 1.5h while Adam settles, then linear decay
+        anneal_hours = "13.5"           # anneal 1.8e-5 -> 2.7e-6 over remaining ~13.5h
+        anneal_drop = "0.85"
+        kl_freeze_at = str(now - 60)    # freeze m=1.0 from start so LR never rebounds upward
+    else:
+        lr_trunk = "4.8e-5" if is_day2 else "5.5e-5"
+        lr_value = "1.6e-4" if is_day2 else "1.8e-4"
+        ent_c_start = "0.0040"
+        ent_c_end = "0.0012" if is_day2 else "0.0020"
+        ent_o_start = "0.0095"
+        ent_o_end = "0.0030" if is_day2 else "0.0050"
+        ent_end = "500000000" if is_day2 else "350000000"
+        kl_m_max = "1.25"
+        value_only = "7"
+        lr_warmup = "12"
+        practice_mix = PRACTICE_MIX_DAY2 if is_day2 else PRACTICE_MIX_DAY1
+        forced = FORCED_DAY2 if is_day2 else FORCED_DAY1
+        pin_every = "25000000"
+        init_ckpt = INIT_CKPT
+        anneal_start = "1893456000"
+        anneal_hours = "24.0"
+        anneal_drop = "0.7"
+        kl_freeze_at = "1893456000"
 
     cmd = [
         str(PY),
@@ -138,11 +190,19 @@ def build_train_cmd(
         "--kl-stop",
         "0.045",
         "--kl-m-max",
-        "1.25",
+        kl_m_max,
+        "--anneal-start",
+        anneal_start,
+        "--anneal-hours",
+        anneal_hours,
+        "--anneal-drop",
+        anneal_drop,
+        "--kl-freeze-at",
+        kl_freeze_at,
         "--value-only-iters",
-        "7",
+        value_only,
         "--lr-warmup-iters",
-        "12",
+        lr_warmup,
         "--ent-combat",
         ent_c_start,
         "--ent-combat-end",
@@ -157,8 +217,6 @@ def build_train_cmd(
         "0.99,0.996,0.999",
         "--practice-mix",
         json.dumps(practice_mix),
-        "--forced",
-        json.dumps(forced),
         "--budget-decisions",
         "800000000",
         "--state-every",
@@ -166,7 +224,7 @@ def build_train_cmd(
         "--full-every",
         "20000000",
         "--pin-every",
-        "25000000",
+        pin_every,
         "--slim-every",
         "15000000",
         "--max-iters",
@@ -176,6 +234,8 @@ def build_train_cmd(
         "--seed-offset",
         str(seed_offset),
     ]
+    if forced is not None:
+        cmd.extend(["--forced", json.dumps(forced)])
     state_pt = save_dir / "state.pt"
     if resume and state_pt.is_file():
         done_file = save_dir / "DONE"
@@ -183,13 +243,13 @@ def build_train_cmd(
             done_file.unlink()
         cmd.extend(["--resume", str(state_pt)])
     else:
-        cmd.extend(["--init", str(INIT_CKPT)])
+        cmd.extend(["--init", str(init_ckpt)])
     return cmd
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["preflight", "day1", "day2"], required=True)
+    ap.add_argument("--mode", choices=["preflight", "day1", "day2", "day3"], required=True)
     ap.add_argument("--max-iters", type=int, default=0)
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
@@ -200,10 +260,15 @@ def main() -> int:
     elif args.mode == "day1":
         iters = args.max_iters or 3050  # ~200M decisions (~24 hours at ~2350 dec/s)
         cmd = build_train_cmd(CAMPAIGN_DIR, max_iters=iters, seed=777, seed_offset=210_000_000, resume=args.resume, day=1)
-    else:
+    elif args.mode == "day2":
         # Day 2: pure A10, Act 3 Double Boss focus, 200M -> ~450M decisions (+3800 iters)
         iters = args.max_iters or 6850
         cmd = build_train_cmd(CAMPAIGN_DIR, max_iters=iters, seed=778, seed_offset=220_000_000, resume=True, day=2)
+    else:
+        # Day 3: low-LR annealing polish from 375M ema0999 (43.33%, avg_floor=39.73)
+        # 1920 iters ~= 125.8M decisions (~15-16 hours), lr_trunk 1.8e-5 -> 2.7e-6, kl_m frozen at 1.0, forced=off
+        iters = args.max_iters or 1920
+        cmd = build_train_cmd(DAY3_DIR, max_iters=iters, seed=779, seed_offset=240_000_000, resume=args.resume, day=3)
 
     print("Running mode:", args.mode, "iters:", iters, flush=True)
     return subprocess.run(cmd).returncode

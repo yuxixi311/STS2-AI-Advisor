@@ -1,26 +1,26 @@
 {
   "schema": 1,
-  "build": "2026.12.05.3",
-  "model_version": "fool-325m-43.33",
+  "build": "2026.12.06.1",
+  "model_version": "fool-day3-80m-48.00",
   "game_version": "v0.114.0",
-  "published_at": "2026-12-05T14:40:00+08:00",
-  "summary_zh": "新增二层先古玩具箱（蜡制遗物）熔化顺序推荐：拾取即生效遗物优先拿、强力遗物最后拿以存活最久 · 包含 43.3% 愚者模型与奖励药水替换修复",
-  "summary_en": "Added Toy Box (wax relic) melting-order recommendation: take free-to-melt one-shots & weakest first, save strongest for last · Includes 43.3% Fool model & reward potion-swap fix",
+  "published_at": "2026-12-06T18:35:00+08:00",
+  "summary_zh": "升级愚者 v0.114.0 Day 3 退火新冠军模型（+probe 探针）：标准 300 种子 A10 胜率跃升至 48.0%（均层 41.3），1,050 种子大样本实测 44.8%（较上代 +2.4 pp，ECE 0.0132）· 包含玩具箱蜡制遗物熔化顺序推荐",
+  "summary_en": "Upgraded Fool v0.114.0 to Day 3 annealed champion (+probe): 48.0% A10 on 300-seed panel (avg floor 41.3), 44.8% across 1,050 paired seeds (+2.4 pp vs previous, ECE 0.0132) · Includes Toy Box wax-relic melting-order advisor",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "2f0df9d3209196f24738a20daaf89f9d4ed5b3b310a60b1085a7527f0893d159",
+      "sha256": "bac1108337afe76a75a8d689562d12b38166763f373430277acb29e3ba3dfb72",
       "size_mb": 34
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "5a6ac65184c3af5575be7f20fc21404c489ed4dd5f6b67c9fb4d2dca21a260d8",
+      "sha256": "29b9dc5a2228b9c585f33f7e900690fc329e81ce5942e0387263b10ccc68ffa7",
       "size_mb": 143
     },
     "steamos_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-steamos.zip",
-      "sha256": "d035d457221088004235aac788c31711945c677318ab58b12ed391ca200e21f3",
+      "sha256": "948804a5275704b0d92491d030db93a3a84c214541d4c9c6f10288a43a04985d",
       "size_mb": 159
     }
   }

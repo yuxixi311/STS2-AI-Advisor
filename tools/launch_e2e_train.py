@@ -43,6 +43,10 @@ def main() -> int:
     ap.add_argument("--kl-high", type=float, default=0.02)
     ap.add_argument("--kl-stop", type=float, default=0.06)
     ap.add_argument("--kl-m-max", type=float, default=1.0)
+    ap.add_argument("--anneal-start", type=float, default=1893456000.0)
+    ap.add_argument("--anneal-hours", type=float, default=24.0)
+    ap.add_argument("--anneal-drop", type=float, default=0.7)
+    ap.add_argument("--kl-freeze-at", type=float, default=1893456000.0)
     ap.add_argument("--floor-coef", type=float, default=0.0)
     ap.add_argument("--floor-ramp", type=int, default=2_000_000)
     ap.add_argument("--value-only-iters", type=int, default=2)
@@ -90,8 +94,10 @@ def main() -> int:
         "floor_coef": args.floor_coef,
         "floor_start": 1 if args.floor_coef > 0 else 0,
         "floor_ramp": args.floor_ramp,
-        "anneal_start": 1893456000,
-        "kl_freeze_at": 1893456000,
+        "anneal_start": args.anneal_start,
+        "anneal_hours": args.anneal_hours,
+        "anneal_drop": args.anneal_drop,
+        "kl_freeze_at": args.kl_freeze_at,
         "budget_decisions": args.budget_decisions,
     }
     if args.lr_input is not None:
