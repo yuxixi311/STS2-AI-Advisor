@@ -136,7 +136,7 @@ index ad4dc55..a6e458e 100644
      /// The option labels, in option index order: "decline", then
      /// "discard &lt;POTION_ID&gt;" per belt slot -- the autopilot's labels
 diff --git a/spire-mentor-mod/SimAdvisor.cs b/spire-mentor-mod/SimAdvisor.cs
-index ea1abab..36f3b45 100644
+index ea1abab..91b0f14 100644
 --- a/spire-mentor-mod/SimAdvisor.cs
 +++ b/spire-mentor-mod/SimAdvisor.cs
 @@ -139,6 +139,12 @@ internal sealed class SimAdvisor
@@ -401,7 +401,7 @@ index ea1abab..36f3b45 100644
                  _inflightScreen = null;
                  _inflightEpoch = -1;
                  _inflightSignature = "";
-@@ -1770,6 +1888,16 @@ internal sealed class SimAdvisor
+@@ -1770,6 +1888,27 @@ internal sealed class SimAdvisor
                      }
                  }
  
@@ -410,27 +410,49 @@ index ea1abab..36f3b45 100644
 +                                             ReferenceEquals(_lastScreen.Screen, forScreen)
 +                    ? _lastScreen
 +                    : null;
++                bool racedBoard = isCombat && !samePosition;
++                RunState? runState = RunManager.Instance.DebugOnlyGetState();
++                Player? me = LocalContext.GetMe(runState);
 +                if (shownOn is { IsWaxMeltOrder: true })
 +                {
 +                    ApplyWaxMeltOrder(advice, shownOn);
++                }
++                else if (isCombat && !racedBoard && me != null)
++                {
++                    ApplyCombatAdviceGuards(advice, me);
++                }
++                else if (!isCombat && shownOn?.OfferedCardIdsByIndex is { Count: > 0 } && me != null)
++                {
++                    ApplyCardOfferGuards(advice, shownOn, me);
 +                }
 +
                  _lastBestLabel = advice.Options.FirstOrDefault(o => o.IsBest)?.Label
                                   ?? advice.Options.FirstOrDefault()?.Label;
                  // A fight reply that raced a board change (our own play, a
-@@ -1792,11 +1920,6 @@ internal sealed class SimAdvisor
+@@ -1781,7 +1920,6 @@ internal sealed class SimAdvisor
+                 // the Anger it had already played (live, 2026-11-08); a
+                 // legal card at the stale index would have been played
+                 // silently instead.
+-                bool racedBoard = isCombat && !samePosition;
+                 if (racedBoard)
+                 {
+                     Logger.Log($"[SimAdvisor] Advice {requestId} raced a board change: shown, not played; the fresh one is coming.");
+@@ -1791,13 +1929,7 @@ internal sealed class SimAdvisor
+                 _lastBestNote = advice.Note;
  
                  SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.Connected);
-                 RunState? runState = RunManager.Instance.DebugOnlyGetState();
+-                RunState? runState = RunManager.Instance.DebugOnlyGetState();
 -                // The screen this reply answers gets its pick ringed (combat: none).
 -                SimScreenDecision? shownOn = !isCombat && _lastScreen != null &&
 -                                             ReferenceEquals(_lastScreen.Screen, forScreen)
 -                    ? _lastScreen
 -                    : null;
-                 SimHud.Instance.ShowAdvice(advice, LocalContext.GetMe(runState), shownOn);
+-                SimHud.Instance.ShowAdvice(advice, LocalContext.GetMe(runState), shownOn);
++                SimHud.Instance.ShowAdvice(advice, me, shownOn);
                  RenderLatchedPeek();
  
-@@ -1830,6 +1953,59 @@ internal sealed class SimAdvisor
+                 // The screen this reply answers, for `pause_on`'s ids and the
+@@ -1830,6 +1962,298 @@ internal sealed class SimAdvisor
          }
      }
  
@@ -487,10 +509,249 @@ index ea1abab..36f3b45 100644
 +        advice.Note = L10n.F("Pick order: {0}", string.Join(" → ", seqParts));
 +    }
 +
++    /// <summary>
++    /// Guard combat recommendations against dry-firing Forgotten Ritual in
++    /// v0.113+/v0.114.0 when 0 cards were exhausted this turn and no active
++    /// exhaust-payoff power/relic exists.
++    /// </summary>
++    private static void ApplyCombatAdviceGuards(SimAdvice advice, Player me)
++    {
++        try
++        {
++            if (advice.Options.Count == 0)
++            {
++                return;
++            }
++            IReadOnlyList<CardModel>? hand = me.PlayerCombatState?.Hand?.Cards;
++            if (hand == null || hand.Count == 0)
++            {
++                return;
++            }
++            int exhTurn = SimCombatLog.CardsExhaustedThisTurn(me.Creature);
++            if (exhTurn > 0)
++            {
++                return;
++            }
++            List<string> powerIds = me.Creature?.Powers?
++                .Select(p => p.Id?.Entry ?? "")
++                .Where(s => !string.IsNullOrEmpty(s))
++                .ToList() ?? new List<string>();
++            List<string> relicIds = me.Relics?
++                .Select(r => r.Id?.Entry ?? "")
++                .Where(s => !string.IsNullOrEmpty(s))
++                .ToList() ?? new List<string>();
++
++            bool IsDryForgottenOption(SimAdviceOption opt)
++            {
++                if (!string.Equals(opt.Action, "play", StringComparison.OrdinalIgnoreCase))
++                {
++                    return false;
++                }
++                if (opt.CardIndex is not int ci || ci < 0 || ci >= hand.Count)
++                {
++                    return false;
++                }
++                return AdviceGuards.IsDryForgottenRitualCombatPlay(
++                    hand[ci]?.Id?.Entry, exhTurn, powerIds, relicIds);
++            }
++
++            GuardReorderResult<SimAdviceOption> res = AdviceGuards.ReorderBlockedToBottom(advice.Options, IsDryForgottenOption);
++            if (res.BlockedCount == 0)
++            {
++                return;
++            }
++            bool bestWasDry = advice.Best != null &&
++                              string.Equals(advice.Best.Action, "play", StringComparison.OrdinalIgnoreCase) &&
++                              advice.Best.CardIndex >= 0 &&
++                              advice.Best.CardIndex < hand.Count &&
++                              AdviceGuards.IsDryForgottenRitualCombatPlay(
++                                  hand[advice.Best.CardIndex]?.Id?.Entry, exhTurn, powerIds, relicIds);
++            if (!res.TopChanged && !bestWasDry)
++            {
++                // Still push dry Forgotten Ritual down in the displayed list.
++                ApplyGuardedOptionList(advice, res.Ordered, res.BlockedCount);
++                return;
++            }
++
++            ApplyGuardedOptionList(advice, res.Ordered, res.BlockedCount);
++            SimAdviceOption promoted = advice.Options[0];
++            advice.Best = new SimBestAction
++            {
++                Action = promoted.Action,
++                CardIndex = promoted.CardIndex ?? -1,
++                TargetIndex = promoted.TargetIndex ?? -1,
++                AllyIndex = promoted.AllyIndex ?? -1,
++                Slot = promoted.Slot ?? -1,
++                Index = promoted.Index ?? -1,
++                Label = promoted.Label,
++            };
++            advice.Plan.Clear();
++            AppendGuardNote(advice, AdviceGuards.GuardNote(AdviceGuards.ReasonForgottenRitualDryCombat, L10n.Lang == "zh"));
++        }
++        catch (Exception ex)
++        {
++            Logger.Log($"[SimAdvisor] Combat advice guard skipped: {ex.Message}");
++        }
++    }
++
++    /// <summary>
++    /// Guard card-acquisition screens (card_reward, choose_a_card, shop) against:
++    ///   1. Cross-class Osty-only Necrobinder cards when the player has no Osty
++    ///      and no Summon enabler in deck/relics;
++    ///   2. Forgotten Ritual offered to a deck with zero active exhaust enablers.
++    /// </summary>
++    private static void ApplyCardOfferGuards(SimAdvice advice, SimScreenDecision decision, Player me)
++    {
++        try
++        {
++            if (advice.Options.Count == 0 || decision.OfferedCardIdsByIndex == null || decision.OfferedCardIdsByIndex.Count == 0)
++            {
++                return;
++            }
++            string charId = me.Character?.Id?.Entry ?? "";
++            List<string> relicIds = me.Relics?
++                .Select(r => r.Id?.Entry ?? "")
++                .Where(s => !string.IsNullOrEmpty(s))
++                .ToList() ?? new List<string>();
++            bool ostyAliveNow = me.PlayerCombatState?.Pets?
++                .Any(p => p.CurrentHp > 0 && AdviceGuards.NormId(p.Monster?.Id?.Entry).Contains("OSTY")) == true;
++
++            var deckCardIds = new List<string>();
++            bool deckHasExhaustEnabler = AdviceGuards.HasExhaustEnablerRelic(relicIds);
++            if (me.Deck?.Cards != null)
++            {
++                foreach (CardModel c in me.Deck.Cards)
++                {
++                    string cid = c.Id?.Entry ?? "";
++                    if (!string.IsNullOrEmpty(cid))
++                    {
++                        deckCardIds.Add(cid);
++                    }
++                    if (!deckHasExhaustEnabler)
++                    {
++                        bool hasExhKw = c.Keywords.Contains(CardKeyword.Exhaust);
++                        bool isCurseOrStatus = c.Type == CardType.Curse || c.Type == CardType.Status;
++                        if (AdviceGuards.IsActiveExhaustEnablerCard(cid, hasExhKw, isCurseOrStatus))
++                        {
++                            deckHasExhaustEnabler = true;
++                        }
++                    }
++                }
++            }
++            bool hasOsty = AdviceGuards.HasOstyAccess(charId, deckCardIds, relicIds, ostyAliveNow);
++            int exhTurn = decision.IsInCombatCardChoice ? SimCombatLog.CardsExhaustedThisTurn(me.Creature) : 0;
++
++            string topReason = "";
++            bool IsBlockedOffer(SimAdviceOption opt)
++            {
++                if (string.Equals(opt.Action, "skip", StringComparison.OrdinalIgnoreCase))
++                {
++                    return false;
++                }
++                if (opt.Index is not int idx || !decision.OfferedCardIdsByIndex.TryGetValue(idx, out string? offeredId))
++                {
++                    return false;
++                }
++                bool blocked = AdviceGuards.ShouldBlockCardOffer(
++                    offeredId, hasOsty, deckHasExhaustEnabler, decision.IsInCombatCardChoice, exhTurn, out string reason);
++                if (blocked && string.IsNullOrEmpty(topReason) && ReferenceEquals(opt, advice.Options[0]))
++                {
++                    topReason = reason;
++                }
++                return blocked;
++            }
++
++            GuardReorderResult<SimAdviceOption> res = AdviceGuards.ReorderBlockedToBottom(advice.Options, IsBlockedOffer);
++            if (res.BlockedCount == 0)
++            {
++                return;
++            }
++            string bestReason = "";
++            bool bestBlocked = advice.Best != null &&
++                               !string.Equals(advice.Best.Action, "skip", StringComparison.OrdinalIgnoreCase) &&
++                               decision.OfferedCardIdsByIndex.TryGetValue(advice.Best.Index, out string? bestCid) &&
++                               AdviceGuards.ShouldBlockCardOffer(
++                                   bestCid, hasOsty, deckHasExhaustEnabler, decision.IsInCombatCardChoice, exhTurn, out bestReason);
++            if (bestBlocked && string.IsNullOrEmpty(topReason))
++            {
++                topReason = bestReason;
++            }
++
++            ApplyGuardedOptionList(advice, res.Ordered, res.BlockedCount);
++            if (!res.TopChanged && !bestBlocked)
++            {
++                return;
++            }
++
++            SimAdviceOption promoted = advice.Options[0];
++            string bestLabel = promoted.Label;
++            if (string.Equals(promoted.Action, "choose", StringComparison.OrdinalIgnoreCase) &&
++                promoted.Index is int pi && pi >= 0 && pi < decision.OptionLabels.Count &&
++                !string.IsNullOrEmpty(decision.OptionLabels[pi]))
++            {
++                bestLabel = decision.OptionLabels[pi];
++            }
++            advice.Best = new SimBestAction
++            {
++                Action = promoted.Action,
++                Index = promoted.Index ?? -1,
++                Label = bestLabel,
++            };
++            AppendGuardNote(advice, AdviceGuards.GuardNote(topReason, L10n.Lang == "zh"));
++        }
++        catch (Exception ex)
++        {
++            Logger.Log($"[SimAdvisor] Card offer guard skipped: {ex.Message}");
++        }
++    }
++
++    private static void ApplyGuardedOptionList(SimAdvice advice, List<SimAdviceOption> reordered, int blockedCount)
++    {
++        int keptCount = reordered.Count - blockedCount;
++        double keptShareSum = 0.0;
++        for (int i = 0; i < keptCount; i++)
++        {
++            if (reordered[i].VisitShare is double s && s > 0)
++            {
++                keptShareSum += s;
++            }
++        }
++        advice.Options.Clear();
++        for (int i = 0; i < reordered.Count; i++)
++        {
++            SimAdviceOption o = reordered[i];
++            o.IsBest = i == 0;
++            o.PickRank = i;
++            if (i >= keptCount)
++            {
++                if (o.VisitShare.HasValue)
++                {
++                    o.VisitShare = 0.0;
++                }
++            }
++            else if (keptShareSum > 1e-9 && o.VisitShare.HasValue)
++            {
++                o.VisitShare = o.VisitShare.Value / keptShareSum;
++            }
++            advice.Options.Add(o);
++        }
++    }
++
++    private static void AppendGuardNote(SimAdvice advice, string guardText)
++    {
++        if (string.IsNullOrWhiteSpace(guardText))
++        {
++            return;
++        }
++        advice.Note = string.IsNullOrWhiteSpace(advice.Note)
++            ? guardText
++            : $"{guardText} · {advice.Note}";
++    }
++
      // ------------------------------------------------------------------
      // Phase 7: takeover ("AI takes this decision" / "AI plays until I stop")
      // ------------------------------------------------------------------
-@@ -2923,30 +3099,38 @@ internal sealed class SimAdvisor
+@@ -2923,30 +3347,38 @@ internal sealed class SimAdvisor
  
      /// <param name="advisorOn">False in Off: write the action log only (no
      /// wire reports, no verdicts, no advice labels).</param>
@@ -535,7 +796,7 @@ index ea1abab..36f3b45 100644
              if (!ShouldLog(entry))
              {
                  continue;
-@@ -3060,6 +3244,7 @@ internal sealed class SimAdvisor
+@@ -3060,6 +3492,7 @@ internal sealed class SimAdvisor
              SendHumanAction("card_play", detail, PlayOf(entry), DrinkOf(entry));
          }
          _historySeen = entries.Count;
@@ -1402,7 +1663,7 @@ index f4dbb45..5850e24 100644
              try
              {
 diff --git a/spire-mentor-mod/SimScreenAdvice.cs b/spire-mentor-mod/SimScreenAdvice.cs
-index 5eda98e..8a36a84 100644
+index 5eda98e..a1a87bf 100644
 --- a/spire-mentor-mod/SimScreenAdvice.cs
 +++ b/spire-mentor-mod/SimScreenAdvice.cs
 @@ -44,6 +44,7 @@ using MegaCrit.Sts2.Core.Nodes.Events;
@@ -1413,7 +1674,7 @@ index 5eda98e..8a36a84 100644
  using MegaCrit.Sts2.Core.Nodes.Relics;
  using MegaCrit.Sts2.Core.Nodes.RestSite;
  using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
-@@ -155,6 +156,13 @@ internal sealed class SimScreenDecision
+@@ -155,6 +156,23 @@ internal sealed class SimScreenDecision
  
      /// <summary>The node that skips this screen, when it has one to ring.</summary>
      public Control? SkipNode;
@@ -1424,10 +1685,20 @@ index 5eda98e..8a36a84 100644
 +
 +    /// <summary>Offered wax relics in button index order when <see cref="IsWaxMeltOrder"/> is true.</summary>
 +    public List<WaxOffer> WaxOffers = new();
++
++    /// <summary>
++    /// Map from option index to raw offered card ID (<c>CardModel.Id.Entry</c>)
++    /// on card-acquisition screens (<c>card_reward</c>, <c>choose_a_card</c>,
++    /// and shop card slots) for <see cref="AdviceGuards"/>.
++    /// </summary>
++    public Dictionary<int, string>? OfferedCardIdsByIndex;
++
++    /// <summary>True for in-combat card-generation choices (<c>choose_a_card</c>).</summary>
++    public bool IsInCombatCardChoice;
  }
  
  internal static class SimScreenAdvice
-@@ -444,6 +452,39 @@ internal static class SimScreenAdvice
+@@ -444,6 +462,39 @@ internal static class SimScreenAdvice
      private const string TreasureRoomPath =
          "/root/Game/RootSceneContainer/Run/RoomContainer/TreasureRoom";
  
@@ -1467,7 +1738,7 @@ index 5eda98e..8a36a84 100644
      /// <summary>
      /// The chest room. Only the relic pick is a judgement call; opening the
      /// chest and proceeding afterwards are answered here (Local) so autoplay
-@@ -455,7 +496,8 @@ internal static class SimScreenAdvice
+@@ -455,7 +506,8 @@ internal static class SimScreenAdvice
          {
              return null;
          }
@@ -1477,7 +1748,7 @@ index 5eda98e..8a36a84 100644
          if (room == null || !GodotObject.IsInstanceValid(room) || !room.IsVisibleInTree())
          {
              return null;
-@@ -470,10 +512,7 @@ internal static class SimScreenAdvice
+@@ -470,10 +522,7 @@ internal static class SimScreenAdvice
          // the chest animation is done (NTreasureRoom.OpenChest). Since v0.113.0
          // the holders sit in one layout per relic count, all but one hidden,
          // so only IsVisibleInTree says whether a holder is on screen.
@@ -1489,7 +1760,7 @@ index 5eda98e..8a36a84 100644
  
          if (holders.Count == 0)
          {
-@@ -795,67 +834,103 @@ internal static class SimScreenAdvice
+@@ -795,67 +844,103 @@ internal static class SimScreenAdvice
  
          // A look at the minigame on every poll, so divinations_total is the
          // count the screen opened with, not the count when F7 first asks.
@@ -1638,7 +1909,7 @@ index 5eda98e..8a36a84 100644
      /// <summary>How long F7 waits for the advisor before it plays
      /// CrystalSpherePick instead.</summary>
      private const int SphereAskWaitMs = 3000;
-@@ -1047,6 +1122,15 @@ internal static class SimScreenAdvice
+@@ -1047,6 +1132,15 @@ internal static class SimScreenAdvice
          }
      }
  
@@ -1654,7 +1925,7 @@ index 5eda98e..8a36a84 100644
      /// <summary>
      /// The run is over. Not a decision, and deliberately NOT clicked: leaving
      /// the game-over screen is the player's call, and autoplay clicking
-@@ -1082,7 +1166,7 @@ internal static class SimScreenAdvice
+@@ -1082,7 +1176,7 @@ internal static class SimScreenAdvice
              {
                  Note = note,
                  Best = new SimBestAction { Action = "choose", Index = 0, Label = label },
@@ -1663,7 +1934,31 @@ index 5eda98e..8a36a84 100644
              },
              Choose = choose,
          };
-@@ -1730,6 +1814,10 @@ internal static class SimScreenAdvice
+@@ -1507,6 +1601,15 @@ internal static class SimScreenAdvice
+         }
+         SimStateExtractor.ApplyEnvelope(state, runState, me);
+ 
++        var shopCardIds = new Dictionary<int, string>();
++        for (int i = 0; i < slots.Count; i++)
++        {
++            if (slots[i].Entry is MerchantCardEntry cardEntry && cardEntry.CreationResult?.Card?.Id?.Entry is string cid)
++            {
++                shopCardIds[i + 1] = cid;
++            }
++        }
++
+         return new SimScreenDecision
+         {
+             AdviceFor = NonCombatBridgeProtocol.ShopState,
+@@ -1521,6 +1624,7 @@ internal static class SimScreenAdvice
+             // Option 0 is "leave" (no slot); the slots follow in option order.
+             OptionNodes = new List<Control?> { null }.Concat(slots.Select(s => (Control?)s)).ToList(),
+             Choose = index => ChooseShopOption(room, slots, index),
++            OfferedCardIdsByIndex = shopCardIds.Count > 0 ? shopCardIds : null,
+         };
+     }
+ 
+@@ -1730,9 +1834,14 @@ internal static class SimScreenAdvice
              ShownCardRewards.Add(_openedCardReward);
              _openedCardReward = null;
          }
@@ -1674,7 +1969,58 @@ index 5eda98e..8a36a84 100644
  
          var cards = new List<Dictionary<string, object?>>();
          var labels = new List<string>();
-@@ -2034,17 +2122,37 @@ internal static class SimScreenAdvice
++        var offeredCardIds = new Dictionary<int, string>();
+         for (int i = 0; i < holders.Count; ++i)
+         {
+             CardModel? card = holders[i].CardModel;
+@@ -1742,6 +1851,10 @@ internal static class SimScreenAdvice
+             data["index"] = i;
+             cards.Add(data);
+             labels.Add(card?.Title ?? "");
++            if (card?.Id?.Entry is string cid && !string.IsNullOrEmpty(cid))
++            {
++                offeredCardIds[i] = cid;
++            }
+         }
+ 
+         RunState? runState = RunManager.Instance.DebugOnlyGetState();
+@@ -1767,6 +1880,7 @@ internal static class SimScreenAdvice
+             // (CardRewardAlternative.Generate adds Skip before any other).
+             SkipNode = RewardSkipButton(screen),
+             Choose = index => ChooseCardReward(screen, index),
++            OfferedCardIdsByIndex = offeredCardIds.Count > 0 ? offeredCardIds : null,
+         };
+     }
+ 
+@@ -1849,6 +1963,7 @@ internal static class SimScreenAdvice
+ 
+         var cards = new List<Dictionary<string, object?>>();
+         var labels = new List<string>();
++        var offeredCardIds = new Dictionary<int, string>();
+         for (int i = 0; i < holders.Count; ++i)
+         {
+             CardModel card = holders[i].CardModel!;
+@@ -1856,6 +1971,10 @@ internal static class SimScreenAdvice
+             data["index"] = i;
+             cards.Add(data);
+             labels.Add(card.Title);
++            if (card.Id?.Entry is string cid && !string.IsNullOrEmpty(cid))
++            {
++                offeredCardIds[i] = cid;
++            }
+         }
+ 
+         bool canSkip = SkipButton(screen) != null;
+@@ -1903,6 +2022,8 @@ internal static class SimScreenAdvice
+             OptionNodes = holders.Select(h => (Control?)h).ToList(),
+             SkipNode = SkipButton(screen),
+             Choose = index => ChooseGeneratedCard(screen, index),
++            OfferedCardIdsByIndex = offeredCardIds.Count > 0 ? offeredCardIds : null,
++            IsInCombatCardChoice = true,
+         };
+     }
+ 
+@@ -2034,17 +2155,37 @@ internal static class SimScreenAdvice
      private static SimScreenDecision? DescribeRewards(NRewardsScreen screen)
      {
          List<NRewardButton> buttons = ClaimableRewards(screen);
@@ -1719,7 +2065,7 @@ index 5eda98e..8a36a84 100644
          NProceedButton? proceed = UiHelper.FindFirst<NProceedButton>(screen);
          if (buttons.Count == 0 && (proceed == null || !proceed.IsEnabled))
          {
-@@ -2085,6 +2193,89 @@ internal static class SimScreenAdvice
+@@ -2085,6 +2226,89 @@ internal static class SimScreenAdvice
          };
      }
  
@@ -1809,7 +2155,7 @@ index 5eda98e..8a36a84 100644
      /// <summary>A potion's display name, or its id if the loc lookup throws.</summary>
      private static string SafePotionTitle(PotionModel potion)
      {
-@@ -2107,9 +2298,13 @@ internal static class SimScreenAdvice
+@@ -2107,9 +2331,13 @@ internal static class SimScreenAdvice
      /// from 0. Null when the advisor does not advertise
      /// <c>capabilities.potion_swap</c>, or no such potion is left.
      /// </summary>
@@ -1825,7 +2171,7 @@ index 5eda98e..8a36a84 100644
          RunState? runState = RunManager.Instance.DebugOnlyGetState();
          Player? me = LocalContext.GetMe(runState);
          if (me == null)
-@@ -2117,7 +2312,7 @@ internal static class SimScreenAdvice
+@@ -2117,7 +2345,7 @@ internal static class SimScreenAdvice
              return null;
          }
          List<NRewardButton> blocked = FullBeltPotionRewards(screen, me);
@@ -1834,7 +2180,7 @@ index 5eda98e..8a36a84 100644
          {
              return null;
          }
-@@ -2161,22 +2356,117 @@ internal static class SimScreenAdvice
+@@ -2161,22 +2389,117 @@ internal static class SimScreenAdvice
              ["options"] = options,
          };
          SimStateExtractor.ApplyEnvelope(state, runState, me);
@@ -1955,7 +2301,7 @@ index 5eda98e..8a36a84 100644
      /// <summary>Full-belt potion rewards still on the screen that we have not
      /// declined (SimPotionRules.BlockedOnlyByFullBelt: Sozu-refused ones stay
      /// hidden, no discard helps there).</summary>
-@@ -2528,7 +2818,7 @@ internal static class SimScreenAdvice
+@@ -2528,7 +2851,7 @@ internal static class SimScreenAdvice
          if (canConfirm && !CardSelectRules.HandOffersMorePicks(selected, maxSelect, holders.Count))
          {
              string label = selected == 1 ? "confirm" : $"confirm ({selected} cards)";
@@ -1964,7 +2310,7 @@ index 5eda98e..8a36a84 100644
                  NonCombatBridgeProtocol.CardSelectState, hand, "NPlayerHand",
                  selected == 1 ? L10n.T("hand select: confirm") : L10n.F("hand select: confirm ({0} cards)", selected), label,
                  _ =>
-@@ -2541,6 +2831,9 @@ internal static class SimScreenAdvice
+@@ -2541,6 +2864,9 @@ internal static class SimScreenAdvice
                      return true;
                  },
                  signature: $"handselect:confirm:{selected}");
@@ -1974,7 +2320,7 @@ index 5eda98e..8a36a84 100644
          }
  
          if (holders.Count == 0)
-@@ -2604,6 +2897,8 @@ internal static class SimScreenAdvice
+@@ -2604,6 +2930,8 @@ internal static class SimScreenAdvice
              State = state,
              OptionCount = holders.Count,
              OptionLabels = labels,
@@ -1983,7 +2329,7 @@ index 5eda98e..8a36a84 100644
              Screen = hand,
              ScreenName = "NPlayerHand",
              // `index == OptionCount` is the takeover's SKIP leg (SimAdvisor).
-@@ -2988,10 +3283,12 @@ internal static class SimScreenAdvice
+@@ -2988,10 +3316,12 @@ internal static class SimScreenAdvice
              State = state,
              OptionCount = holders.Count,
              OptionLabels = labels,
@@ -2414,20 +2760,21 @@ index 60f840b..16cc2f2 100644
      };
  }
 diff --git a/spire-mentor-mod/tests/unit/ModUnitTests.csproj b/spire-mentor-mod/tests/unit/ModUnitTests.csproj
-index 42f59ce..8744025 100644
+index 42f59ce..d08ccaa 100644
 --- a/spire-mentor-mod/tests/unit/ModUnitTests.csproj
 +++ b/spire-mentor-mod/tests/unit/ModUnitTests.csproj
-@@ -57,5 +57,8 @@
+@@ -57,5 +57,9 @@
      <Compile Include="../../FrameLaunchRules.cs" Link="FrameLaunchRules.cs" />
      <Compile Include="../../AutopilotAttach.cs" Link="AutopilotAttach.cs" />
      <Compile Include="../../AgentHeartbeat.cs" Link="AgentHeartbeat.cs" />
 +    <Compile Include="../../VfxCapRules.cs" Link="VfxCapRules.cs" />
++    <Compile Include="../../AdviceGuards.cs" Link="AdviceGuards.cs" />
 +    <Compile Include="../../UpdateRules.cs" Link="UpdateRules.cs" />
 +    <Compile Include="../../WaxRelicOrder.cs" Link="WaxRelicOrder.cs" />
    </ItemGroup>
  </Project>
 diff --git a/spire-mentor-mod/tests/unit/Program.cs b/spire-mentor-mod/tests/unit/Program.cs
-index 38a9046..ad96992 100644
+index 38a9046..9b1b068 100644
 --- a/spire-mentor-mod/tests/unit/Program.cs
 +++ b/spire-mentor-mod/tests/unit/Program.cs
 @@ -1277,6 +1277,28 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
@@ -2477,7 +2824,7 @@ index 38a9046..ad96992 100644
      // Search: a Q within the band is as good as the pick.
      var qs = new List<MarkOption>
      {
-@@ -1526,6 +1559,142 @@ CoachL10nTests.Run(Check);
+@@ -1526,6 +1559,212 @@ CoachL10nTests.Run(Check);
  AutopilotAttachTests.Run(Check);
  AgentHeartbeatTests.Run(Check);
  
@@ -2615,6 +2962,76 @@ index 38a9046..ad96992 100644
 +    Check("wax: partial neural keeps all 3 -> Strawberry first, unknown mid, Vajra last",
 +        string.Join(",", partialOrder.Select(x => x.Id)),
 +        "STRAWBERRY,CUSTOM_MOD_RELIC,VAJRA");
++}
++
++// AdviceGuards: cross-class Osty-only card filter & v0.114.0 Forgotten Ritual dry-play/0-exhaust guard
++{
++    var starterIcDeck = new[] { "STRIKE_IRONCLAD", "DEFEND_IRONCLAD", "BASH", "ASCENDERS_BANE" };
++    var icRelics = new[] { "BURNING_BLOOD" };
++
++    // 1. Cross-class Osty access detection
++    Check("guard: Ironclad starter has no Osty access",
++        AdviceGuards.HasOstyAccess("IRONCLAD", starterIcDeck, icRelics).ToString(), "False");
++    Check("guard: Necrobinder always has Osty access",
++        AdviceGuards.HasOstyAccess("NECROBINDER", Array.Empty<string>(), Array.Empty<string>()).ToString(), "True");
++    Check("guard: Ironclad with Bodyguard (Summon) gains Osty access",
++        AdviceGuards.HasOstyAccess("Ironclad", new[] { "STRIKE_IRONCLAD", "BODYGUARD" }, icRelics).ToString(), "True");
++    Check("guard: Silent with Bound Phylactery relic gains Osty access",
++        AdviceGuards.HasOstyAccess("SILENT", Array.Empty<string>(), new[] { "RELIC.BOUND_PHYLACTERY" }).ToString(), "True");
++    Check("guard: alive Osty pet grants Osty access in combat",
++        AdviceGuards.HasOstyAccess("FOOL", Array.Empty<string>(), Array.Empty<string>(), ostyAliveNow: true).ToString(), "True");
++
++    // 2. Osty-only dead card blocking
++    Check("guard: POKE blocked for non-Necrobinder without Osty",
++        AdviceGuards.ShouldBlockCardOffer("CARD.POKE", false, false, false, 0, out string rPoke).ToString(), "True");
++    Check("guard: POKE reason is osty_missing", rPoke, AdviceGuards.ReasonOstyMissing);
++    Check("guard: FETCH blocked for non-Necrobinder without Osty",
++        AdviceGuards.ShouldBlockCardOffer("FETCH", false, false, false, 0, out _).ToString(), "True");
++    Check("guard: RIGHT_HAND_HAND blocked for non-Necrobinder without Osty",
++        AdviceGuards.ShouldBlockCardOffer("RIGHT_HAND_HAND", false, false, false, 0, out _).ToString(), "True");
++    Check("guard: BODYGUARD (Summon) is NOT blocked for non-Necrobinder",
++        AdviceGuards.ShouldBlockCardOffer("BODYGUARD", false, false, false, 0, out _).ToString(), "False");
++    Check("guard: FETCH allowed when player has Osty access",
++        AdviceGuards.ShouldBlockCardOffer("FETCH", true, false, false, 0, out _).ToString(), "False");
++
++    // 3. Forgotten Ritual card-reward guard (0 exhaust vs real exhaust enabler; Ascender's Bane excluded)
++    Check("guard: Ascender's Bane does NOT count as active exhaust enabler",
++        AdviceGuards.IsActiveExhaustEnablerCard("ASCENDERS_BANE", hasExhaustKeyword: true, isCurseOrStatus: true).ToString(), "False");
++    Check("guard: Forgotten Ritual itself does NOT count as exhaust enabler",
++        AdviceGuards.IsActiveExhaustEnablerCard("FORGOTTEN_RITUAL", hasExhaustKeyword: true).ToString(), "False");
++    Check("guard: True Grit counts as active exhaust enabler",
++        AdviceGuards.IsActiveExhaustEnablerCard("TRUE_GRIT", hasExhaustKeyword: false).ToString(), "True");
++    Check("guard: Offering (Exhaust keyword) counts as active exhaust enabler",
++        AdviceGuards.IsActiveExhaustEnablerCard("OFFERING", hasExhaustKeyword: true).ToString(), "True");
++    Check("guard: Forgotten Ritual blocked on card_reward when deck has 0 exhaust enablers",
++        AdviceGuards.ShouldBlockCardOffer("FORGOTTEN_RITUAL", false, deckHasExhaustEnabler: false, isInCombatChoose: false, 0, out string rFr).ToString(), "True");
++    Check("guard: Forgotten Ritual reason is forgotten_ritual_no_exhaust", rFr, AdviceGuards.ReasonForgottenRitualNoExhaust);
++    Check("guard: Forgotten Ritual allowed on card_reward when deck has exhaust enabler",
++        AdviceGuards.ShouldBlockCardOffer("FORGOTTEN_RITUAL", false, deckHasExhaustEnabler: true, isInCombatChoose: false, 0, out _).ToString(), "False");
++    Check("guard: Forgotten Ritual allowed on in-combat choose_a_card if card already exhausted this turn",
++        AdviceGuards.ShouldBlockCardOffer("FORGOTTEN_RITUAL", false, deckHasExhaustEnabler: false, isInCombatChoose: true, cardsExhaustedThisTurn: 1, out _).ToString(), "False");
++
++    // 4. Forgotten Ritual dry combat play guard
++    Check("guard: dry Forgotten Ritual combat play blocked when cards_exhausted_this_turn == 0",
++        AdviceGuards.IsDryForgottenRitualCombatPlay("FORGOTTEN_RITUAL", 0, Array.Empty<string>(), icRelics).ToString(), "True");
++    Check("guard: Forgotten Ritual combat play allowed after exhausting a card this turn",
++        AdviceGuards.IsDryForgottenRitualCombatPlay("FORGOTTEN_RITUAL", 1, Array.Empty<string>(), icRelics).ToString(), "False");
++    Check("guard: Forgotten Ritual combat play allowed with Dark Embrace active",
++        AdviceGuards.IsDryForgottenRitualCombatPlay("FORGOTTEN_RITUAL", 0, new[] { "DARK_EMBRACE_POWER" }, icRelics).ToString(), "False");
++    Check("guard: Forgotten Ritual combat play allowed with Dead Branch relic",
++        AdviceGuards.IsDryForgottenRitualCombatPlay("FORGOTTEN_RITUAL", 0, Array.Empty<string>(), new[] { "DEAD_BRANCH" }).ToString(), "False");
++
++    // 5. Reordering preserves relative order & never breaks mandatory all-blocked offers
++    var opts = new[] { "FORGOTTEN_RITUAL", "BASH", "STRIKE", "END_TURN" };
++    GuardReorderResult<string> reordered = AdviceGuards.ReorderBlockedToBottom(opts, x => x == "FORGOTTEN_RITUAL");
++    Check("guard: dry Forgotten Ritual demoted behind Bash",
++        string.Join(",", reordered.Ordered), "BASH,STRIKE,END_TURN,FORGOTTEN_RITUAL");
++    Check("guard: TopChanged is true when index 0 was blocked", reordered.TopChanged.ToString(), "True");
++
++    var allBlocked = new[] { "POKE", "FETCH", "UNLEASH" };
++    GuardReorderResult<string> mandatory = AdviceGuards.ReorderBlockedToBottom(allBlocked, _ => true);
++    Check("guard: all-blocked mandatory pick stays unchanged (TopChanged=false)", mandatory.TopChanged.ToString(), "False");
++    Check("guard: all-blocked order preserved", string.Join(",", mandatory.Ordered), "POKE,FETCH,UNLEASH");
 +}
 +
  if (OperatingSystem.IsWindows())
