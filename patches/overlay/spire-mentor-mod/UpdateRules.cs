@@ -46,7 +46,7 @@ internal static class UpdateRules
     /// <c>version.json</c> beside <c>SpireMentor.dll</c>. Keep aligned with
     /// repo root <c>version.json</c> when cutting releases.
     /// </summary>
-    public const string CompiledBuild = "2026.12.07.2";
+    public const string CompiledBuild = "2026.12.11.1";
 
     /// <summary>
     /// Compiled fallback model pack id when <c>version.json</c> is absent.

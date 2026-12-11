@@ -3,7 +3,14 @@
 **Project root:** `E:\WorkSpace\STS2-AI-Advisor\STS2-AI-Advisor`  
 **GitHub Repo:** `https://github.com/yuxixi311/STS2-AI-Advisor` (Release tag: `v0.114.0-release`)  
 **Checkpointed:** `2026-12-03`  
-**Target Game:** *Slay the Spire 2* `public-beta` `v0.114.0` (`commit a7b9a9c0`, Workshop `BaseLib >= 3.4.7`).
+**Target Game:** *Slay the Spire 2* `public-beta` `v0.115.0` (`commit 5b7e59a8`, 2026-12-11; plays on the `v0.114.0` engine via `PLAYS_AS`), previously `v0.114.0` (`commit a7b9a9c0`, Workshop `BaseLib >= 3.4.7`).
+
+## v0.115.0 Adaptation (build `2026.12.11.1`)
+
+- `PLAYS_AS` maps the `0.115` line to `V0_114_0` in all three twins (Rust `sts2-core/src/game_version.rs`, mod `GameVersionFormat.cs`, Python `sts2_client.py`). The old advisor refused `v0.115.0` outright (`unsupported_game_version`, no advice); the new one serves the unchanged v0.114 nets.
+- Mod: added `SimGameVersion.Engine` (engine build) and switched the two `UnmovablePower` `== "v0.114.0"` gates in `SimCombatLog.cs` to it (still `DistinctBy` in v0.115 decomp). `AdvisorBrainRules.Eligible` now accepts v0.115 for v0.114 Instinct targets.
+- Verified: `SpireMentor.dll` RefCheck binds 363 types / 694 members / 48 name targets against v0.115 `sts2.dll`; live game load shows `game v0.115.0 plays as v0.114.0`; advisor connects; live TCP card-reward/combat requests with `game_version: v0.115.0` return Instinct advice identical to v0.114.
+- **Not yet ported (sim still uses v0.114 effects):** Necrobinder Fear (Attack→Skill, Ethereal, 2(3) Vuln), Death March (0 cost, 4(6)), Sculpting Strike+ (2 cards), Blight Strike 9(11), Sow (2 cost, 12(16)); Fool Show Off (Rare 0-cost Aim rework), Locked In (0 cost + Exhaust), Steady Cadence (rework), Harmonic Shield 5(7) per-Melody; Fossil Stalker only gains Strength from player damage. A proper port needs a `V0_115_0` engine build. v0.115 decomp lives at `E:\WorkSpace\STS2-AI-Advisor\decomp\v0.115.0` (not committed).
 
 ---
 

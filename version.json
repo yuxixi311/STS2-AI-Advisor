@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "build": "2026.12.07.3",
+  "build": "2026.12.11.1",
   "model_version": "fool-48.0+ic-v0114-78.9",
-  "game_version": "v0.114.0",
-  "published_at": "2026-12-07T06:09:54+08:00",
-  "summary_zh": "新增铁甲战士 v0.114.0 原生微调模型 ironclad_v0114 (+probe)：550 局 A10 胜率跃升至 78.9%（较旧版 +4.0 pp，A0 100% / A5 98.8%，ECE 0.0106），从神经网络根源掌握新版「被遗忘的仪式」与「准备迎战」· 包含跨职业奥斯提护栏与 48.0% 愚者模型",
-  "summary_en": "Added native Ironclad v0.114.0 specialist model ironclad_v0114 (+probe): 78.9% A10 across 550 paired seeds (+4.0 pp vs v0.111 allchar, A0 100% / A5 98.8%, ECE 0.0106), natively mastering v0.114 Forgotten Ritual & Expect a Fight · Includes Osty cross-class guard & 48.0% Fool model",
+  "game_version": "v0.115.0",
+  "published_at": "2026-12-11T23:07:49+08:00",
+  "summary_zh": "适配游戏 v0.115.0（公测分支）：新版游戏沿用 v0.114.0 规则引擎与全部现有策略模型（战士 78.9% / 静默 / 亡灵 / 愚者 48.0%，未更换模型），修复旧版顾问在 v0.115.0 下拒绝给出建议的问题。注：v0.115 新改动的亡灵契约师/愚者卡牌（恐惧、死亡行军、播种、炫技、锁定、稳定节奏、和声护盾等）暂按 v0.114 效果估值。",
+  "summary_en": "Game v0.115.0 (public-beta) support: v0.115.x now plays on the v0.114.0 engine with all existing models unchanged (no model swap), fixing the advisor refusing to advise on v0.115.0. Note: v0.115 reworked Necrobinder/Fool cards are still valued with their v0.114 effects.",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
