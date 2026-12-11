@@ -10,17 +10,17 @@
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "366044d63af1a03616ce0fbd84d6dcbc07fc5024efeb3478c7f22477e98ea1d6",
+      "sha256": "098cab46682cfa72beb0e0ff9c6783b45dddbfde27de473e246fd79f0453bfa4",
       "size_mb": 34
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "f75953505bbb3232c259bb719c25cdb52965968c0a2c4d91dd906049e4089720",
+      "sha256": "e6a4ce22ec0801423534d0f3fb28335f742f12eb5b671d8bcc54a7a1076903bd",
       "size_mb": 161
     },
     "steamos_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-steamos.zip",
-      "sha256": "7296638b926c76464739c2fb2d118d674bcd1f336329ca3da273ca53c44a6b06",
+      "sha256": "bedbe1ec4750d3360993198017c6575e6dd1b41d2ca8d2e6969c641e78596789",
       "size_mb": 177
     }
   }
