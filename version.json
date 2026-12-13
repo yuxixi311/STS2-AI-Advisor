@@ -1,26 +1,26 @@
 {
   "schema": 1,
-  "build": "2026.12.13.1",
+  "build": "2026.12.13.2",
   "model_version": "fool-48.0+ic-v0114-78.9",
   "game_version": "v0.115.0",
-  "published_at": "2026-12-13T12:17:08+08:00",
+  "published_at": "2026-12-13T12:32:05+08:00",
   "summary_zh": "原生适配 v0.115.0 完整规则引擎 + 4项实战策略与缺陷修复：① 原生实现 v0.115.0 亡灵契约师(5张)与愚者(17张+4能力)全机制重做；② 修复静默猎人药水栏 Action 104/105 无法高亮且无意义建议的 bug；③ 修复铁甲战士未消耗牌时仍空打「被遗忘的仪式」；④ 新增二层偷牌怪返还牌的「拿回 / 舍弃（免费删牌）」评估建议；⑤ 新增「克隆质变路线」策略（亮剑/肾上腺素/灵体/爪击等+帕埃尔的成长+火堆寻路/翻倍+多莉之镜）。（模型尚未更换，v0.115 亡灵/愚者/储君/故障机器人新策略训练即将发布）",
   "summary_en": "Native v0.115.0 engine port + 4 live advisor fixes & Clone win-route strategy: (1) Full v0.115.0 Necrobinder & Fool card/power reworks; (2) Fix Silent Action 104/105 unhighlightable potion advice; (3) Block dry Forgotten Ritual combat plays with 0 exhausts; (4) Advise Reclaim vs Leave (free card removal) on Act 2 Thieving Hopper stolen cards; (5) Add exponential Clone win-route strategy (Flash of Steel/Adrenaline/Apparition/Finesse/Claw + Pael Growth + campfire routing/cloning + Dolly Mirror).",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "75d707d245cc5afc31e1dc3f9e97269276e46d99adbbd941b37b35d478cd31f5",
+      "sha256": "a1e26821a38beee9b3a62e00ffb4bdcfc82a2375d66db43c9417e00d3774f933",
       "size_mb": 34
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "bf7c782e19ac1ae845fe0d0bf20c20a2791fad49f4b289ee69224b54b75bc9ab",
+      "sha256": "95085db6df9d1d5c3675aa2c4b52165932f1f7cfed755ddac34e384af4c735d3",
       "size_mb": 162
     },
     "steamos_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-steamos.zip",
-      "sha256": "bedbe1ec4750d3360993198017c6575e6dd1b41d2ca8d2e6969c641e78596789",
+      "sha256": "f165027edbebf5e7d5668220b8afc14331a169453c72d64428bd700e6a1f4cdc",
       "size_mb": 177
     }
   }
