@@ -1,26 +1,26 @@
 {
   "schema": 1,
-  "build": "2026.12.14.3",
+  "build": "2026.12.14.4",
   "model_version": "v0115-6spec-ic+si+df+rg+nc+fl",
   "game_version": "v0.115.0+",
-  "published_at": "2026-12-14T13:26:00+08:00",
+  "published_at": "2026-12-14T13:38:18+08:00",
   "summary_zh": "取消硬性游戏版本锁定，支持跨版本前向兼容（未来 v0.116.0 / v1.0.0 等更新将自动沿用最新引擎与全部6职业专精模型继续产出建议，不再整体报错停摆；单屏遇到未收录新卡/新遗物时局部安全降级，不影响其他角色与对局）。仅需约 15 MB 增量热更新。",
   "summary_en": "Remove hard game-version lock with forward-compatibility fallback: future game updates (v0.116.0+, v1.0.0+) automatically run on the latest v0.115.0 engine and all 6 specialist models instead of refusing advice globally (unknown new cards/relics gracefully degrade per-screen). ~15 MB fast binary update.",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "8843b204ee18e603644ce76942f25ead47ccd975a645fad2b041ae84701f94c3",
+      "sha256": "3131cb02c20040ce38014fa192b05037a748be6d19303204070102de4c7b8304",
       "size_mb": 15
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "6c1481eca49e162f5d41f874273658ba7eb2cd1636cde0eae7319538cf0f4b17",
+      "sha256": "a0e0c698b26d1bba50d096d0e9d3c0c4534fd5aec51e08529e1d2f14a6fe6dfe",
       "size_mb": 198
     },
     "steamos_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-steamos.zip",
-      "sha256": "f07904b29fc65850454bfbc238ca3c349cf0e12d1a1caa50cc0b9629396c28fd",
+      "sha256": "0f175b7ac77f92e22bc831fd65a448b71452fe2f2046cf54f1dc1997ecd169d6",
       "size_mb": 214
     }
   }
