@@ -1,27 +1,27 @@
 {
   "schema": 1,
-  "build": "2026.12.14.5",
+  "build": "2026.12.14.6",
   "model_version": "v0115-d11k+ic114+fl115",
   "game_version": "v0.115.0+",
-  "published_at": "2026-12-14T15:05:00+08:00",
+  "published_at": "2026-12-14T15:24:29+08:00",
   "summary_zh": "全角色策略大跃升（接入上游 MIT 110亿决策 allchar_d11000 与 v0.115 愚者专精 + 自研 A0/A5/A10 胜率探针，同时保留更强的铁甲专精）：愚者 A10 56.0%（+10.7pp，A0/A5 99%）、故障机器人 74.8%（+3.3pp）、储君 67.6%（+4.8pp）、静默猎人 66.2%（+2.2pp）、亡灵契约师 56.7%（+3.2pp）、铁甲战士 77.3%；安装包精简瘦身约 80 MB，支持跨版本前向兼容并自动清理旧权重。",
   "summary_en": "Major 6-character A10 upgrade combining MIT upstream 11.0B allchar_d11000 & v0.115 Fool d330 (with calibrated A0/A5/A10 +probe) plus Ironclad v0.114 specialist: Ironclad 77.3%, Defect 74.8% (+3.3pp), Regent 67.6% (+4.8pp), Silent 66.2% (+2.2pp), Necrobinder 56.7% (+3.2pp), Fool 56.0% (+10.7pp). ~80 MB smaller bundle, forward-compat v0.115.0+, auto-prunes obsolete models.",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "7fcc106751c19e45f75e6637684fa3a98a3f763b36ad415f1c30e34bc541ff93",
+      "sha256": "068b05fa44ace5ae39e7da76820554a70c9f34b8bb8eebbc8d808f3de650fccb",
       "size_mb": 15
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "823ba5d5fa11ec182b1d5f1c4f3cec9ede49cf6fb3cf151c62e8b0f7741b4c23",
+      "sha256": "91d650f3ebb08b0f0738f42ff1c3e51938fa205e903159559c154f44757222a8",
       "size_mb": 125
     },
     "steamos_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-steamos.zip",
-      "sha256": "0f175b7ac77f92e22bc831fd65a448b71452fe2f2046cf54f1dc1997ecd169d6",
-      "size_mb": 214
+      "sha256": "6ca6e8045639226c2289754f0450bc09ba2b28a09c6613f8ab050bdc9a6f0190",
+      "size_mb": 140
     }
   }
 }
