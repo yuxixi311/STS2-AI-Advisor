@@ -1,27 +1,27 @@
 {
   "schema": 1,
-  "build": "2026.12.14.1",
+  "build": "2026.12.14.2",
   "model_version": "v0115-6spec-ic+si+df+rg+nc+fl",
   "game_version": "v0.115.0",
-  "published_at": "2026-12-14T11:54:22+08:00",
+  "published_at": "2026-12-14T12:08:41+08:00",
   "summary_zh": "v0.115.0 全6职业专精模型大更新（全部内置A0-A10胜率探针 +probe）：新增故障机器人(defect_v0115, A10 71.5%)、储君(regent_v0115, A10 62.8%)专精；重训适配 v0.115.0 大改版的愚者(fool_v0115, A10 45.3%, 较旧版+6.5pp)与亡灵契约师(necro_v0115, A10 53.5%)；保留铁甲战士(A10 77.3%)与静默猎人(A10 64.0%)专精。完整覆盖 A0(96%-99%) / A5(91.5%-97.5%) / A8(79%-98%) / A10。",
   "summary_en": "v0.115.0 full 6-character specialist model pack (all with calibrated A0-A10 +probe): adds native v0.115.0 Defect (71.5% A10) & Regent (62.8% A10) specialists, retrains Fool (45.3% A10, +6.5pp vs v0.114) and Necrobinder (53.5% A10) for v0.115.0 card reworks, alongside Ironclad (77.3% A10) & Silent (64.0% A10).",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "61b8aa99dffc2f428e3e94080552ac9f71a2b1609c3f102d021b85cdcd0d84d5",
+      "sha256": "449f9b0995055210e5dd09fa38fe5a4416206b3f7527fdeec599547eb99c071d",
       "size_mb": 15
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "76bc3d42947b2c3ae96f6814aa167bbc262cc37f4b69ea5a8e2d008bd778ce75",
+      "sha256": "3824336ec32d8d8f4f8d3ef613f6cd6abcb303fb0b01239e73639dc656e5ee09",
       "size_mb": 198
     },
     "steamos_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-steamos.zip",
-      "sha256": "f165027edbebf5e7d5668220b8afc14331a169453c72d64428bd700e6a1f4cdc",
-      "size_mb": 177
+      "sha256": "f07904b29fc65850454bfbc238ca3c349cf0e12d1a1caa50cc0b9629396c28fd",
+      "size_mb": 214
     }
   }
 }
