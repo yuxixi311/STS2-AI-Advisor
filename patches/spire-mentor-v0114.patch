@@ -24,10 +24,132 @@ index f996ede..f5c4467 100644
              int? ally = planned ? step.Step.AllyIndex ?? o.AllyIndex : o.AllyIndex;
              marks.Add(new Mark(kind, key, tier, markOrder, target, ally, o.Label, o.Share, o.Q));
 diff --git a/spire-mentor-mod/GameVersionFormat.cs b/spire-mentor-mod/GameVersionFormat.cs
-index acd29be..09191f5 100644
+index acd29be..75c1dc6 100644
 --- a/spire-mentor-mod/GameVersionFormat.cs
 +++ b/spire-mentor-mod/GameVersionFormat.cs
-@@ -94,12 +94,12 @@ internal static class GameVersionFormat
+@@ -54,14 +54,17 @@ internal static class GameVersionFormat
+ 
+     /// <summary>
+     /// The build of <paramref name="builds"/> that plays
+-    /// <paramref name="version"/>: the build itself, or, for a hotfix (same
+-    /// major and minor, higher patch: <c>"v0.113.1"</c>), the newest build of
+-    /// that line whose patch is not above it (<c>"v0.113.0"</c>). The game
+-    /// ships hotfixes as bug-fix updates, and the advisor runs them on the
+-    /// base build's engine (<c>sts2_client.hotfix_base</c>). Null when no
+-    /// build fits: a new minor is a content update, not a hotfix, unless
+-    /// <see cref="PlaysAs"/> names its line. Both sides are compared in wire
+-    /// form (<see cref="Normalize"/>).
++    /// <paramref name="version"/>:
++    /// <list type="number">
++    ///   <item>Explicit <see cref="PlaysAs"/> line overrides;</item>
++    ///   <item>Exact build or same-line hotfix (same major.minor, patch &gt;= base);</item>
++    ///   <item>Forward-compatibility fallback: any newer game update
++    ///         (e.g. <c>v0.116.0</c>, <c>v0.117.1-beta</c>, <c>v1.0.0</c>) plays on
++    ///         the newest listed build whose <c>(major, minor, patch)</c> is not
++    ///         above it, so future Steam patches never lock out the advisor.</item>
++    /// </list>
++    /// Returns null only when <paramref name="version"/> is unparseable or
++    /// strictly older than every listed build.
+     /// </summary>
+     public static string? EngineBuild(string? version, IEnumerable<string> builds)
+     {
+@@ -70,46 +73,133 @@ internal static class GameVersionFormat
+         {
+             return null;
+         }
++        List<string> normalizedBuilds = builds
++            .Select(Normalize)
++            .Where(b => b != null)
++            .Select(b => b!)
++            .ToList();
+         foreach (var (line, engine) in PlaysAs)
+         {
+             if (line == (major, minor))
+             {
+-                return builds.Select(Normalize).Contains(engine) ? engine : null;
++                return normalizedBuilds.Contains(engine) ? engine : null;
+             }
+         }
+-        string? best = null;
++        // 1. Prefer exact match or same-line hotfix.
++        string? sameLine = null;
+         long bestPatch = -1;
+-        foreach (string b in builds)
++        foreach (string bw in normalizedBuilds)
+         {
+-            string? bw = Normalize(b);
+-            if (bw != null && TryParts(bw, out long bMajor, out long bMinor, out long bPatch) &&
++            if (TryParts(bw, out long bMajor, out long bMinor, out long bPatch) &&
+                 bMajor == major && bMinor == minor && bPatch <= patch && bPatch > bestPatch)
+             {
+-                best = bw;
++                sameLine = bw;
+                 bestPatch = bPatch;
+             }
+         }
+-        return best;
++        if (sameLine != null)
++        {
++            return sameLine;
++        }
++        // 2. Forward-compat fallback: newest supported build <= (major, minor, patch).
++        string? fallback = null;
++        (long Major, long Minor, long Patch) bestTuple = (-1, -1, -1);
++        var req = (major, minor, patch);
++        foreach (string bw in normalizedBuilds)
++        {
++            if (TryParts(bw, out long bMajor, out long bMinor, out long bPatch))
++            {
++                var cand = (bMajor, bMinor, bPatch);
++                if (cand.CompareTo(req) <= 0 && (fallback == null || cand.CompareTo(bestTuple) > 0))
++                {
++                    fallback = bw;
++                    bestTuple = cand;
++                }
++            }
++        }
++        return fallback;
++    }
++
++    /// <summary>
++    /// True when <paramref name="version"/> resolves via forward-compatibility
++    /// fallback (a newer minor/major line not yet explicitly listed in
++    /// <paramref name="builds"/> or <see cref="PlaysAs"/>).
++    /// </summary>
++    public static bool IsForwardCompat(string? version, IEnumerable<string> builds)
++    {
++        string? wire = Normalize(version);
++        if (wire == null || !TryParts(wire, out long major, out long minor, out long patch))
++        {
++            return false;
++        }
++        foreach (var (line, _) in PlaysAs)
++        {
++            if (line == (major, minor))
++            {
++                return false;
++            }
++        }
++        bool hasSameLine = false;
++        bool hasOlderOrEqual = false;
++        var req = (major, minor, patch);
++        foreach (string b in builds)
++        {
++            string? bw = Normalize(b);
++            if (bw != null && TryParts(bw, out long bMajor, out long bMinor, out long bPatch))
++            {
++                if (bMajor == major && bMinor == minor && bPatch <= patch)
++                {
++                    hasSameLine = true;
++                }
++                if ((bMajor, bMinor, bPatch).CompareTo(req) <= 0)
++                {
++                    hasOlderOrEqual = true;
++                }
++            }
++        }
++        return !hasSameLine && hasOlderOrEqual;
+     }
  
      /// <summary>
      /// Game lines the advisor has no build of yet, each with the build it
@@ -42,8 +164,47 @@ index acd29be..09191f5 100644
 -    public static readonly ((long Major, long Minor) Line, string Engine)[] PlaysAs = { };
 +    public static readonly ((long Major, long Minor) Line, string Engine)[] PlaysAs = Array.Empty<((long Major, long Minor) Line, string Engine)>();
  
-     /// <summary>The three numbers of a wire-form build (<c>"v0.113.1"</c>).</summary>
+-    /// <summary>The three numbers of a wire-form build (<c>"v0.113.1"</c>).</summary>
++    /// <summary>
++    /// Extract leading <c>(major, minor, patch)</c> from a wire-form build,
++    /// tolerating pre-release suffixes (<c>"v0.116.0-beta"</c>) and 2- or
++    /// 4-part version strings (<c>"v1.0"</c>, <c>"v1.0.2.4"</c>).
++    /// </summary>
      private static bool TryParts(string wire, out long major, out long minor, out long patch)
+     {
+         major = minor = patch = 0;
+-        string[] parts = wire.Length > 1 && wire[0] == 'v' ? wire.Substring(1).Split('.') : Array.Empty<string>();
+-        return parts.Length == 3
+-            && parts.All(p => p.Length > 0 && p.Length <= 9 && p.All(char.IsAsciiDigit))
+-            && long.TryParse(parts[0], out major)
+-            && long.TryParse(parts[1], out minor)
+-            && long.TryParse(parts[2], out patch);
++        if (wire.Length <= 1 || (wire[0] != 'v' && wire[0] != 'V'))
++        {
++            return false;
++        }
++        string body = wire.Substring(1);
++        int sep = body.IndexOfAny(new[] { '-', '+' });
++        if (sep >= 0)
++        {
++            body = body.Substring(0, sep);
++        }
++        string[] parts = body.Split('.');
++        if (parts.Length < 2)
++        {
++            return false;
++        }
++        string p0 = parts[0];
++        string p1 = parts[1];
++        string p2 = parts.Length >= 3 ? parts[2] : "0";
++        return p0.Length > 0 && p0.Length <= 9 && p0.All(char.IsAsciiDigit)
++            && p1.Length > 0 && p1.Length <= 9 && p1.All(char.IsAsciiDigit)
++            && p2.Length > 0 && p2.Length <= 9 && p2.All(char.IsAsciiDigit)
++            && long.TryParse(p0, out major)
++            && long.TryParse(p1, out minor)
++            && long.TryParse(p2, out patch);
+     }
+ }
 diff --git a/spire-mentor-mod/MainFile.cs b/spire-mentor-mod/MainFile.cs
 index e88f128..dcfafdd 100644
 --- a/spire-mentor-mod/MainFile.cs
@@ -1649,10 +1810,10 @@ index 5019855..571d178 100644
                  : gains.Count();
          }
 diff --git a/spire-mentor-mod/SimGameVersion.cs b/spire-mentor-mod/SimGameVersion.cs
-index 4fe60b2..da9f324 100644
+index 4fe60b2..cc6f66a 100644
 --- a/spire-mentor-mod/SimGameVersion.cs
 +++ b/spire-mentor-mod/SimGameVersion.cs
-@@ -23,12 +23,21 @@ namespace SpireMentor;
+@@ -23,12 +23,23 @@ namespace SpireMentor;
  internal static class SimGameVersion
  {
      /// <summary>The game builds this DLL is checked against.</summary>
@@ -1667,14 +1828,40 @@ index 4fe60b2..da9f324 100644
 +
 +    /// <summary>
 +    /// The build whose rules the running game follows (<see cref="GameVersionFormat.EngineBuild"/>): the
-+    /// build itself, its hotfix base, or the build a <see cref="GameVersionFormat.PlaysAs"/> line plays as.
-+    /// Falls back to <see cref="Wire"/> for an unsupported build. Compare
-+    /// version-gated game rules against this, not <see cref="Wire"/>.
++    /// build itself, its hotfix base, a <see cref="GameVersionFormat.PlaysAs"/> line, or (for newer
++    /// unrecognized updates like v0.116.0+) the newest supported build in forward-compat mode.
 +    /// </summary>
 +    public static string Engine => _engine ??= GameVersionFormat.EngineBuild(Wire, Supported) ?? Wire;
++
++    /// <summary>True when running on a newer game update in forward-compatibility mode.</summary>
++    public static bool IsForwardCompat => GameVersionFormat.IsForwardCompat(Wire, Supported);
  
      /// <summary>
      /// The running game's build in wire form (<c>"v0.111.0"</c>), resolved
+@@ -61,7 +72,13 @@ internal static class SimGameVersion
+             return Fallback;
+         }
+         string? engine = GameVersionFormat.EngineBuild(running, Supported);
+-        if (engine != null && engine != running)
++        if (engine != null && GameVersionFormat.IsForwardCompat(running, Supported))
++        {
++            Logger.Log(
++                $"[SimGameVersion] forward-compat: game {running} is newer than {engine}; " +
++                $"running on {engine} engine & specialists (unaffected characters work normally).");
++        }
++        else if (engine != null && engine != running)
+         {
+             // A hotfix (v0.113.1 on v0.113.0) or a PlaysAs line: reported as it is, and the advisor plays it on that
+             // build's engine.
+@@ -70,7 +87,7 @@ internal static class SimGameVersion
+         else if (engine == null)
+         {
+             Logger.Log(
+-                $"[SimGameVersion] WARNING: game {running} is not one this Spire Mentor supports " +
++                $"[SimGameVersion] WARNING: game {running} is older than supported builds " +
+                 $"({string.Join(", ", Supported)}). Parts of the mod may fail on it.");
+         }
+         return running;
 diff --git a/spire-mentor-mod/SimHelp.cs b/spire-mentor-mod/SimHelp.cs
 index ecaeffe..0d8371f 100644
 --- a/spire-mentor-mod/SimHelp.cs
@@ -3482,10 +3669,10 @@ index 42f59ce..d08ccaa 100644
    </ItemGroup>
  </Project>
 diff --git a/spire-mentor-mod/tests/unit/Program.cs b/spire-mentor-mod/tests/unit/Program.cs
-index 38a9046..e3025f0 100644
+index 38a9046..cec548d 100644
 --- a/spire-mentor-mod/tests/unit/Program.cs
 +++ b/spire-mentor-mod/tests/unit/Program.cs
-@@ -66,14 +66,16 @@ Check("default is stable", GameVersionFormat.Default, "v0.107.1");
+@@ -66,18 +66,24 @@ Check("default is stable", GameVersionFormat.Default, "v0.107.1");
  
  // GameVersionFormat.EngineBuild: a hotfix (same major.minor, higher patch)
  // plays on its line's newest listed build; a new minor plays on nothing.
@@ -3498,23 +3685,39 @@ index 38a9046..e3025f0 100644
  Check("engine: v0.111.1 stable", GameVersionFormat.EngineBuild("v0.111.1", supportedBuilds), "v0.111.0");
  Check("engine: newest base of the line", GameVersionFormat.EngineBuild("v0.113.5", new[] { "v0.113.0", "v0.113.4", "v0.113.6" }), "v0.113.4");
 -Check("engine: new minor", GameVersionFormat.EngineBuild("v0.115.0", supportedBuilds), null);
-+Check("engine: new minor", GameVersionFormat.EngineBuild("v0.116.0", supportedBuilds), null);
++Check("engine: newer minor forward-compat -> v0.115.0", GameVersionFormat.EngineBuild("v0.116.0", supportedBuilds), "v0.115.0");
++Check("engine: newer major forward-compat -> v0.115.0", GameVersionFormat.EngineBuild("v1.0.0", supportedBuilds), "v0.115.0");
++Check("engine: forward-compat flag true for v0.116.0", GameVersionFormat.IsForwardCompat("v0.116.0", supportedBuilds).ToString(), "True");
++Check("engine: forward-compat flag false for native v0.115.0", GameVersionFormat.IsForwardCompat("v0.115.0", supportedBuilds).ToString(), "False");
 +Check("engine: v0.115 is its own build", GameVersionFormat.EngineBuild("v0.115.0", supportedBuilds), "v0.115.0");
 +Check("engine: v0.115 hotfix", GameVersionFormat.EngineBuild("0.115.3", supportedBuilds), "v0.115.0");
  Check("engine: v0.114 is its own build", GameVersionFormat.EngineBuild("v0.114.0", supportedBuilds), "v0.114.0");
  Check("engine: v0.114 hotfix", GameVersionFormat.EngineBuild("0.114.2", supportedBuilds), "v0.114.0");
  Check("engine: older than the line", GameVersionFormat.EngineBuild("v0.107.0", supportedBuilds), null);
-@@ -1192,6 +1194,9 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+-Check("engine: suffix", GameVersionFormat.EngineBuild("v0.113.1-beta", supportedBuilds), null);
++Check("engine: beta suffix forward-compat", GameVersionFormat.EngineBuild("v0.116.1-beta", supportedBuilds), "v0.115.0");
++Check("engine: suffix on supported line", GameVersionFormat.EngineBuild("v0.113.1-beta", supportedBuilds), "v0.113.0");
+ Check("engine: null", GameVersionFormat.EngineBuild(null, supportedBuilds), null);
+ 
+ // ChoiceInference: which option the human picked, from a before/after diff.
+@@ -1188,10 +1194,15 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+     Check("eligible: other character", E("SILENT", "v0.111.0"), "False");
+     Check("eligible: other build", E("IRONCLAD", "v0.107.1"), "False");
+     Check("eligible: hotfix of the build", E("IRONCLAD", "v0.111.2"), "True");
+-    Check("eligible: next minor", E("IRONCLAD", "v0.112.0"), "False");
++    Check("eligible: next minor forward-compat", E("IRONCLAD", "v0.112.0"), "True");
      Check("eligible: unknown build is the stable one", E("IRONCLAD", null), "False");
      Check("eligible: no run", E(null, "v0.111.0"), "False");
      Check("eligible: no capability", AdvisorBrainRules.Eligible(new List<InstinctTarget>(), "IRONCLAD", "v0.111.0").ToString(), "False");
 +    var ironclad115 = new List<InstinctTarget> { new("Ironclad", "v0.115.0") };
 +    Check("eligible: v0.115 plays natively on v0.115", AdvisorBrainRules.Eligible(ironclad115, "IRONCLAD", "v0.115.0").ToString(), "True");
-+    Check("eligible: v0.116 does not", AdvisorBrainRules.Eligible(ironclad115, "IRONCLAD", "v0.116.0").ToString(), "False");
++    Check("eligible: v0.116 forward-compat stays eligible", AdvisorBrainRules.Eligible(ironclad115, "IRONCLAD", "v0.116.0").ToString(), "True");
++    Check("eligible: v1.0.0 forward-compat stays eligible", AdvisorBrainRules.Eligible(ironclad115, "IRONCLAD", "v1.0.0").ToString(), "True");
++    Check("eligible: ancient v0.99.0 stays ineligible", AdvisorBrainRules.Eligible(ironclad115, "IRONCLAD", "v0.99.0").ToString(), "False");
  
      Check("requested: Instinct where it plays", AdvisorBrainRules.Requested("instinct", known: true, eligible: true), "instinct");
      Check("requested: Search, quietly, where it does not", AdvisorBrainRules.Requested("instinct", known: true, eligible: false), "search");
-@@ -1277,6 +1282,28 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+@@ -1277,6 +1288,28 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
      Check("swap ask: older advisor keeps today's loot screen", PotionSwapAdvice.ShouldAsk(0, 1, 0).ToString(), "False");
      Check("swap ask: nothing blocked", PotionSwapAdvice.ShouldAsk(0, 0, 1).ToString(), "False");
  
@@ -3543,7 +3746,7 @@ index 38a9046..e3025f0 100644
      var belt = new List<string?> { "FIRE_POTION", "BLOCK_POTION", "FIRE_POTION" };
      Check("swap labels: decline, then the autopilot's discard labels",
          string.Join("|", PotionSwapAdvice.Labels(belt)), "decline|discard FIRE_POTION|discard BLOCK_POTION|discard FIRE_POTION");
-@@ -1337,6 +1364,17 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+@@ -1337,6 +1370,17 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
      };
      Check("marks: card reward pick + skip alt", Show(AdviceMarks.Build(rewardMarks, null)), "ScreenOption1:Best#1 Skip0:Alt");
  
@@ -3561,7 +3764,7 @@ index 38a9046..e3025f0 100644
      // Search: a Q within the band is as good as the pick.
      var qs = new List<MarkOption>
      {
-@@ -1526,6 +1564,358 @@ CoachL10nTests.Run(Check);
+@@ -1526,6 +1570,358 @@ CoachL10nTests.Run(Check);
  AutopilotAttachTests.Run(Check);
  AgentHeartbeatTests.Run(Check);
  
@@ -4210,7 +4413,7 @@ index ef60c57..d24239b 100644
  
  def engine_game_version(state: dict[str, Any]) -> str:
 diff --git a/sts2-pycli/python/sts2_client.py b/sts2-pycli/python/sts2_client.py
-index 7f56188..c0eed0d 100644
+index 7f56188..3a4dc60 100644
 --- a/sts2-pycli/python/sts2_client.py
 +++ b/sts2-pycli/python/sts2_client.py
 @@ -42,7 +42,7 @@ DEFAULT_GAME_VERSION = "v0.111.0"
@@ -4222,7 +4425,7 @@ index 7f56188..c0eed0d 100644
  #: Steam beta builds whose content the engine has only partly ported: the
  #: advisor answers on them, and labels the answer approximate (GH #1303).
  #: v0.113.0's port landed with #1319 (run level) and #1330 (The Fool's cards);
-@@ -55,8 +55,8 @@ _BUILD_RE = re.compile(r"v(\d{1,9})\.(\d{1,9})\.(\d{1,9})")
+@@ -55,39 +55,46 @@ _BUILD_RE = re.compile(r"v(\d{1,9})\.(\d{1,9})\.(\d{1,9})")
  
  #: Game lines the engine has no build of yet, each with the build it plays
  #: on: ``(major, minor)`` -> engine build, for every patch of the line.
@@ -4233,6 +4436,60 @@ index 7f56188..c0eed0d 100644
  #: Rust twin: ``game_version::PLAYS_AS``; mod twin: ``GameVersionFormat.PlaysAs``.
  PLAYS_AS: dict[tuple[int, int], str] = {}
  
+ 
++_COMPAT_BUILD_RE = re.compile(r"[vV]?(\d{1,9})\.(\d{1,9})(?:\.(\d{1,9}))?(?:[-+\.].*)?")
++
++
+ def hotfix_base(version: str) -> str | None:
+-    """The supported build a hotfix of it plays on, or None.
+-
+-    A hotfix keeps the major and minor numbers and raises the patch
+-    (``v0.113.1`` after ``v0.113.0``). The game ships those as bug-fix
+-    updates, so the engine of the newest supported build in the same line,
+-    patch not above the hotfix's, is the right one: ``v0.113.1`` →
+-    ``v0.113.0``. A new minor is a content update and maps to nothing unless
+-    :data:`PLAYS_AS` names its line; neither
+-    does a build older than every supported one of its line.
+-    Rust twin: ``GameVersion::from_str`` (``sts2-core/src/game_version.rs``).
++    """The supported build ``version`` plays on, or None.
++
++    Checks :data:`PLAYS_AS` first, then exact/same-line hotfixes
++    (``v0.113.1`` → ``v0.113.0``), and finally falls back forward-compatibly
++    to the newest supported build whose ``(major, minor, patch)`` is not above
++    ``version`` (e.g. ``v0.116.0`` / ``v1.0.0`` → ``v0.115.0``), so future
++    game updates do not lock out the live advisor.
++    Rust twin: ``GameVersion::parse_compat`` (``sts2-core/src/game_version.rs``).
+     """
+-    m = _BUILD_RE.fullmatch(version.strip())
++    m = _COMPAT_BUILD_RE.fullmatch(version.strip())
+     if m is None:
+         return None
+-    major, minor, patch = (int(g) for g in m.groups())
++    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3) or "0")
+     if (major, minor) in PLAYS_AS:
+         return PLAYS_AS[major, minor]
+-    best: tuple[int, str] | None = None
++    same_line: tuple[int, str] | None = None
++    fallback: tuple[tuple[int, int, int], str] | None = None
+     for supported in SUPPORTED_GAME_VERSIONS:
+         sm = _BUILD_RE.fullmatch(supported)
+         assert sm is not None, supported
+         s_major, s_minor, s_patch = (int(g) for g in sm.groups())
+         if (s_major, s_minor) == (major, minor) and s_patch <= patch:
+-            if best is None or s_patch > best[0]:
+-                best = (s_patch, supported)
+-    return None if best is None else best[1]
++            if same_line is None or s_patch > same_line[0]:
++                same_line = (s_patch, supported)
++        if (s_major, s_minor, s_patch) <= (major, minor, patch):
++            if fallback is None or (s_major, s_minor, s_patch) > fallback[0]:
++                fallback = ((s_major, s_minor, s_patch), supported)
++    if same_line is not None:
++        return same_line[1]
++    return None if fallback is None else fallback[1]
+ 
+ 
+ def normalize_game_version(version: str) -> str:
 diff --git a/sts2-pycli/scripts/stage_advisor.py b/sts2-pycli/scripts/stage_advisor.py
 index 7bbf7b2..6d65a46 100644
 --- a/sts2-pycli/scripts/stage_advisor.py
@@ -6033,10 +6290,62 @@ index 153719f..2aaccfa 100644
          prompt
      } else if !source.is_empty() {
 diff --git a/sts2-rs/crates/sts2-advisor/src/headless.rs b/sts2-rs/crates/sts2-advisor/src/headless.rs
-index 4935231..8493e59 100644
+index 4935231..f18bfe7 100644
 --- a/sts2-rs/crates/sts2-advisor/src/headless.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/headless.rs
-@@ -783,7 +783,7 @@ mod tests {
+@@ -676,26 +676,42 @@ pub fn to_headless_combat_play(state: &Value) -> Result<Value, HeadlessError> {
+     Ok(out)
+ }
+ 
+-/// `envelope_game_version`, `None` for the legacy build (v0.107.1): the
+-/// build named on the envelope, a hotfix as its base build.
++/// Resolve `game_version` with forward-compatibility fallback: returns
++/// `(Option<engine_str>, is_compat_fallback)` where `None` means the legacy
++/// `v0.107.1` build, and any newer Steam update (`v0.116.0`, `v1.0.0`, ...)
++/// transparently runs on `GameVersion::LATEST` (`v0.115.0`) instead of
++/// locking out advice.
+ ///
+ /// # Errors
+ ///
+-/// [`HeadlessError::GameVersion`] for a build outside the supported set.
+-pub fn game_version(msg: &Value) -> Result<Option<&'static str>, HeadlessError> {
++/// [`HeadlessError::GameVersion`] only for malformed values or builds strictly
++/// older than `v0.107.1`.
++pub fn game_version_compat(msg: &Value) -> Result<(Option<&'static str>, bool), HeadlessError> {
+     use sts2_core::game_version::GameVersion;
+     match get(msg, "game_version") {
+-        Value::Null => Ok(None),
+-        Value::String(s) if s.trim().is_empty() => Ok(None),
+-        Value::String(s) => match s.parse::<GameVersion>() {
+-            Ok(GameVersion::V0_107_1) => Ok(None),
+-            Ok(v) => Ok(Some(v.as_str())),
++        Value::Null => Ok((None, false)),
++        Value::String(s) if s.trim().is_empty() => Ok((None, false)),
++        Value::String(s) => match GameVersion::parse_compat(s) {
++            Ok((GameVersion::V0_107_1, compat)) => Ok((None, compat)),
++            Ok((v, compat)) => Ok((Some(v.as_str()), compat)),
+             Err(_) => Err(unsupported_game_version(get(msg, "game_version"))),
+         },
+         other => Err(unsupported_game_version(other)),
+     }
+ }
+ 
++/// `envelope_game_version`, `None` for the legacy build (v0.107.1): the
++/// build named on the envelope, a hotfix as its base build, or the newest
++/// supported build for forward-compatible newer game updates (`v0.116.0`+).
++///
++/// # Errors
++///
++/// [`HeadlessError::GameVersion`] for a malformed value or a build older than
++/// `v0.107.1`.
++pub fn game_version(msg: &Value) -> Result<Option<&'static str>, HeadlessError> {
++    game_version_compat(msg).map(|(v, _)| v)
++}
++
+ /// `UnsupportedGameVersionError(raw)`: written for the player, since the
+ /// mod renders it in the HUD as the advice note.
+ fn unsupported_game_version(raw: &Value) -> HeadlessError {
+@@ -783,7 +799,7 @@ mod tests {
          assert_eq!(
              refused.to_string(),
              "Spire Mentor's advisor does not support game version 'v0.99.0' (supported: \
@@ -6172,7 +6481,7 @@ index e4ac7b0..8319599 100644
 +    ),
  ];
 diff --git a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
-index e27ac31..4160472 100644
+index e27ac31..a7d4e43 100644
 --- a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
 @@ -30,18 +30,40 @@ pub const INSTINCT_CHARACTERS: [&str; 5] =
@@ -6919,18 +7228,45 @@ index e27ac31..4160472 100644
          );
          let out = match out {
              Ok(o) => o,
-@@ -1033,7 +1558,9 @@ mod tests {
+@@ -1002,7 +1527,7 @@ mod tests {
+         let fool = json!({"run_state": {"character": "FOOL"}, "game_version": "v0.111.0"});
+         assert_eq!(
+             InstinctAdvisor::eligibility(&fool).as_deref(),
+-            Some("Instinct plays the Fool on v0.113.0 and v0.114.0 only (this game is v0.111.0)")
++            Some("Instinct plays the Fool on v0.113.0, v0.114.0 and v0.115.0 only (this game is v0.111.0)")
+         );
+         let fool_new = json!({"run_state": {"character": "FOOL"}, "game_version": "v0.113.0"});
+         assert_eq!(InstinctAdvisor::eligibility(&fool_new), None);
+@@ -1013,7 +1538,7 @@ mod tests {
+         let legacy = json!({"run_state": {"character": "IRONCLAD"}});
+         assert_eq!(
+             InstinctAdvisor::eligibility(&legacy).as_deref(),
+-            Some("Instinct plays v0.111.0, v0.113.0 and v0.114.0 only (this game is v0.107.1)")
++            Some("Instinct plays v0.111.0, v0.113.0, v0.114.0 and v0.115.0 only (this game is v0.107.1)")
+         );
+         assert_eq!(engine_game_version(&legacy), INSTINCT_GAME_VERSION);
+         assert_eq!(engine_game_version(&ok), "v0.113.0");
+@@ -1033,8 +1558,17 @@ mod tests {
          let fool = json!({"run_state": {"character": "FOOL"}, "game_version": "v0.114.0"});
          assert_eq!(InstinctAdvisor::eligibility(&fool), None);
          assert_eq!(engine_game_version(&fool), "v0.114.0");
 -        let unknown = json!({"run_state": {"character": "SILENT"}, "game_version": "v0.115.0"});
+-        assert!(crate::headless::game_version(&unknown).is_err());
 +        let v115 = json!({"run_state": {"character": "SILENT"}, "game_version": "v0.115.0"});
-+        assert_eq!(engine_game_version(&v115), "v0.114.0", "v0.115 plays as v0.114");
-+        let unknown = json!({"run_state": {"character": "SILENT"}, "game_version": "v0.116.0"});
-         assert!(crate::headless::game_version(&unknown).is_err());
++        assert_eq!(engine_game_version(&v115), "v0.115.0", "v0.115 runs natively");
++        let future = json!({"run_state": {"character": "SILENT"}, "game_version": "v0.116.0"});
++        assert_eq!(crate::headless::game_version(&future).unwrap(), Some("v0.115.0"));
++        assert_eq!(InstinctAdvisor::eligibility(&future), None);
++        assert_eq!(engine_game_version(&future), "v0.115.0");
++        let future_fool = json!({"run_state": {"character": "FOOL"}, "game_version": "v0.117.1-beta"});
++        assert_eq!(InstinctAdvisor::eligibility(&future_fool), None);
++        assert_eq!(engine_game_version(&future_fool), "v0.115.0");
++        let ancient = json!({"run_state": {"character": "SILENT"}, "game_version": "v0.99.0"});
++        assert!(crate::headless::game_version(&ancient).is_err());
      }
  
-@@ -1042,6 +1569,29 @@ mod tests {
+     #[test]
+@@ -1042,6 +1576,29 @@ mod tests {
          assert!(is_coop(&json!({"player_count": 2})));
          assert!(!is_coop(&json!({"player_count": null})));
          assert!(!is_coop(&json!({"player_count": "x"})));
@@ -7467,9 +7803,18 @@ index beb0172..7091e37 100644
              return Outcome::Advice(json!({
                  "note": trf("no run-policy net: {error}", &[("error", &error)]),
 diff --git a/sts2-rs/crates/sts2-advisor/src/serve.rs b/sts2-rs/crates/sts2-advisor/src/serve.rs
-index 1cfe7a1..b631b61 100644
+index 1cfe7a1..fcb2948 100644
 --- a/sts2-rs/crates/sts2-advisor/src/serve.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/serve.rs
+@@ -103,7 +103,7 @@ const BUILD_GATED_CHARACTERS: [(&str, &str, GameVersion); 1] =
+ #[must_use]
+ pub fn unsupported_character(msg: &Value) -> Option<(String, String)> {
+     let build = match get(msg, "game_version") {
+-        Value::String(s) if !s.trim().is_empty() => s.parse::<GameVersion>().ok()?,
++        Value::String(s) if !s.trim().is_empty() => GameVersion::parse_compat(s).ok()?.0,
+         Value::Null | Value::String(_) => GameVersion::V0_107_1,
+         _ => return None,
+     };
 @@ -398,6 +398,11 @@ pub struct Settings {
      pub sims: u32,
      pub boss_sims: u32,
@@ -7509,7 +7854,29 @@ index 1cfe7a1..b631b61 100644
          }
      }
  }
-@@ -1179,17 +1190,46 @@ impl Advisor {
+@@ -1167,10 +1178,18 @@ impl Advisor {
+         search_tree_log: &mut Option<Value>,
+         logged_step: Option<usize>,
+     ) -> Result<Value, Refusal> {
+-        // The build the mod reports; an unknown build is refused first.
+-        let version = crate::headless::game_version(msg)
++        // The build the mod reports; newer Steam patches run in forward-compat
++        // mode on the newest supported engine instead of locking out advice.
++        let (version, is_compat) = crate::headless::game_version_compat(msg)
+             .map_err(|e| Refusal::GameVersion(e.to_string(), get(msg, "game_version").clone()))?;
+-        self.note_game_version(version.unwrap_or("v0.107.1"));
++        let engine_ver = version.unwrap_or("v0.107.1");
++        if is_compat {
++            let raw_ver = py::str_of(get(msg, "game_version"));
++            self.info(&format!(
++                "forward-compat: game {raw_ver} running on {engine_ver} engine & models"
++            ));
++        }
++        self.note_game_version(engine_ver);
+         if let Some((raw, note)) = unsupported_character(msg) {
+             return Err(Refusal::Character(raw, note));
+         }
+@@ -1179,17 +1198,46 @@ impl Advisor {
          }
          freeze_fight_run_hp(&mut self.room_hp, &mut self.fight_hp, state);
          let is_boss = get(state, "room_type").as_str() == Some("Boss");
@@ -7558,7 +7925,7 @@ index 1cfe7a1..b631b61 100644
              let mut log = Vec::new();
              let out = {
                  let mut session = lock(&self.session);
-@@ -1231,7 +1271,8 @@ impl Advisor {
+@@ -1231,7 +1279,8 @@ impl Advisor {
          }
          let mut advice = if let Some(a) = instinct_advice {
              if advice_for == "combat_action" {
@@ -7568,7 +7935,7 @@ index 1cfe7a1..b631b61 100644
              } else {
                  a
              }
-@@ -1239,11 +1280,30 @@ impl Advisor {
+@@ -1239,11 +1288,30 @@ impl Advisor {
              self.screen_advice(state, advice_for, &fight_cfg, sims)?
          } else if advice_for == "combat_action" {
              let mut log = Vec::new();
@@ -7600,7 +7967,7 @@ index 1cfe7a1..b631b61 100644
                  Some(&mut self.mirror),
                  &self.names,
                  &mut log,
-@@ -1259,6 +1319,7 @@ impl Advisor {
+@@ -1259,6 +1327,7 @@ impl Advisor {
                  e => Refusal::Error(e.to_string()),
              })?;
              let advice = crate::coop::apply_ally_wait(state, out.advice);
@@ -8944,10 +9311,10 @@ index ae1a8b9..2fd8489 100644
          let idx = usize::try_from(card).ok().filter(|i| *i > 0).map(|i| i - 1);
          if let Some(c) = idx.and_then(|i| state.cards.get_mut(i)) {
 diff --git a/sts2-rs/crates/sts2-core/src/game_version.rs b/sts2-rs/crates/sts2-core/src/game_version.rs
-index bc852a6..2ab214a 100644
+index bc852a6..06656b2 100644
 --- a/sts2-rs/crates/sts2-core/src/game_version.rs
 +++ b/sts2-rs/crates/sts2-core/src/game_version.rs
-@@ -50,15 +50,21 @@ pub enum GameVersion {
+@@ -50,17 +50,27 @@ pub enum GameVersion {
      /// `>= V0_114_0` (GH #1924: the Fool rework and a few shared rules).
      #[serde(rename = "v0.114.0")]
      V0_114_0,
@@ -8969,8 +9336,14 @@ index bc852a6..2ab214a 100644
 +        GameVersion::V0_115_0,
      ];
  
++    /// Newest natively modeled build; newer unrecognized STS2 updates fall back
++    /// to this build via [`GameVersion::parse_compat`].
++    pub const LATEST: GameVersion = GameVersion::V0_115_0;
++
      /// The canonical `vX.Y.Z` spelling (what [`fmt::Display`] prints).
-@@ -69,6 +75,7 @@ impl GameVersion {
+     #[must_use]
+     pub const fn as_str(self) -> &'static str {
+@@ -69,6 +79,7 @@ impl GameVersion {
              GameVersion::V0_111_0 => "v0.111.0",
              GameVersion::V0_113_0 => "v0.113.0",
              GameVersion::V0_114_0 => "v0.114.0",
@@ -8978,7 +9351,7 @@ index bc852a6..2ab214a 100644
          }
      }
  
-@@ -122,7 +129,10 @@ impl GameVersion {
+@@ -122,7 +133,10 @@ impl GameVersion {
              GameVersion::V0_107_1 => {
                  u64::from(crate::dotnet_rng::deterministic_hash_code(text) as u32)
              }
@@ -8990,7 +9363,7 @@ index bc852a6..2ab214a 100644
                  xxhash_rust::xxh64::xxh64(text.as_bytes(), 0)
              }
          }
-@@ -148,7 +158,10 @@ impl GameVersion {
+@@ -148,7 +162,10 @@ impl GameVersion {
      pub fn run_seed_hash(self, seed: &str) -> u64 {
          match self {
              GameVersion::V0_107_1 => self.seed_hash(seed),
@@ -9002,7 +9375,7 @@ index bc852a6..2ab214a 100644
                  .strip_prefix("old")
              {
                  Some(rest) => u64::from(crate::dotnet_rng::deterministic_hash_code(rest) as u32),
-@@ -182,7 +195,10 @@ impl GameVersion {
+@@ -182,7 +199,10 @@ impl GameVersion {
      pub fn seed_add(self, a: u64, b: u64) -> u64 {
          match self {
              GameVersion::V0_107_1 => u64::from((a as u32).wrapping_add(b as u32)),
@@ -9014,7 +9387,7 @@ index bc852a6..2ab214a 100644
                  a.wrapping_add(b)
              }
          }
-@@ -219,7 +235,10 @@ impl GameVersion {
+@@ -219,7 +239,10 @@ impl GameVersion {
      pub fn normalize_seed(self, seed: u64) -> u64 {
          match self {
              GameVersion::V0_107_1 => u64::from(seed as u32),
@@ -9026,7 +9399,7 @@ index bc852a6..2ab214a 100644
          }
      }
  }
-@@ -233,14 +252,17 @@ impl fmt::Display for GameVersion {
+@@ -233,14 +256,17 @@ impl fmt::Display for GameVersion {
  /// Game lines the engine has no build of yet, each with the build it plays
  /// on: `(major, minor)` → the engine build. Every patch of the line maps.
  ///
@@ -9047,7 +9420,68 @@ index bc852a6..2ab214a 100644
  pub struct ParseGameVersionError(pub String);
  
  impl FromStr for GameVersion {
-@@ -343,7 +365,7 @@ mod tests {
+@@ -283,6 +309,60 @@ impl FromStr for GameVersion {
+     }
+ }
+ 
++impl GameVersion {
++    /// Forward-compatible version resolution for live advisor / bridge inputs.
++    ///
++    /// Returns `(engine_version, is_compat_fallback)`:
++    /// * Exact supported builds, same-line hotfixes (`v0.115.2`), and `PLAYS_AS`
++    ///   lines resolve identically to `FromStr` with `is_compat_fallback = false`.
++    /// * Any newer version (`v0.116.0`, `v0.117.1-beta`, `v1.0.0`, or an
++    ///   in-between minor like `v0.112.0`) resolves to the newest build in
++    ///   [`GameVersion::ALL`] whose `(major, minor, patch)` is not above it,
++    ///   with `is_compat_fallback = true`, so Steam patches never lock out the
++    ///   live advisor.
++    /// * Builds strictly older than `v0.107.1` (e.g. `v0.99.0`) and unparseable
++    ///   strings still return `Err`.
++    pub fn parse_compat(s: &str) -> Result<(Self, bool), ParseGameVersionError> {
++        if let Ok(exact) = s.parse::<Self>() {
++            return Ok((exact, false));
++        }
++        let err = || ParseGameVersionError(s.to_string());
++        let (major, minor, patch) = parse_compat_triple(s).ok_or_else(err)?;
++        GameVersion::ALL
++            .into_iter()
++            .filter_map(|v| {
++                let vt = parse_triple(&v.as_str()[1..])?;
++                (vt <= (major, minor, patch)).then_some((vt, v))
++            })
++            .max_by_key(|&(vt, _)| vt)
++            .map(|(_, v)| (v, true))
++            .ok_or_else(err)
++    }
++}
++
++/// Loose semver prefix parser for forward compatibility: accepts `"v0.116.0"`,
++/// `"0.116.1-beta"`, `"v1.0"`, `"v1.0.2.4"` -> `(major, minor, patch)`.
++fn parse_compat_triple(s: &str) -> Option<(u32, u32, u32)> {
++    let trimmed = s.trim();
++    let bare = trimmed
++        .strip_prefix('v')
++        .or_else(|| trimmed.strip_prefix('V'))
++        .unwrap_or(trimmed);
++    // Strip trailing pre-release / build metadata (`-beta`, `+abc`).
++    let core = bare.split(['-', '+']).next()?.trim();
++    let mut parts = core.split('.');
++    let major_s = parts.next()?;
++    let minor_s = parts.next()?;
++    let patch_s = parts.next().unwrap_or("0");
++    let parse_num = |p: &str| -> Option<u32> {
++        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
++            return None;
++        }
++        p.parse::<u32>().ok()
++    };
++    Some((parse_num(major_s)?, parse_num(minor_s)?, parse_num(patch_s)?))
++}
++
+ /// `"0.113.1"` → `(0, 113, 1)`: exactly three dot-separated ASCII-digit
+ /// components.
+ fn parse_triple(s: &str) -> Option<(u32, u32, u32)> {
+@@ -343,7 +423,7 @@ mod tests {
              // A new minor is a content update, not a hotfix (unless
              // PLAYS_AS names its line).
              "v0.112.0",
@@ -9056,7 +9490,7 @@ index bc852a6..2ab214a 100644
              // Older than every supported build of its line.
              "v0.107.0",
              "v0.113.-1",
-@@ -384,6 +406,18 @@ mod tests {
+@@ -384,6 +464,52 @@ mod tests {
          }
      }
  
@@ -9069,6 +9503,40 @@ index bc852a6..2ab214a 100644
 +                Ok(GameVersion::V0_115_0),
 +                "{raw:?}"
 +            );
++        }
++    }
++
++    #[test]
++    fn parse_compat_falls_back_forward_for_newer_game_updates() {
++        assert_eq!(
++            GameVersion::parse_compat("v0.115.0"),
++            Ok((GameVersion::V0_115_0, false))
++        );
++        assert_eq!(
++            GameVersion::parse_compat("v0.115.3"),
++            Ok((GameVersion::V0_115_0, false))
++        );
++        for newer in [
++            "v0.116.0",
++            "0.116.1",
++            "v0.117.0-beta",
++            "v0.120.5",
++            "v1.0.0",
++            "v1.0",
++            "v1.2.3.4",
++        ] {
++            assert_eq!(
++                GameVersion::parse_compat(newer),
++                Ok((GameVersion::V0_115_0, true)),
++                "{newer:?}"
++            );
++        }
++        assert_eq!(
++            GameVersion::parse_compat("v0.112.0"),
++            Ok((GameVersion::V0_111_0, true))
++        );
++        for bad in ["", "latest", "v0.99.0", "v0.107.0"] {
++            assert!(GameVersion::parse_compat(bad).is_err(), "{bad:?}");
 +        }
 +    }
 +
@@ -9878,7 +10346,7 @@ index 84d9a86..5dbf270 100644
          cell.get_or_init(|| {
              let d = data::data_for(version);
 diff --git a/sts2-rs/crates/sts2-workbench/src/combat_import.rs b/sts2-rs/crates/sts2-workbench/src/combat_import.rs
-index 05b06f6..49eca0e 100644
+index 05b06f6..27d8f78 100644
 --- a/sts2-rs/crates/sts2-workbench/src/combat_import.rs
 +++ b/sts2-rs/crates/sts2-workbench/src/combat_import.rs
 @@ -105,7 +105,7 @@ const ORB_TITLE_TO_ID: [(&str, &str); 6] = [
@@ -9974,7 +10442,30 @@ index 05b06f6..49eca0e 100644
      if ally.get("hp_lost_this_turn") == Some(&Value::Bool(true)) {
          out.insert("hp_lost_this_turn".into(), json!(true));
      }
-@@ -1502,6 +1562,9 @@ pub fn combat_wire_from_bridge(
+@@ -1313,16 +1373,17 @@ fn resolve_power_appliers(out: &mut Value, seats: &BTreeMap<String, i64>) {
+ /// levels act in a fight). Twin of `sts2_core::ascension::combat_ascension`.
+ const BLITZ_FIGHT_ASCENSION: [u8; 6] = [0, 0, 0, 8, 9, 9];
+ 
+-/// `$.game_version` for the wire: the build, normalized (a hotfix is its
+-/// base build), or `None` for v0.107.1 and a board that names no build.
++/// `$.game_version` for the wire: the build, normalized (a hotfix or newer
++/// forward-compatible game update maps to the newest supported base build),
++/// or `None` for v0.107.1 and a board that names no build.
+ fn wire_game_version(board: &Value) -> Result<Option<&'static str>, UnsupportedState> {
+     use sts2_core::game_version::GameVersion;
+     match board.get("game_version") {
+         None | Some(Value::Null) => Ok(None),
+         Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
+-        Some(Value::String(s)) => match s.parse::<GameVersion>() {
+-            Ok(GameVersion::V0_107_1) => Ok(None),
+-            Ok(v) => Ok(Some(v.as_str())),
++        Some(Value::String(s)) => match GameVersion::parse_compat(s) {
++            Ok((GameVersion::V0_107_1, _)) => Ok(None),
++            Ok((v, _)) => Ok(Some(v.as_str())),
+             Err(e) => unsupported(format!("$.game_version: {e}")),
+         },
+         Some(other) => unsupported(format!("$.game_version: must be a string, got {other}")),
+@@ -1502,6 +1563,9 @@ pub fn combat_wire_from_bridge(
      if let Some(stars) = int_of(player.get("stars")) {
          player_out.insert("stars".into(), json!(stars));
      }
@@ -9984,7 +10475,7 @@ index 05b06f6..49eca0e 100644
      let character_id = get(run_state, "character").and_then(str_of).unwrap_or("");
      if let Some(osty) =
          translate_osty_besides(arr(board, "pets"), character_id, &["WUPPY"], &mut warnings)
-@@ -2022,4 +2085,76 @@ mod tests {
+@@ -2022,4 +2086,76 @@ mod tests {
              json!({"alive": false, "hp": 0, "max_hp": 30, "block": 0})
          );
      }

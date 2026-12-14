@@ -1,21 +1,21 @@
 {
   "schema": 1,
-  "build": "2026.12.14.2",
+  "build": "2026.12.14.3",
   "model_version": "v0115-6spec-ic+si+df+rg+nc+fl",
-  "game_version": "v0.115.0",
-  "published_at": "2026-12-14T12:08:41+08:00",
-  "summary_zh": "v0.115.0 全6职业专精模型大更新（全部内置A0-A10胜率探针 +probe）：新增故障机器人(defect_v0115, A10 71.5%)、储君(regent_v0115, A10 62.8%)专精；重训适配 v0.115.0 大改版的愚者(fool_v0115, A10 45.3%, 较旧版+6.5pp)与亡灵契约师(necro_v0115, A10 53.5%)；保留铁甲战士(A10 77.3%)与静默猎人(A10 64.0%)专精。完整覆盖 A0(96%-99%) / A5(91.5%-97.5%) / A8(79%-98%) / A10。",
-  "summary_en": "v0.115.0 full 6-character specialist model pack (all with calibrated A0-A10 +probe): adds native v0.115.0 Defect (71.5% A10) & Regent (62.8% A10) specialists, retrains Fool (45.3% A10, +6.5pp vs v0.114) and Necrobinder (53.5% A10) for v0.115.0 card reworks, alongside Ironclad (77.3% A10) & Silent (64.0% A10).",
+  "game_version": "v0.115.0+",
+  "published_at": "2026-12-14T13:26:00+08:00",
+  "summary_zh": "取消硬性游戏版本锁定，支持跨版本前向兼容（未来 v0.116.0 / v1.0.0 等更新将自动沿用最新引擎与全部6职业专精模型继续产出建议，不再整体报错停摆；单屏遇到未收录新卡/新遗物时局部安全降级，不影响其他角色与对局）。仅需约 15 MB 增量热更新。",
+  "summary_en": "Remove hard game-version lock with forward-compatibility fallback: future game updates (v0.116.0+, v1.0.0+) automatically run on the latest v0.115.0 engine and all 6 specialist models instead of refusing advice globally (unknown new cards/relics gracefully degrade per-screen). ~15 MB fast binary update.",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "449f9b0995055210e5dd09fa38fe5a4416206b3f7527fdeec599547eb99c071d",
+      "sha256": "8843b204ee18e603644ce76942f25ead47ccd975a645fad2b041ae84701f94c3",
       "size_mb": 15
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "3824336ec32d8d8f4f8d3ef613f6cd6abcb303fb0b01239e73639dc656e5ee09",
+      "sha256": "6c1481eca49e162f5d41f874273658ba7eb2cd1636cde0eae7319538cf0f4b17",
       "size_mb": 198
     },
     "steamos_full": {
