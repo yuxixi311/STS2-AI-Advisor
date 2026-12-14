@@ -46,12 +46,12 @@ internal static class UpdateRules
     /// <c>version.json</c> beside <c>SpireMentor.dll</c>. Keep aligned with
     /// repo root <c>version.json</c> when cutting releases.
     /// </summary>
-    public const string CompiledBuild = "2026.12.14.3";
+    public const string CompiledBuild = "2026.12.14.5";
 
     /// <summary>
     /// Compiled fallback model pack id when <c>version.json</c> is absent.
     /// </summary>
-    public const string CompiledModelVersion = "v0115-6spec-ic+si+df+rg+nc+fl";
+    public const string CompiledModelVersion = "v0115-d11k+ic114+fl115";
 
     public static readonly string[] ManifestUrls =
     {
@@ -332,6 +332,14 @@ internal static class UpdateRules
         sb.AppendLine("    New-Item -ItemType Directory -Force -Path $dst | Out-Null");
         sb.AppendLine("    Write-Host '正在覆盖新版本文件（保留你的 SpireMentor.conf）...' -ForegroundColor Yellow");
         sb.AppendLine("    $srcRoot = (Resolve-Path $src).Path");
+        sb.AppendLine("    $srcE2e = Join-Path $srcRoot 'SimAdvisor\\data\\e2e'");
+        sb.AppendLine("    $dstE2e = Join-Path $dst 'SimAdvisor\\data\\e2e'");
+        sb.AppendLine("    if ((Test-Path $srcE2e) -and (Test-Path $dstE2e)) {");
+        sb.AppendLine("        $keepE2e = @(Get-ChildItem -Path $srcE2e -Filter '*.e2ew' -File | ForEach-Object Name)");
+        sb.AppendLine("        if ($keepE2e.Count -gt 0) {");
+        sb.AppendLine("            Get-ChildItem -Path $dstE2e -Filter '*.e2ew' -File | Where-Object { $keepE2e -notcontains $_.Name } | Remove-Item -Force -ErrorAction SilentlyContinue");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
         sb.AppendLine("    Get-ChildItem -Path $srcRoot -Recurse -File | ForEach-Object {");
         sb.AppendLine("        $rel = $_.FullName.Substring($srcRoot.Length).TrimStart('\\', '/')");
         sb.AppendLine("        if ($rel -ieq 'SpireMentor.conf') { return }");

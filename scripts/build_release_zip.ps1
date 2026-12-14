@@ -75,10 +75,12 @@ STS2-AI-Advisor (SpireMentor $VersionTag) — Portable Windows Package
 ====================================================================
 
 Zero Python, zero GPU required at runtime. Includes native Rust SimAdvisor.exe,
-5 calibrated v0.114.0/v0.113.0/v0.111.0 +probe neural nets (Ironclad 76.3% A10,
-Silent 63.3% A10, Necrobinder 61.0% A10, Fool 43.3% A10), EN/ZH localization,
-Danger-Triggered Survival Search, in-game update notifications & one-click
-updater, and cross-platform SpireMentor.dll with Steam Deck / Gamepad L3 chord support.
+calibrated v0.115.0+ +probe neural nets (11.0B allchar_d11000 for Defect 74.8% /
+Regent 67.6% / Silent 66.2% / Necrobinder 56.7% A10, Ironclad v0.114 specialist
+77.3% A10, and Fool v0.115 d330 specialist 56.0% A10), forward-compatible game
+version support (v0.115.0+), EN/ZH localization, Danger-Triggered Survival Search,
+in-game update notifications & one-click updater, and cross-platform SpireMentor.dll
+with Steam Deck / Gamepad L3 chord support.
 
 Quick Install (Windows):
 1. Subscribe to 'BaseLib' (>= 3.4.7) on the Slay the Spire 2 Steam Workshop.

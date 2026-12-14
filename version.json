@@ -1,22 +1,22 @@
 {
   "schema": 1,
-  "build": "2026.12.14.4",
-  "model_version": "v0115-6spec-ic+si+df+rg+nc+fl",
+  "build": "2026.12.14.5",
+  "model_version": "v0115-d11k+ic114+fl115",
   "game_version": "v0.115.0+",
-  "published_at": "2026-12-14T13:38:18+08:00",
-  "summary_zh": "取消硬性游戏版本锁定，支持跨版本前向兼容（未来 v0.116.0 / v1.0.0 等更新将自动沿用最新引擎与全部6职业专精模型继续产出建议，不再整体报错停摆；单屏遇到未收录新卡/新遗物时局部安全降级，不影响其他角色与对局）。仅需约 15 MB 增量热更新。",
-  "summary_en": "Remove hard game-version lock with forward-compatibility fallback: future game updates (v0.116.0+, v1.0.0+) automatically run on the latest v0.115.0 engine and all 6 specialist models instead of refusing advice globally (unknown new cards/relics gracefully degrade per-screen). ~15 MB fast binary update.",
+  "published_at": "2026-12-14T15:05:00+08:00",
+  "summary_zh": "全角色策略大跃升（接入上游 MIT 110亿决策 allchar_d11000 与 v0.115 愚者专精 + 自研 A0/A5/A10 胜率探针，同时保留更强的铁甲专精）：愚者 A10 56.0%（+10.7pp，A0/A5 99%）、故障机器人 74.8%（+3.3pp）、储君 67.6%（+4.8pp）、静默猎人 66.2%（+2.2pp）、亡灵契约师 56.7%（+3.2pp）、铁甲战士 77.3%；安装包精简瘦身约 80 MB，支持跨版本前向兼容并自动清理旧权重。",
+  "summary_en": "Major 6-character A10 upgrade combining MIT upstream 11.0B allchar_d11000 & v0.115 Fool d330 (with calibrated A0/A5/A10 +probe) plus Ironclad v0.114 specialist: Ironclad 77.3%, Defect 74.8% (+3.3pp), Regent 67.6% (+4.8pp), Silent 66.2% (+2.2pp), Necrobinder 56.7% (+3.2pp), Fool 56.0% (+10.7pp). ~80 MB smaller bundle, forward-compat v0.115.0+, auto-prunes obsolete models.",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "3131cb02c20040ce38014fa192b05037a748be6d19303204070102de4c7b8304",
+      "sha256": "7fcc106751c19e45f75e6637684fa3a98a3f763b36ad415f1c30e34bc541ff93",
       "size_mb": 15
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "a0e0c698b26d1bba50d096d0e9d3c0c4534fd5aec51e08529e1d2f14a6fe6dfe",
-      "size_mb": 198
+      "sha256": "823ba5d5fa11ec182b1d5f1c4f3cec9ede49cf6fb3cf151c62e8b0f7741b4c23",
+      "size_mb": 125
     },
     "steamos_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-steamos.zip",

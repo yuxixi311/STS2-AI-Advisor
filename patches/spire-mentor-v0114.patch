@@ -4573,10 +4573,10 @@ index df8c32d..226e5ac 100644
   "serde_json",
   "smallvec",
 diff --git a/sts2-rs/crates/sim-advisor/src/lib.rs b/sts2-rs/crates/sim-advisor/src/lib.rs
-index 5002476..adc2a60 100644
+index 5002476..f29a9c5 100644
 --- a/sts2-rs/crates/sim-advisor/src/lib.rs
 +++ b/sts2-rs/crates/sim-advisor/src/lib.rs
-@@ -417,14 +417,27 @@ pub fn build_advisor(
+@@ -417,14 +417,24 @@ pub fn build_advisor(
      let _ = wl;
      let weights =
          instinct_weights.unwrap_or_else(|| data_root.join(instinct_advisor::WEIGHTS_RELPATH));
@@ -4586,20 +4586,17 @@ index 5002476..adc2a60 100644
          names: Arc::new(display_names::load(data_root)),
          policies: Arc::new(PolicyCache::new(data_root.to_path_buf())),
 -        // The Fool's own net sits beside the all-character one (GH #1535).
-+        // The Fool's own net sits beside the all-character one (GH #1535),
-+        // with an optional native v0.114.0 Fool net preferred on v0.114.0.
++        // The Fool's own net sits beside the 11.0B all-character net, with our
++        // stronger native specialists (Ironclad v0.114, Fool v0.115) preferred when present.
++        // Superseded weaker overrides (silent_v0114, necro/regent/defect v0.115) are intentionally
++        // unwired so stale files on user disks cannot shadow allchar_e2e_d11000.
          instinct: Arc::new(
              instinct_advisor::InstinctAdvisor::new(weights)
 -                .with_fool(data_root.join(instinct_advisor::FOOL_WEIGHTS_RELPATH)),
 +                .with_fool(data_root.join(instinct_advisor::FOOL_WEIGHTS_RELPATH))
 +                .with_fool_v0114(data_root.join(instinct_advisor::FOOL_V0114_WEIGHTS_RELPATH))
-+                .with_necro_v0114(data_root.join(instinct_advisor::NECRO_V0114_WEIGHTS_RELPATH))
-+                .with_silent_v0114(data_root.join(instinct_advisor::SILENT_V0114_WEIGHTS_RELPATH))
 +                .with_ironclad_v0114(data_root.join(instinct_advisor::IRONCLAD_V0114_WEIGHTS_RELPATH))
 +                .with_fool_v0115(data_root.join(instinct_advisor::FOOL_V0115_WEIGHTS_RELPATH))
-+                .with_necro_v0115(data_root.join(instinct_advisor::NECRO_V0115_WEIGHTS_RELPATH))
-+                .with_regent_v0115(data_root.join(instinct_advisor::REGENT_V0115_WEIGHTS_RELPATH))
-+                .with_defect_v0115(data_root.join(instinct_advisor::DEFECT_V0115_WEIGHTS_RELPATH))
 +                .with_silent_v0115(data_root.join(instinct_advisor::SILENT_V0115_WEIGHTS_RELPATH))
 +                .with_ironclad_v0115(data_root.join(instinct_advisor::IRONCLAD_V0115_WEIGHTS_RELPATH))
 +                .with_deep_search(deep_search),
@@ -6481,7 +6478,7 @@ index e4ac7b0..8319599 100644
 +    ),
  ];
 diff --git a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
-index e27ac31..a7d4e43 100644
+index e27ac31..4d6485c 100644
 --- a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
 @@ -30,18 +30,40 @@ pub const INSTINCT_CHARACTERS: [&str; 5] =
@@ -6489,9 +6486,11 @@ index e27ac31..a7d4e43 100644
  pub const INSTINCT_GAME_VERSION: &str = "v0.111.0";
  /// The builds Instinct plays, each on its own rules.
 -pub const INSTINCT_GAME_VERSIONS: [&str; 3] = ["v0.111.0", "v0.113.0", "v0.114.0"];
+-/// The weights, relative to the data root.
+-pub const WEIGHTS_RELPATH: &str = "data/e2e/allchar_e2e_d4500_ema0999.e2ew";
 +pub const INSTINCT_GAME_VERSIONS: [&str; 4] = ["v0.111.0", "v0.113.0", "v0.114.0", "v0.115.0"];
- /// The weights, relative to the data root.
- pub const WEIGHTS_RELPATH: &str = "data/e2e/allchar_e2e_d4500_ema0999.e2ew";
++/// The weights, relative to the data root (11.0B-decision all-character net + calibrated A0/A5/A10 probe).
++pub const WEIGHTS_RELPATH: &str = "data/e2e/allchar_e2e_d11000_ema0999.e2ew";
  /// The Fool's own student (GH #1535), relative to the data root: a
  /// v0.113.0 net, so it answers only a v0.113.0 game.
  pub const FOOL_WEIGHTS_RELPATH: &str = "data/e2e/fool_e2e_d850_ema0996.e2ew";
