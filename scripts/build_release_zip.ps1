@@ -138,7 +138,6 @@ wanted = [
 ]
 optional_models = [
     'mods/SpireMentor/version.json',
-    'mods/SpireMentor/SimAdvisor/data/e2e/fool_v0114.e2ew',
 ]
 with zipfile.ZipFile(bin_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
     for rel in wanted:

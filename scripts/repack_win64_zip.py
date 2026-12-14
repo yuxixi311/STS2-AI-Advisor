@@ -55,7 +55,6 @@ def main() -> int:
         ]
         optional_models = [
             "mods/SpireMentor/version.json",
-            "mods/SpireMentor/SimAdvisor/data/e2e/fool_v0114.e2ew",
         ]
         packed_bin = 0
         with zipfile.ZipFile(out_bin, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
