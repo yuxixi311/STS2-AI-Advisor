@@ -1,21 +1,21 @@
 {
   "schema": 1,
-  "build": "2026.12.14.6",
+  "build": "2026.12.15.1",
   "model_version": "v0115-d11k+ic114+fl115",
   "game_version": "v0.115.0+",
-  "published_at": "2026-12-14T15:24:29+08:00",
-  "summary_zh": "全角色策略大跃升（接入上游 MIT 110亿决策 allchar_d11000 与 v0.115 愚者专精 + 自研 A0/A5/A10 胜率探针，同时保留更强的铁甲专精）：愚者 A10 56.0%（+10.7pp，A0/A5 99%）、故障机器人 74.8%（+3.3pp）、储君 67.6%（+4.8pp）、静默猎人 66.2%（+2.2pp）、亡灵契约师 56.7%（+3.2pp）、铁甲战士 77.3%；安装包精简瘦身约 80 MB，支持跨版本前向兼容并自动清理旧权重。",
-  "summary_en": "Major 6-character A10 upgrade combining MIT upstream 11.0B allchar_d11000 & v0.115 Fool d330 (with calibrated A0/A5/A10 +probe) plus Ironclad v0.114 specialist: Ironclad 77.3%, Defect 74.8% (+3.3pp), Regent 67.6% (+4.8pp), Silent 66.2% (+2.2pp), Necrobinder 56.7% (+3.2pp), Fool 56.0% (+10.7pp). ~80 MB smaller bundle, forward-compat v0.115.0+, auto-prunes obsolete models.",
+  "published_at": "2026-12-15T01:55:00+08:00",
+  "summary_zh": "多人联机体验全面提速防拒答 + 瓦皮(Wuppy)无效起防修复（约 15 MB 极速热更新）：① MCTS 新增加硬时间上限(0.6–1.4s)与毫秒级中途打断；② 联机 2A 智能分流（队友出牌时 15ms 秒出神经网络，Boss/队友濒死/联机卡/队友结束回合走限时队友 MCTS）+ 3 级异常安全降级（队友未知球/状态局部容错，战斗内选牌直连神经网络，彻底告别拒答与超时）；③ Mod 端联机防抖提速 + 保旧不闪烁刷新；④ 补全 v0.115 愚者协同表与 AnyAlly 队友目标优选；⑤ 全 6 职业新增瓦皮(Wuppy)无效起防守卫（精确计算溢伤并放行壁垒/模糊/卡钳/重击/格挡反伤等例外）。",
+  "summary_en": "Co-op responsiveness & zero-refusal overhaul + Wuppy overblock guard (~15 MB fast hotfix): (1) MCTS hard wall-clock caps (600–1400 ms) and live mid-search cancellation; (2) Co-op Strategy 2A dual-track (instant ~15 ms Instinct during active teammate turns, bounded MCTS on Boss/lethal/AnyAlly/ended turns) + 3-tier fallback + resilient ally import; (3) C# co-op anti-flicker & no-op teammate filter; (4) v0.115 Fool co-op synergy tables & AnyAlly target picker; (5) Wuppy overblock guard across all 6 characters with overflow math and full block-payoff whitelist.",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "068b05fa44ace5ae39e7da76820554a70c9f34b8bb8eebbc8d808f3de650fccb",
+      "sha256": "ac55ffe541e17580e20761539028b63e9576dc15e6b2508914bbb256135de6a0",
       "size_mb": 15
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "91d650f3ebb08b0f0738f42ff1c3e51938fa205e903159559c154f44757222a8",
+      "sha256": "e16935a0b5e17b660501aa0f1275938e5a1b5d60653ef9a2f7fcada5b49b3af6",
       "size_mb": 125
     },
     "steamos_full": {

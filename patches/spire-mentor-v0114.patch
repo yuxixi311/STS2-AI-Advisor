@@ -318,23 +318,35 @@ index ad4dc55..a6e458e 100644
      /// The option labels, in option index order: "decline", then
      /// "discard &lt;POTION_ID&gt;" per belt slot -- the autopilot's labels
 diff --git a/spire-mentor-mod/SimAdvisor.cs b/spire-mentor-mod/SimAdvisor.cs
-index ea1abab..4bffeba 100644
+index ea1abab..9befc1e 100644
 --- a/spire-mentor-mod/SimAdvisor.cs
 +++ b/spire-mentor-mod/SimAdvisor.cs
-@@ -139,6 +139,12 @@ internal sealed class SimAdvisor
+@@ -87,7 +87,8 @@ internal sealed class SimAdvisor
+     /// works at 0.1 s (the events arrive within a frame or two), and a
+     /// mis-batched request only costs one extra request/cancel cycle.
+     /// </summary>
+-    private static double DebounceSeconds => Unattended ? 0.10 : 0.35;
++    private static double DebounceSeconds =>
++        Unattended ? 0.10 : (SimMp.IsMultiplayer ? 0.18 : 0.35);
+ 
+     /// <summary>
+     /// How long to give an enqueued combat action to show up in the combat
+@@ -139,6 +140,14 @@ internal sealed class SimAdvisor
      private long _generation;
      private string? _inflightRequestId;
      private long _inflightStateId = -1;
 +    private ulong _inflightSentAtMs;
-+    private const ulong InflightTimeoutMs = 12_000;
++    private const ulong InflightTimeoutMs = 6_000;
 +    private int _combatIdlePolls;
++    private string _lastCoopCombatFingerprint = "";
++    private string _lastCoopHandEnemyTopology = "";
 +
 +    /// <summary>Crystal Sphere tool hint ("big" / "small") on the standing recommendation.</summary>
 +    internal string? LastBestTool => _lastBest?.Tool;
  
      // v5 coach correlation (PROTOCOL.md section 5, `human_action` v5): every
      // human action names the advice rendered for EXACTLY the position it was
-@@ -189,6 +195,9 @@ internal sealed class SimAdvisor
+@@ -189,6 +198,9 @@ internal sealed class SimAdvisor
      private static IReadOnlyList<InstinctTarget> _advisorInstinct = Array.Empty<InstinctTarget>();
      public static IReadOnlyList<InstinctTarget> AdvisorInstinctCapability => Volatile.Read(ref _advisorInstinct);
  
@@ -344,7 +356,7 @@ index ea1abab..4bffeba 100644
      /// <summary>
      /// The advisor's <c>capabilities.potion_swap</c> from its latest reply
      /// (v5.2); 0 until one arrives and whenever no advisor is connected. At
-@@ -199,6 +208,16 @@ internal sealed class SimAdvisor
+@@ -199,6 +211,16 @@ internal sealed class SimAdvisor
      private static int _advisorPotionSwapCapability;
      public static int AdvisorPotionSwapCapability => Volatile.Read(ref _advisorPotionSwapCapability);
  
@@ -361,7 +373,7 @@ index ea1abab..4bffeba 100644
      /// <summary>
      /// The advisor's <c>capabilities.crystal_sphere</c> from its latest reply;
      /// 0 until one arrives and whenever no advisor is connected. At &gt;= 1 F7
-@@ -525,6 +544,7 @@ internal sealed class SimAdvisor
+@@ -525,6 +547,7 @@ internal sealed class SimAdvisor
                  SetAutoPlay(false);
                  DropInflight();
                  // The advisor goes with the mode: so does what it could play.
@@ -369,7 +381,7 @@ index ea1abab..4bffeba 100644
                  Volatile.Write(ref _advisorInstinct, Array.Empty<InstinctTarget>());
                  Volatile.Write(ref _advisorPotionSwapCapability, 0);
                  Volatile.Write(ref _advisorCrystalSphereCapability, 0);
-@@ -641,9 +661,44 @@ internal sealed class SimAdvisor
+@@ -641,9 +664,44 @@ internal sealed class SimAdvisor
                      _adviceDeferredNoClient = false;
                      Logger.Log("[SimAdvisor] Advisor connected; re-requesting advice for the current decision.");
                      ScheduleAdvice();
@@ -414,7 +426,7 @@ index ea1abab..4bffeba 100644
              _polledScreen = screen;
              _polledSignature = signature;
              if (current != null)
-@@ -920,6 +975,32 @@ internal sealed class SimAdvisor
+@@ -920,6 +978,32 @@ internal sealed class SimAdvisor
          });
      }
  
@@ -447,7 +459,7 @@ index ea1abab..4bffeba 100644
      private void OnHistoryChanged()
      {
          // Off: the action log still records the fight (bug report
-@@ -941,14 +1022,36 @@ internal sealed class SimAdvisor
+@@ -941,17 +1025,143 @@ internal sealed class SimAdvisor
          {
              return;
          }
@@ -463,38 +475,182 @@ index ea1abab..4bffeba 100644
          }
 +        if (SimMp.IsMultiplayer && !Unattended && !anyOwnAction)
 +        {
-+            // Co-op performance (especially Steam Deck): teammates playing
-+            // cards emit bursts of History.Changed events. If we have already
-+            // ended our turn, skip completely; otherwise coalesce teammate
-+            // bursts with a wider 0.75s debounce instead of killing & restarting
-+            // MCTS multiple times a second.
++            // Co-op responsiveness & anti-flicker: teammates playing cards emit
++            // bursts of History.Changed events. If we have already ended our
++            // turn, skip completely; if the teammate's action did not change
++            // any enemy, our hand/stats, or teammate end-turn/HP state, skip
++            // re-querying entirely; otherwise schedule a fast coalesced refresh
++            // without needlessly blanking valid standing advice.
 +            try
 +            {
-+                Player? me = LocalContext.GetMe(RunManager.Instance.DebugOnlyGetState());
-+                if (me != null && CombatManager.Instance.IsPlayerReadyToEndTurn(me))
++                RunState? rs = RunManager.Instance.DebugOnlyGetState();
++                Player? me = rs == null ? null : LocalContext.GetMe(rs);
++                CombatManager cm = CombatManager.Instance;
++                if (me != null && cm.IsPlayerReadyToEndTurn(me))
 +                {
 +                    return;
 +                }
++                (string fullFp, string topoFp) = ComputeCoopCombatFingerprints(rs, me, cm);
++                if (!string.IsNullOrEmpty(fullFp) &&
++                    fullFp == _lastCoopCombatFingerprint &&
++                    (_lastBest != null || _inflightRequestId != null))
++                {
++                    return;
++                }
++                bool keepStanding = !_autoPlay &&
++                                    !string.IsNullOrEmpty(topoFp) &&
++                                    topoFp == _lastCoopHandEnemyTopology &&
++                                    _lastBest != null;
++                ScheduleAdvice(
++                    delayOverride: SimMp.PlayerCount >= 3 ? 0.45 : 0.35,
++                    preserveStanding: keepStanding);
++                return;
 +            }
 +            catch (Exception)
 +            {
 +            }
-+            ScheduleAdvice(SimMp.PlayerCount >= 3 ? 0.90 : 0.75);
++            ScheduleAdvice(SimMp.PlayerCount >= 3 ? 0.45 : 0.35);
 +            return;
 +        }
          ScheduleAdvice();
      }
  
-@@ -986,7 +1089,7 @@ internal sealed class SimAdvisor
++    /// <summary>
++    /// Lightweight co-op board fingerprints used to filter irrelevant teammate
++    /// events (e.g. a teammate drawing/blocking themselves without affecting
++    /// enemies or our hand) and to detect whether card/enemy slot topology
++    /// stayed intact for flicker-free refresh.
++    /// </summary>
++    private static (string Full, string Topology) ComputeCoopCombatFingerprints(
++        RunState? runState,
++        Player? me,
++        CombatManager cm)
++    {
++        try
++        {
++            CombatState? cs = cm.DebugOnlyGetState();
++            if (cs == null || me == null)
++            {
++                return ("", "");
++            }
++            var topo = new System.Text.StringBuilder(128);
++            topo.Append(cs.RoundNumber).Append('|');
++            topo.Append(me.PlayerCombatState?.Energy ?? 0).Append('|');
++            IReadOnlyList<CardModel>? hand = me.PlayerCombatState?.Hand?.Cards;
++            if (hand != null)
++            {
++                topo.Append(hand.Count).Append(':');
++                for (int i = 0; i < hand.Count; i++)
++                {
++                    topo.Append(hand[i].Id?.Entry ?? "").Append(',');
++                }
++            }
++            topo.Append('|');
++            IReadOnlyList<Creature>? enemies = cs.Enemies;
++            if (enemies != null)
++            {
++                topo.Append(enemies.Count).Append(':');
++                for (int i = 0; i < enemies.Count; i++)
++                {
++                    Creature e = enemies[i];
++                    topo.Append(e.CurrentHp > 0 ? '1' : '0');
++                }
++            }
++            string topoStr = topo.ToString();
++
++            var full = new System.Text.StringBuilder(topoStr, topoStr.Length + 192);
++            full.Append('|')
++                .Append(me.Creature?.CurrentHp ?? 0).Append('/')
++                .Append(me.Creature?.Block ?? 0);
++            if (enemies != null)
++            {
++                for (int i = 0; i < enemies.Count; i++)
++                {
++                    Creature e = enemies[i];
++                    full.Append(';').Append(e.CurrentHp).Append('/').Append(e.Block);
++                    if (e.Powers != null)
++                    {
++                        foreach (PowerModel p in e.Powers)
++                        {
++                            full.Append(',').Append(p.Id?.Entry ?? "").Append('=').Append(p.Amount);
++                        }
++                    }
++                }
++            }
++            if (runState?.Players != null)
++            {
++                foreach (Player p in runState.Players)
++                {
++                    if (ReferenceEquals(p, me))
++                    {
++                        continue;
++                    }
++                    bool ended = false;
++                    try { ended = cm.IsPlayerReadyToEndTurn(p); } catch (Exception) { }
++                    full.Append('#')
++                        .Append(ended ? 'E' : 'A')
++                        .Append(p.Creature?.CurrentHp ?? 0).Append('/')
++                        .Append(p.Creature?.Block ?? 0);
++                }
++            }
++            return (full.ToString(), topoStr);
++        }
++        catch (Exception)
++        {
++            return ("", "");
++        }
++    }
++
+     // ------------------------------------------------------------------
+     // Advisor brain: Instinct, Search as its fallback (AdvisorBrainRules)
+     // ------------------------------------------------------------------
+@@ -986,25 +1196,28 @@ internal sealed class SimAdvisor
      // Debounce + request
      // ------------------------------------------------------------------
  
 -    private void ScheduleAdvice()
-+    private void ScheduleAdvice(double? delayOverride = null)
++    private void ScheduleAdvice(double? delayOverride = null, bool preserveStanding = false)
      {
-         _lastBest = null; // board is (about to be) different; stale recommendation must not execute
-         _lastScreen = null;
-@@ -1013,7 +1116,7 @@ internal sealed class SimAdvisor
+-        _lastBest = null; // board is (about to be) different; stale recommendation must not execute
+-        _lastScreen = null;
+-        // A peek is for one decision only: it hides once that is made.
+-        _peekLatched = false;
+-        SimHud.Instance.ClearPeek();
+-        // The position changed: the advice on screen now belongs to the
+-        // position the player LEFT (see the correlation slots above).
+-        _positionEpoch++;
+-        if (_shownRequestId != null)
++        if (!preserveStanding)
+         {
+-            _actedFromRequestId = _shownRequestId;
+-            _actedFromStateId = _shownStateId;
+-            _actedFromIsCombat = _shownIsCombat;
+-            _actedFromPeeked = _shownPeeked;
+-            _shownRequestId = null;
+-            _shownStateId = -1;
+-            _shownPeeked = false;
++            _lastBest = null; // board is (about to be) different; stale recommendation must not execute
++            _lastScreen = null;
++            // A peek is for one decision only: it hides once that is made.
++            _peekLatched = false;
++            SimHud.Instance.ClearPeek();
++            // The position changed: the advice on screen now belongs to the
++            // position the player LEFT (see the correlation slots above).
++            _positionEpoch++;
++            if (_shownRequestId != null)
++            {
++                _actedFromRequestId = _shownRequestId;
++                _actedFromStateId = _shownStateId;
++                _actedFromIsCombat = _shownIsCombat;
++                _actedFromPeeked = _shownPeeked;
++                _shownRequestId = null;
++                _shownStateId = -1;
++                _shownPeeked = false;
++            }
+         }
+         long gen = ++_generation;
+         try
+@@ -1013,7 +1226,7 @@ internal sealed class SimAdvisor
              {
                  return;
              }
@@ -503,7 +659,7 @@ index ea1abab..4bffeba 100644
              timer.Connect(SceneTreeTimer.SignalName.Timeout, Callable.From(() =>
              {
                  if (gen == _generation)
-@@ -1281,6 +1384,7 @@ internal sealed class SimAdvisor
+@@ -1281,6 +1494,7 @@ internal sealed class SimAdvisor
              {
                  SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.None);
                  _adviceDeferredNoClient = true;
@@ -511,7 +667,7 @@ index ea1abab..4bffeba 100644
                  Volatile.Write(ref _advisorCoachCapability, 0);
                  Volatile.Write(ref _advisorInstinct, Array.Empty<InstinctTarget>());
                  Volatile.Write(ref _advisorPotionSwapCapability, 0);
-@@ -1359,6 +1463,13 @@ internal sealed class SimAdvisor
+@@ -1359,6 +1573,13 @@ internal sealed class SimAdvisor
              {
                  return;
              }
@@ -525,7 +681,7 @@ index ea1abab..4bffeba 100644
  
              Dictionary<string, object>? state = SimCombatHandler.BuildCombatState(player);
              if (state == null)
-@@ -1457,6 +1568,7 @@ internal sealed class SimAdvisor
+@@ -1457,9 +1678,21 @@ internal sealed class SimAdvisor
                  _adviceDeferredNoClient = false;
                  _inflightRequestId = requestId;
                  _inflightStateId = stateId;
@@ -533,7 +689,21 @@ index ea1abab..4bffeba 100644
                  _inflightEpoch = _positionEpoch;
                  _inflightSignature = "";
                  _inflightBrain = brain;
-@@ -1492,7 +1604,8 @@ internal sealed class SimAdvisor
++                if (SimMp.IsMultiplayer)
++                {
++                    (string fullFp, string topoFp) = ComputeCoopCombatFingerprints(runState, player, cm);
++                    _lastCoopCombatFingerprint = fullFp;
++                    _lastCoopHandEnemyTopology = topoFp;
++                }
++                else
++                {
++                    _lastCoopCombatFingerprint = "";
++                    _lastCoopHandEnemyTopology = "";
++                }
+                 ClearActedFrom();
+                 UpdateThinkFps();
+                 SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.Thinking);
+@@ -1492,7 +1725,8 @@ internal sealed class SimAdvisor
          // after a cancellation, so a card reward screen showed nothing at
          // all. Let a request for the same screen node run to completion.
          if (!screen.Local && _inflightRequestId != null &&
@@ -543,7 +713,7 @@ index ea1abab..4bffeba 100644
          {
              return;
          }
-@@ -1535,6 +1648,7 @@ internal sealed class SimAdvisor
+@@ -1535,6 +1769,7 @@ internal sealed class SimAdvisor
          {
              SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.None);
              _adviceDeferredNoClient = true;
@@ -551,7 +721,7 @@ index ea1abab..4bffeba 100644
              Volatile.Write(ref _advisorCoachCapability, 0);
              Volatile.Write(ref _advisorInstinct, Array.Empty<InstinctTarget>());
              Volatile.Write(ref _advisorPotionSwapCapability, 0);
-@@ -1586,6 +1700,7 @@ internal sealed class SimAdvisor
+@@ -1586,6 +1821,7 @@ internal sealed class SimAdvisor
              _adviceDeferredNoClient = false;
              _inflightRequestId = requestId;
              _inflightStateId = stateId;
@@ -559,7 +729,7 @@ index ea1abab..4bffeba 100644
              _inflightScreen = screen.Screen;
              _inflightEpoch = _positionEpoch;
              _inflightSignature = screen.SignatureOrDefault;
-@@ -1654,6 +1769,7 @@ internal sealed class SimAdvisor
+@@ -1654,6 +1890,7 @@ internal sealed class SimAdvisor
          string? previous = _inflightRequestId;
          _inflightRequestId = null;
          _inflightStateId = -1;
@@ -567,7 +737,7 @@ index ea1abab..4bffeba 100644
          _inflightScreen = null;
          _inflightEpoch = -1;
          _inflightSignature = "";
-@@ -1710,6 +1826,7 @@ internal sealed class SimAdvisor
+@@ -1710,6 +1947,7 @@ internal sealed class SimAdvisor
                  : new SimAdvice();
              // Every reply speaks for the advisor build that sent it, accepted
              // or not: absent = an advisor without coach support.
@@ -575,7 +745,7 @@ index ea1abab..4bffeba 100644
              Volatile.Write(ref _advisorCoachCapability, CoachCapabilityOf(root));
              Volatile.Write(ref _advisorInstinct, AdvisorBrainRules.ParseCapability(root));
              Volatile.Write(ref _advisorPotionSwapCapability, PotionSwapAdvice.CapabilityOf(root));
-@@ -1750,6 +1867,7 @@ internal sealed class SimAdvisor
+@@ -1750,6 +1988,7 @@ internal sealed class SimAdvisor
                      : ReferenceEquals(forScreen, _polledScreen) && forSignature == _polledSignature;
                  _inflightRequestId = null;
                  _inflightStateId = -1;
@@ -583,7 +753,7 @@ index ea1abab..4bffeba 100644
                  _inflightScreen = null;
                  _inflightEpoch = -1;
                  _inflightSignature = "";
-@@ -1770,6 +1888,39 @@ internal sealed class SimAdvisor
+@@ -1770,6 +2009,39 @@ internal sealed class SimAdvisor
                      }
                  }
  
@@ -623,7 +793,7 @@ index ea1abab..4bffeba 100644
                  _lastBestLabel = advice.Options.FirstOrDefault(o => o.IsBest)?.Label
                                   ?? advice.Options.FirstOrDefault()?.Label;
                  // A fight reply that raced a board change (our own play, a
-@@ -1781,7 +1932,6 @@ internal sealed class SimAdvisor
+@@ -1781,7 +2053,6 @@ internal sealed class SimAdvisor
                  // the Anger it had already played (live, 2026-11-08); a
                  // legal card at the stale index would have been played
                  // silently instead.
@@ -631,7 +801,7 @@ index ea1abab..4bffeba 100644
                  if (racedBoard)
                  {
                      Logger.Log($"[SimAdvisor] Advice {requestId} raced a board change: shown, not played; the fresh one is coming.");
-@@ -1791,13 +1941,7 @@ internal sealed class SimAdvisor
+@@ -1791,13 +2062,7 @@ internal sealed class SimAdvisor
                  _lastBestNote = advice.Note;
  
                  SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.Connected);
@@ -646,7 +816,7 @@ index ea1abab..4bffeba 100644
                  RenderLatchedPeek();
  
                  // The screen this reply answers, for `pause_on`'s ids and the
-@@ -1830,6 +1974,537 @@ internal sealed class SimAdvisor
+@@ -1830,6 +2095,537 @@ internal sealed class SimAdvisor
          }
      }
  
@@ -1184,7 +1354,7 @@ index ea1abab..4bffeba 100644
      // ------------------------------------------------------------------
      // Phase 7: takeover ("AI takes this decision" / "AI plays until I stop")
      // ------------------------------------------------------------------
-@@ -2923,30 +3598,38 @@ internal sealed class SimAdvisor
+@@ -2923,30 +3719,38 @@ internal sealed class SimAdvisor
  
      /// <param name="advisorOn">False in Off: write the action log only (no
      /// wire reports, no verdicts, no advice labels).</param>
@@ -1229,7 +1399,7 @@ index ea1abab..4bffeba 100644
              if (!ShouldLog(entry))
              {
                  continue;
-@@ -3060,6 +3743,7 @@ internal sealed class SimAdvisor
+@@ -3060,6 +3864,7 @@ internal sealed class SimAdvisor
              SendHumanAction("card_play", detail, PlayOf(entry), DrinkOf(entry));
          }
          _historySeen = entries.Count;
@@ -4572,6 +4742,30 @@ index df8c32d..226e5ac 100644
   "serde",
   "serde_json",
   "smallvec",
+diff --git a/sts2-rs/crates/sim-advisor/src/bridge.rs b/sts2-rs/crates/sim-advisor/src/bridge.rs
+index de60cbd..4cbde48 100644
+--- a/sts2-rs/crates/sim-advisor/src/bridge.rs
++++ b/sts2-rs/crates/sim-advisor/src/bridge.rs
+@@ -139,7 +139,19 @@ impl Bridge {
+                                 );
+                             }
+                             if !lines.is_empty() {
++                                let has_new_request = lines.iter().any(|raw| {
++                                    raw.contains("\"advice_request\"")
++                                        && serde_json::from_str::<Value>(raw).is_ok_and(|v| {
++                                            v.get("type").and_then(Value::as_str)
++                                                == Some("advice_request")
++                                        })
++                                });
+                                 sh.lock().lines.extend(lines);
++                                if has_new_request {
++                                    // Cancel any in-flight live MCTS search so the
++                                    // advisor immediately switches to the newer board.
++                                    sts2_advisor::search::bump_search_epoch();
++                                }
+                                 sh.ready.notify_all();
+                             }
+                         }
 diff --git a/sts2-rs/crates/sim-advisor/src/lib.rs b/sts2-rs/crates/sim-advisor/src/lib.rs
 index 5002476..f29a9c5 100644
 --- a/sts2-rs/crates/sim-advisor/src/lib.rs
@@ -5448,7 +5642,7 @@ index 66f22c8..40cec01 100644
              json!({"stable_idx": 0, "ally_index": 0}),
              json!({"stable_idx": 0, "ally_index": 1}),
 diff --git a/sts2-rs/crates/sts2-advisor/src/combat_advice.rs b/sts2-rs/crates/sts2-advisor/src/combat_advice.rs
-index 60aaa33..1de9305 100644
+index 60aaa33..52646e6 100644
 --- a/sts2-rs/crates/sts2-advisor/src/combat_advice.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/combat_advice.rs
 @@ -22,6 +22,10 @@ use crate::turn_plan::{ally_label, enemy_label};
@@ -5482,7 +5676,7 @@ index 60aaa33..1de9305 100644
      } else if i == CHOOSE_SKIP {
          return tr("skip").into();
      } else if i <= CHOOSE_BASE {
-@@ -733,6 +741,10 @@ pub fn build_advice(
+@@ -733,6 +741,11 @@ pub fn build_advice(
          .collect();
      let engine_best = tags.iter().find(|t| t.is_best).and_then(|t| t.origin);
      let (tags, vetoed) = veto_unplayable(tags, state);
@@ -5490,10 +5684,21 @@ index 60aaa33..1de9305 100644
 +    if tags.is_empty() {
 +        return json!({"note": tr("no legal actions")});
 +    }
++    let (tags, wuppy_note) = demote_wuppy_overblock(tags, state);
      let best = tags[0].clone();
      let total: i64 = tags.iter().map(|t| t.visits).sum();
      let total = if total == 0 { 1 } else { total };
-@@ -875,11 +887,21 @@ pub fn instinct_combat_advice(
+@@ -776,6 +789,9 @@ pub fn build_advice(
+         })
+         .collect();
+     let mut note = trf("MCTS {sims} sims · beliefdraw", &[("sims", &sims)]);
++    if let Some(wn) = wuppy_note {
++        note.push_str(&wn);
++    }
+     if !vetoed.is_empty() {
+         // Loud on purpose: each is a live disagreement between the mirror
+         // and the game.
+@@ -875,11 +891,22 @@ pub fn instinct_combat_advice(
      if tags.is_empty() {
          return Err(tr("none of Instinct's moves map onto this board").into());
      }
@@ -5504,11 +5709,12 @@ index 60aaa33..1de9305 100644
          return Err(tr("the game refuses every move Instinct ranks").into());
      }
 -    tags.sort_by_key(|t| t.pick_rank.unwrap_or(1 << 30));
-+    let (mut tags, skipped_dry_ritual) = demote_dry_forgotten_ritual(tags, state);
++    let (tags, skipped_dry_ritual) = demote_dry_forgotten_ritual(tags, state);
++    let (mut tags, wuppy_note) = demote_wuppy_overblock(tags, state);
 +    tags.sort_by_key(|t| {
 +        if t.is_best {
 +            (0_u8, t.pick_rank.unwrap_or(1 << 30))
-+        } else if is_dry_forgotten_ritual_tag(t, state) {
++        } else if is_dry_forgotten_ritual_tag(t, state) || is_wuppy_overblock_tag(t, state) {
 +            (2_u8, t.pick_rank.unwrap_or(1 << 30))
 +        } else {
 +            (1_u8, t.pick_rank.unwrap_or(1 << 30))
@@ -5517,7 +5723,7 @@ index 60aaa33..1de9305 100644
      let best_at = tags.iter().position(|t| t.is_best).unwrap_or(0);
      let best = tags[best_at].clone();
      let options: Vec<Value> = tags
-@@ -925,9 +947,149 @@ pub fn instinct_combat_advice(
+@@ -925,9 +952,474 @@ pub fn instinct_combat_advice(
              advice["note"].as_str().unwrap_or_default()
          ));
      }
@@ -5525,6 +5731,12 @@ index 60aaa33..1de9305 100644
 +        let n = tr(" · skipped dry Forgotten Ritual (0 exhausted this turn)");
 +        advice["note"] = json!(format!(
 +            "{}{n}",
++            advice["note"].as_str().unwrap_or_default()
++        ));
++    }
++    if let Some(wn) = wuppy_note {
++        advice["note"] = json!(format!(
++            "{}{wn}",
 +            advice["note"].as_str().unwrap_or_default()
 +        ));
 +    }
@@ -5664,10 +5876,329 @@ index 60aaa33..1de9305 100644
 +    (out, top_was_blocked)
 +}
 +
++/// Live HP of the player's Wuppy pet (`WuppysLoyaltyPower`: absorbs all
++/// incoming powered attack damage BEFORE the player's Block; only overflow
++/// past Wuppy's death reaches player Block). Returns `None` if no living Wuppy.
++fn live_wuppy_hp(state: &Value) -> Option<i64> {
++    for pet in py::list(state, "pets") {
++        let is_wuppy = ["id", "name"].iter().any(|k| {
++            py::get(pet, k)
++                .as_str()
++                .is_some_and(|s| norm_alnum_upper(s) == "WUPPY")
++        });
++        if !is_wuppy {
++            continue;
++        }
++        let alive = pet
++            .as_object()
++            .and_then(|m| m.get("is_alive").or_else(|| m.get("alive")))
++            .is_none_or(py::truthy);
++        let hp = py::int_of(py::get(pet, "hp"));
++        if alive && hp > 0 {
++            return Some(hp);
++        }
++    }
++    for cand in [py::get(state, "wuppy"), py::get(py::get(state, "player"), "wuppy")] {
++        if !cand.is_object() {
++            continue;
++        }
++        let alive = cand
++            .as_object()
++            .and_then(|m| m.get("alive").or_else(|| m.get("is_alive")))
++            .is_none_or(py::truthy);
++        let hp = py::int_of(py::get(cand, "hp"));
++        if alive && hp > 0 {
++            return Some(hp);
++        }
++    }
++    None
++}
++
++/// Total incoming enemy attack intent damage this round.
++fn incoming_enemy_attack_damage(state: &Value) -> i64 {
++    let mut total = 0_i64;
++    for enemy in py::list(state, "enemies") {
++        let alive = enemy
++            .as_object()
++            .and_then(|m| m.get("is_alive"))
++            .is_none_or(py::truthy);
++        if !alive || py::truthy(py::get(enemy, "is_dead")) || py::int_of(py::get(enemy, "hp")) <= 0
++        {
++            continue;
++        }
++        for intent in py::list(enemy, "intents") {
++            let td = py::int_of(py::get(intent, "total_damage"));
++            if td > 0 {
++                total += td;
++                continue;
++            }
++            let dmg = py::int_of(py::get(intent, "damage"));
++            if dmg > 0 {
++                let hits = py::int_of(py::get(intent, "hits")).max(1);
++                total += dmg * hits;
++            }
++        }
++    }
++    total
++}
++
++/// True when gaining Block on the player has real non-defensive or cross-turn
++/// value (Barricade, Blur, Juggernaut, Unmovable, Sturdy Clamp / Calipers,
++/// Pael's Legion, Vambrace, Grapple on an enemy, or Body Slam / Demonic Shield
++/// / Prolong in hand).
++fn board_has_block_payoff(state: &Value) -> bool {
++    const PLAYER_POWERS: [&str; 5] = ["BARRICADE", "BLUR", "JUGGERNAUT", "UNMOVABLE", "CALIPERS"];
++    const RELICS: [&str; 4] = ["STURDYCLAMP", "CALIPERS", "PAELSLEGION", "VAMBRACE"];
++    const HAND_CARDS: [&str; 3] = ["BODYSLAM", "DEMONICSHIELD", "PROLONG"];
++
++    let norm_power = |v: &Value| -> Option<String> {
++        let n = norm_alnum_upper(v.as_str()?);
++        Some(n.strip_suffix("POWER").unwrap_or(&n).to_string())
++    };
++    for p in py::list(py::get(state, "player"), "powers") {
++        if [py::get(p, "id"), py::get(p, "name")]
++            .into_iter()
++            .filter_map(norm_power)
++            .any(|s| PLAYER_POWERS.contains(&s.as_str()))
++        {
++            return true;
++        }
++    }
++    // GrapplePower on any living enemy deals HP loss whenever the player gains Block.
++    for enemy in py::list(state, "enemies") {
++        let alive = enemy
++            .as_object()
++            .and_then(|m| m.get("is_alive"))
++            .is_none_or(py::truthy);
++        if !alive || py::truthy(py::get(enemy, "is_dead")) || py::int_of(py::get(enemy, "hp")) <= 0
++        {
++            continue;
++        }
++        for p in py::list(enemy, "powers") {
++            if [py::get(p, "id"), py::get(p, "name")]
++                .into_iter()
++                .filter_map(norm_power)
++                .any(|s| s == "GRAPPLE")
++            {
++                return true;
++            }
++        }
++    }
++    for relic_src in [
++        py::list(py::get(state, "run_state"), "relics"),
++        py::list(py::get(state, "player"), "relics"),
++    ] {
++        for r in relic_src {
++            if [py::get(r, "id"), py::get(r, "name")]
++                .into_iter()
++                .filter_map(|v| v.as_str().map(norm_alnum_upper))
++                .any(|s| RELICS.contains(&s.as_str()))
++            {
++                return true;
++            }
++        }
++    }
++    for c in py::list(state, "hand") {
++        if [py::get(c, "id"), py::get(c, "name")]
++            .into_iter()
++            .filter_map(|v| v.as_str().map(norm_alnum_upper))
++            .any(|s| HAND_CARDS.contains(&s.as_str()))
++        {
++            return true;
++        }
++    }
++    false
++}
++
++/// Powers/relics that reward playing even a 0-cost pure-block Skill card.
++fn board_has_free_skill_payoff(state: &Value) -> bool {
++    const PAYOFFS: [&str; 11] = [
++        "LETTEROPENER",
++        "INKBOTTLE",
++        "AFTERIMAGE",
++        "THOUSANDCUTS",
++        "PANACHE",
++        "DARKEMBRACE",
++        "FEELNOPAIN",
++        "DEADBRANCH",
++        "CHARONSASHES",
++        "CORRUPTION",
++        "NUNCHAKU",
++    ];
++    let matches_any = |v: &Value| {
++        v.as_str().is_some_and(|s| {
++            let n = norm_alnum_upper(s);
++            let bare = n.strip_suffix("POWER").unwrap_or(&n);
++            PAYOFFS.contains(&bare)
++        })
++    };
++    if py::list(py::get(state, "player"), "powers")
++        .iter()
++        .any(|p| matches_any(py::get(p, "id")) || matches_any(py::get(p, "name")))
++    {
++        return true;
++    }
++    py::list(py::get(state, "run_state"), "relics")
++        .iter()
++        .chain(py::list(py::get(state, "player"), "relics").iter())
++        .any(|r| matches_any(py::get(r, "id")) || matches_any(py::get(r, "name")))
++}
++
++/// Verified STS2 v0.115 pure-block Skill cards whose only positive combat
++/// effect is granting Block to the player (never draw, damage, debuff, orbs,
++/// energy, retain, or ally block).
++fn is_pure_block_card(card: &Value) -> bool {
++    if let Some(ty) = py::get(card, "type").as_str() {
++        if !ty.eq_ignore_ascii_case("Skill") {
++            return false;
++        }
++    }
++    const PURE_BLOCK_IDS: [&str; 16] = [
++        "LEAP",
++        "IMPERVIOUS",
++        "GHOSTLYARMOR",
++        "BOOTSEQUENCE",
++        "DEFLECT",
++        "UNTOUCHABLE",
++        "CLOAKOFSTARS",
++        "IAMINVINCIBLE",
++        "ULTIMATEDEFEND",
++        "MIGHTYSHIELD",
++        "STACK",
++        "ENTRENCH",
++        "MIRAGE",
++        "GOODINSTINCTS",
++        "PANICBUTTON",
++        "BLOODWALL",
++    ];
++    ["id", "name"].iter().any(|k| {
++        py::get(card, k).as_str().is_some_and(|s| {
++            let n = norm_alnum_upper(s);
++            n.starts_with("DEFEND") || PURE_BLOCK_IDS.contains(&n.as_str())
++        })
++    })
++}
++
++/// `(wuppy_hp, incoming_attack_damage, overflow)` when Wuppy + existing player
++/// Block already absorb 100% of incoming enemy attack damage and the player has
++/// no Block-retention / Block-payoff synergy.
++fn wuppy_block_redundant(state: &Value) -> Option<(i64, i64, i64)> {
++    let wuppy_hp = live_wuppy_hp(state)?;
++    let incoming = incoming_enemy_attack_damage(state);
++    let overflow = (incoming - wuppy_hp).max(0);
++    let player_block = py::int_of(py::get(py::get(state, "player"), "block")).max(0);
++    if player_block < overflow {
++        return None;
++    }
++    if board_has_block_payoff(state) {
++        return None;
++    }
++    Some((wuppy_hp, incoming, overflow))
++}
++
++fn is_wuppy_overblock_tag(tag: &Tag, state: &Value) -> bool {
++    if tag.stable_idx < 0 || wuppy_block_redundant(state).is_none() {
++        return false;
++    }
++    let hand = py::list(state, "hand");
++    let Some(card) = usize::try_from(tag.stable_idx)
++        .ok()
++        .and_then(|k| hand.get(k))
++    else {
++        return false;
++    };
++    if !is_pure_block_card(card) {
++        return false;
++    }
++    let id = py::get(card, "id")
++        .as_str()
++        .map(norm_alnum_upper)
++        .unwrap_or_default();
++    let cost = card
++        .get("effective_cost")
++        .or_else(|| card.get("cost"))
++        .or_else(|| card.get("energy_cost"))
++        .and_then(py_int)
++        .unwrap_or(1);
++    let star_cost = card.get("star_cost").and_then(py_int).unwrap_or(0);
++    let costs_resource_or_harmful = cost > 0
++        || star_cost > 0
++        || matches!(
++            id.as_str(),
++            "CLOAKOFSTARS" | "PANICBUTTON" | "BLOODWALL" | "IMPERVIOUS" | "MIRAGE" | "ENTRENCH"
++        );
++    if costs_resource_or_harmful {
++        return true;
++    }
++    !board_has_free_skill_payoff(state)
++}
++
++/// Demote wasted pure-Block plays when a living Wuppy absorbs incoming attack
++/// damage BEFORE player Block (especially fixing v0.111-trained models that
++/// cannot observe v0.113+ Wuppy tokens, plus sparse-event errors on v0.114+).
++fn demote_wuppy_overblock(tags: Vec<Tag>, state: &Value) -> (Vec<Tag>, Option<String>) {
++    let Some((wuppy_hp, incoming, overflow)) = wuppy_block_redundant(state) else {
++        return (tags, None);
++    };
++    let mut kept: Vec<Tag> = Vec::with_capacity(tags.len());
++    let mut blocked: Vec<Tag> = Vec::new();
++    let mut top_was_blocked = false;
++    for mut t in tags {
++        if is_wuppy_overblock_tag(&t, state) {
++            if t.is_best {
++                top_was_blocked = true;
++            }
++            t.is_best = false;
++            blocked.push(t);
++        } else {
++            kept.push(t);
++        }
++    }
++    if kept.is_empty() || blocked.is_empty() {
++        let mut all = kept;
++        all.extend(blocked);
++        return (all, None);
++    }
++    let kept = if top_was_blocked {
++        crown_engine_heir(kept)
++    } else {
++        kept
++    };
++    let mut out = kept;
++    out.extend(blocked);
++    let note = if top_was_blocked {
++        let zh = crate::i18n::is_zh();
++        if overflow == 0 {
++            Some(if zh {
++                format!(
++                    " · 瓦皮守卫：瓦皮({wuppy_hp} HP)可吸收本回合全部 {incoming} 点攻击，跳过无效起防"
++                )
++            } else {
++                format!(
++                    " · Wuppy guard: Wuppy ({wuppy_hp} HP) absorbs all {incoming} attack dmg, skipped wasted block"
++                )
++            })
++        } else {
++            Some(if zh {
++                format!(
++                    " · 瓦皮守卫：瓦皮({wuppy_hp} HP)吸收后溢伤 {overflow} 已防住，跳过多余起防"
++                )
++            } else {
++                format!(
++                    " · Wuppy guard: {overflow} overflow past Wuppy ({wuppy_hp} HP) already blocked, skipped extra block"
++                )
++            })
++        }
++    } else {
++        None
++    };
++    (out, note)
++}
++
  /// A row's or an option's identity: `(stable_idx, target_index, ally_index)`.
  fn row_key(d: &Value) -> [Value; 3] {
      ["stable_idx", "target_index", "ally_index"].map(|k| py::get(d, k).clone())
-@@ -1057,4 +1219,73 @@ mod tests {
+@@ -1057,4 +1549,155 @@ mod tests {
          assert!(calibrated_p_win(0.5) > 0.9);
          assert!(calibrated_p_win(0.0) > 0.0);
      }
@@ -5740,12 +6271,183 @@ index 60aaa33..1de9305 100644
 +        free["hand"][0]["cost"] = json!(0);
 +        assert!(!is_dry_forgotten_ritual_tag(&Tag::new(0, 0.9, "", true), &free));
 +    }
++
++    #[test]
++    fn wuppy_overblock_guard_demotes_wasted_block_and_respects_overflow_and_payoffs() {
++        let base = json!({
++            "player": {"hp": 50, "block": 0, "powers": []},
++            "run_state": {"relics": []},
++            "pets": [{"id": "WUPPY", "name": "Wuppy", "is_alive": true, "hp": 30, "max_hp": 60}],
++            "enemies": [{"hp": 40, "is_alive": true, "powers": [], "intents": [{"total_damage": 18}]}],
++            "hand": [
++                {"id": "DEFEND_DEFECT", "name": "Defend", "type": "Skill", "cost": 1},
++                {"id": "STRIKE_DEFECT", "name": "Strike", "type": "Attack", "cost": 1},
++                {"id": "SHRUG_IT_OFF", "name": "Shrug It Off", "type": "Skill", "cost": 1},
++                {"id": "DEFLECT", "name": "Deflect", "type": "Skill", "cost": 0},
++            ]
++        });
++        let mk_tags = || {
++            let mut def = Tag::new(0, 0.80, "", true);
++            def.pick_rank = Some(0);
++            let mut strike = Tag::new(1, 0.15, "", false);
++            strike.pick_rank = Some(1);
++            let mut end = Tag::new(END_TURN, 0.05, "", false);
++            end.pick_rank = Some(2);
++            vec![def, strike, end]
++        };
++
++        // 1. Wuppy 30 HP >= 18 incoming: Defend is demoted, Strike promoted with note.
++        let (reordered, note) = demote_wuppy_overblock(mk_tags(), &base);
++        assert_eq!(reordered[0].stable_idx, 1);
++        assert!(reordered[0].is_best);
++        assert_eq!(reordered.last().unwrap().stable_idx, 0);
++        assert!(note.as_deref().is_some_and(|n| n.contains("Wuppy") || n.contains("瓦皮")));
++
++        // 2. Wuppy 10 HP < 18 incoming with 0 block (overflow = 8): Defend stays #1!
++        let mut overflow_uncovered = base.clone();
++        overflow_uncovered["pets"][0]["hp"] = json!(10);
++        let (kept, note2) = demote_wuppy_overblock(mk_tags(), &overflow_uncovered);
++        assert_eq!(kept[0].stable_idx, 0);
++        assert!(note2.is_none());
++
++        // 3. Wuppy 10 HP < 18 incoming, player block already 8 (>= overflow 8): Defend demoted!
++        let mut overflow_covered = overflow_uncovered.clone();
++        overflow_covered["player"]["block"] = json!(8);
++        let (reordered3, note3) = demote_wuppy_overblock(mk_tags(), &overflow_covered);
++        assert_eq!(reordered3[0].stable_idx, 1);
++        assert!(note3.is_some());
++
++        // 4. Dead Wuppy (hp = 0): Defend allowed.
++        let mut dead = base.clone();
++        dead["pets"][0]["hp"] = json!(0);
++        dead["pets"][0]["is_alive"] = json!(false);
++        let (kept_dead, _) = demote_wuppy_overblock(mk_tags(), &dead);
++        assert_eq!(kept_dead[0].stable_idx, 0);
++
++        // 5. Block payoffs exempt: Barricade, Sturdy Clamp, enemy Grapple, hand Body Slam.
++        let mut bar = base.clone();
++        bar["player"]["powers"] = json!([{"id": "BARRICADE_POWER"}]);
++        assert!(!is_wuppy_overblock_tag(&Tag::new(0, 0.9, "", true), &bar));
++
++        let mut clamp = base.clone();
++        clamp["run_state"]["relics"] = json!([{"id": "STURDY_CLAMP"}]);
++        assert!(!is_wuppy_overblock_tag(&Tag::new(0, 0.9, "", true), &clamp));
++
++        let mut grapple = base.clone();
++        grapple["enemies"][0]["powers"] = json!([{"id": "GRAPPLE_POWER"}]);
++        assert!(!is_wuppy_overblock_tag(&Tag::new(0, 0.9, "", true), &grapple));
++
++        let mut slam = base.clone();
++        slam["hand"]
++            .as_array_mut()
++            .unwrap()
++            .push(json!({"id": "BODY_SLAM", "type": "Attack", "cost": 1}));
++        assert!(!is_wuppy_overblock_tag(&Tag::new(0, 0.9, "", true), &slam));
++
++        // 6. Hybrid utility block card (Shrug It Off draws) is never demoted.
++        assert!(!is_wuppy_overblock_tag(&Tag::new(2, 0.9, "", true), &base));
++
++        // 7. 0-cost Deflect demoted without free-skill payoff, allowed with Letter Opener.
++        assert!(is_wuppy_overblock_tag(&Tag::new(3, 0.9, "", true), &base));
++        let mut opener = base;
++        opener["run_state"]["relics"] = json!([{"id": "LETTER_OPENER"}]);
++        assert!(!is_wuppy_overblock_tag(&Tag::new(3, 0.9, "", true), &opener));
++    }
  }
 diff --git a/sts2-rs/crates/sts2-advisor/src/coop.rs b/sts2-rs/crates/sts2-advisor/src/coop.rs
-index 48eaa4d..27a8e14 100644
+index 48eaa4d..ddf960b 100644
 --- a/sts2-rs/crates/sts2-advisor/src/coop.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/coop.rs
-@@ -211,6 +211,151 @@ pub fn apply_ally_wait(state: &Value, advice: Value) -> Value {
+@@ -19,7 +19,8 @@ use crate::i18n::{tr, trf};
+ use crate::py::{self, get, truthy};
+ 
+ /// Cards that make an enemy Vulnerable: our attack should land after them.
+-pub const ENEMY_VULNERABLE: [&str; 21] = [
++/// Covers v0.107.1–v0.115.0 (including The Fool's Vulnerable cards).
++pub const ENEMY_VULNERABLE: [&str; 26] = [
+     "ASSASSINATE",
+     "BASH",
+     "BEAM_CELL",
+@@ -31,20 +32,26 @@ pub const ENEMY_VULNERABLE: [&str; 21] = [
+     "FEAR",
+     "GAMMA_BLAST",
+     "HIGH_FIVE",
++    "HOBBLING_SHOT",
+     "KNOW_THY_PLACE",
+     "METEOR_SHOWER",
+     "MOLTEN_FIST",
++    "NAIL",
+     "PUTREFY",
+     "SHOCKWAVE",
+     "SQUASH",
+     "TAUNT",
++    "THE_EMPRESS",
+     "THUNDERCLAP",
+     "TREMBLE",
+     "UPPERCUT",
++    "UPROOT",
++    "WAH_TOUCH",
+ ];
+ 
+ /// Cards that make an enemy Weak: our block should come after them.
+-pub const ENEMY_WEAK: [&str; 19] = [
++/// Covers v0.107.1–v0.115.0 (including The Fool's Weak cards).
++pub const ENEMY_WEAK: [&str; 23] = [
+     "COMET",
+     "DEATHBRINGER",
+     "DEFY",
+@@ -52,10 +59,12 @@ pub const ENEMY_WEAK: [&str; 19] = [
+     "GAMMA_BLAST",
+     "GO_FOR_THE_EYES",
+     "HAZE",
++    "HOBBLING_SHOT",
+     "KNOW_THY_PLACE",
+     "LEG_SWEEP",
+     "MALAISE",
+     "METEOR_SHOWER",
++    "NAIL",
+     "NEUTRALIZE",
+     "NULL",
+     "PUTREFY",
+@@ -63,7 +72,9 @@ pub const ENEMY_WEAK: [&str; 19] = [
+     "SHOCKWAVE",
+     "SUCKER_PUNCH",
+     "SUPPRESS",
++    "THE_EMPRESS",
+     "UPPERCUT",
++    "VITRIOL",
+ ];
+ 
+ /// Multiplayer cards that block for us, or cover us (INTERCEPT: the
+@@ -76,6 +87,27 @@ pub const ALLY_BLOCK: [&str; 5] = [
+     "INTERCEPT",
+ ];
+ 
++/// Multiplayer-only cards that explicitly target a teammate (`AnyAlly`) or
++/// buff/coordinate with teammates (`AllAllies`).
++pub const ALLY_SUPPORT_CARDS: [&str; 16] = [
++    "BELIEVE_IN_YOU",
++    "BLAZE",
++    "CONSTELLATION",
++    "COORDINATE_CARD",
++    "DEMONIC_SHIELD",
++    "ENRAPTURE",
++    "HUDDLE_UP",
++    "IMITATION_LEARNING",
++    "INTERCEPT",
++    "LARGESSE",
++    "LIFT",
++    "MIMIC",
++    "ONE_FOR_ALL",
++    "PLOT",
++    "RALLY",
++    "SOULBOUND",
++];
++
+ /// How long one reply may hold its move. The mod caps the round at 6 s.
+ pub const WAIT_MS: i64 = 2500;
+ 
+@@ -211,6 +243,354 @@ pub fn apply_ally_wait(state: &Value, advice: Value) -> Value {
      advice
  }
  
@@ -5762,8 +6464,8 @@ index 48eaa4d..27a8e14 100644
 +        "IRONCLAD" | "THE_IRONCLAD" => if zh { "铁甲战士" } else { "Ironclad" }.to_string(),
 +        "SILENT" | "THE_SILENT" => if zh { "静默猎手" } else { "Silent" }.to_string(),
 +        "DEFECT" | "THE_DEFECT" => if zh { "故障机器人" } else { "Defect" }.to_string(),
-+        "REGENT" | "THE_REGENT" => if zh { "摄政王" } else { "Regent" }.to_string(),
-+        "NECROBINDER" | "THE_NECROBINDER" => if zh { "亡灵骑士" } else { "Necrobinder" }.to_string(),
++        "REGENT" | "THE_REGENT" => if zh { "储君" } else { "Regent" }.to_string(),
++        "NECROBINDER" | "THE_NECROBINDER" => if zh { "亡灵契约师" } else { "Necrobinder" }.to_string(),
 +        "FOOL" | "THE_FOOL" => if zh { "愚者" } else { "Fool" }.to_string(),
 +        "" => trf("teammate {n}", &[("n", &(idx + 1))]),
 +        _ => s,
@@ -5894,10 +6596,213 @@ index 48eaa4d..27a8e14 100644
 +    advice
 +}
 +
++/// Strategy 2A smart co-op combat router: decide whether this co-op turn
++/// warrants bounded teammate-aware MCTS (`true`) or should use instant ~15 ms
++/// Instinct + co-op overlays (`false`).
++///
++/// Uses teammate-aware MCTS when:
++/// - Boss fight (`room_type == "Boss"`),
++/// - Any living teammate faces lethal incoming attack damage this turn,
++/// - Our hand holds an affordable teammate-targeting / co-op support card, or
++/// - All living teammates have already ended their turn (board is stable).
++///
++/// While teammates are actively playing cards on a non-boss, non-lethal turn
++/// with no ally-support cards in hand, returns `false` so Instinct responds
++/// immediately without stalling behind teammate bursts.
++#[must_use]
++pub fn needs_teammate_mcts(state: &Value) -> bool {
++    if get(state, "room_type").as_str() == Some("Boss") {
++        return true;
++    }
++    let allies = py::list(state, "allies");
++    let incoming = incoming_enemy_damage(state);
++    let mut living_allies = 0_usize;
++    let mut active_allies = 0_usize;
++    for ally in allies {
++        let hp = py::int_of(get(ally, "hp"));
++        if truthy(get(ally, "is_dead")) || hp <= 0 {
++            continue;
++        }
++        living_allies += 1;
++        if !truthy(get(ally, "ended_turn")) {
++            active_allies += 1;
++        }
++        let block = py::int_of(get(ally, "block")).max(0);
++        if (incoming - block).max(0) >= hp {
++            return true;
++        }
++    }
++    // Check if our hand has a playable AnyAlly / AllAllies / co-op support card.
++    let energy = py::int_of(get(get(state, "player"), "energy"));
++    for card in py::list(state, "hand") {
++        let is_playable = card
++            .as_object()
++            .and_then(|m| m.get("is_playable"))
++            .map_or_else(|| affordable(card, energy), truthy);
++        if !is_playable {
++            continue;
++        }
++        let target = get(card, "target_type")
++            .as_str()
++            .or_else(|| get(card, "target").as_str())
++            .unwrap_or("");
++        if target.eq_ignore_ascii_case("AnyAlly") || target.eq_ignore_ascii_case("AllAllies") {
++            return true;
++        }
++        let id = card_id(card);
++        if ALLY_SUPPORT_CARDS.contains(&id.as_str()) {
++            return true;
++        }
++    }
++    // All living teammates have finished their turns: board is calm, bounded
++    // MCTS can refine exact sequencing without racing teammate card bursts.
++    living_allies > 0 && active_allies == 0
++}
++
++/// Tier-1 co-op fallback: strip teammates' hands, draw/discard/exhaust piles,
++/// relics, orbs and powers down to minimal `{hp, max_hp, block, is_dead,
++/// ended_turn, character}` so MCTS still models ally survival without failing
++/// on exotic teammate seat states.
++#[must_use]
++pub fn strip_allies_to_minimal(state: &Value) -> Value {
++    let mut out = state.clone();
++    if let Some(obj) = out.as_object_mut() {
++        if let Some(allies) = obj.get("allies").and_then(Value::as_array) {
++            let slim: Vec<Value> = allies
++                .iter()
++                .map(|a| {
++                    let mut m = serde_json::Map::new();
++                    for k in [
++                        "hp",
++                        "max_hp",
++                        "block",
++                        "is_dead",
++                        "ended_turn",
++                        "character",
++                        "net_id",
++                    ] {
++                        if let Some(v) = a.get(k) {
++                            m.insert(k.into(), v.clone());
++                        }
++                    }
++                    Value::Object(m)
++                })
++                .collect();
++            obj.insert("allies".into(), Value::Array(slim));
++        }
++    }
++    out
++}
++
++/// Tier-2 co-op fallback & fast Instinct projection: clone `state` with
++/// `allies` removed and `player_count = 1` (including inside embedded
++/// `combat` for `card_select` / in-fight `card_reward`) so the solo-trained
++/// Instinct net evaluates the local player's hand cleanly.
++#[must_use]
++pub fn strip_coop_for_solo_instinct(state: &Value) -> Value {
++    fn clean_obj(obj: &mut serde_json::Map<String, Value>) {
++        obj.remove("allies");
++        if obj.contains_key("player_count") {
++            obj.insert("player_count".into(), json!(1));
++        }
++    }
++    let mut out = state.clone();
++    if let Some(obj) = out.as_object_mut() {
++        clean_obj(obj);
++        if let Some(combat) = obj.get_mut("combat").and_then(Value::as_object_mut) {
++            clean_obj(combat);
++        }
++    }
++    out
++}
++
++/// Pick the living teammate most in need of protection/support for an `AnyAlly`
++/// card: lethal threat first, then highest unblocked damage, then lowest HP%.
++#[must_use]
++pub fn pick_best_ally_index(state: &Value) -> Option<usize> {
++    let allies = py::list(state, "allies");
++    let incoming = incoming_enemy_damage(state);
++    let mut best: Option<(usize, (u8, i64, i64))> = None;
++    for (idx, ally) in allies.iter().enumerate() {
++        let hp = py::int_of(get(ally, "hp"));
++        if truthy(get(ally, "is_dead")) || hp <= 0 {
++            continue;
++        }
++        let max_hp = py::int_of(get(ally, "max_hp")).max(hp).max(1);
++        let block = py::int_of(get(ally, "block")).max(0);
++        let unblocked = (incoming - block).max(0);
++        let lethal = u8::from(unblocked >= hp);
++        // Higher missing-HP permille ranks higher on ties.
++        let missing_permille = ((max_hp - hp).max(0) * 1000) / max_hp;
++        let key = (lethal, unblocked, missing_permille);
++        if best.is_none_or(|(_, prev)| key > prev) {
++            best = Some((idx, key));
++        }
++    }
++    best.map(|(idx, _)| idx)
++}
++
++/// If a co-op combat reply recommends an `AnyAlly` card without an
++/// `ally_index` (e.g. from fast Instinct / solo-view fallback), populate
++/// `ally_index` with [`pick_best_ally_index`] and append the teammate name.
++#[must_use]
++pub fn apply_ally_target_hint(state: &Value, mut advice: Value) -> Value {
++    let hand = py::list(state, "hand");
++    let idx = as_int(get(get(&advice, "best"), "card_index"))
++        .and_then(|i| usize::try_from(i).ok())
++        .filter(|&i| i < hand.len());
++    let Some(card_idx) = idx else {
++        return advice;
++    };
++    let best_has_ally = get(get(&advice, "best"), "ally_index").is_number();
++    if best_has_ally {
++        return advice;
++    }
++    let card = &hand[card_idx];
++    let target = get(card, "target_type")
++        .as_str()
++        .or_else(|| get(card, "target").as_str())
++        .unwrap_or("");
++    let id = card_id(card);
++    let needs_ally = target.eq_ignore_ascii_case("AnyAlly")
++        || matches!(
++            id.as_str(),
++            "BELIEVE_IN_YOU"
++                | "BLAZE"
++                | "CONSTELLATION"
++                | "COORDINATE_CARD"
++                | "DEMONIC_SHIELD"
++                | "ENRAPTURE"
++                | "IMITATION_LEARNING"
++                | "INTERCEPT"
++                | "LARGESSE"
++                | "LIFT"
++                | "MIMIC"
++                | "SOULBOUND"
++        );
++    if !needs_ally {
++        return advice;
++    }
++    let Some(ally_idx) = pick_best_ally_index(state) else {
++        return advice;
++    };
++    let allies = py::list(state, "allies");
++    let ally_name = ally_character_name(get(&allies[ally_idx], "character"), ally_idx);
++    if let Some(best) = advice.get_mut("best").and_then(Value::as_object_mut) {
++        best.insert("ally_index".into(), json!(ally_idx));
++        if let Some(lbl) = best.get("label").and_then(Value::as_str).map(String::from) {
++            if !lbl.contains(&ally_name) {
++                best.insert("label".into(), json!(format!("{lbl} → {ally_name}")));
++            }
++        }
++    }
++    advice
++}
++
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -244,4 +389,47 @@ mod tests {
+@@ -244,4 +624,99 @@ mod tests {
              None
          );
      }
@@ -5943,6 +6848,58 @@ index 48eaa4d..27a8e14 100644
 +            .as_str()
 +            .unwrap()
 +            .contains("Bash"));
++    }
++
++    #[test]
++    fn strategy_2a_routes_fast_coop_to_instinct_and_critical_turns_to_mcts() {
++        let fast = json!({
++            "player_count": 2,
++            "room_type": "Monster",
++            "player": {"energy": 3},
++            "hand": [{"id": "STRIKE_IRONCLAD", "type": "Attack", "cost": 1}],
++            "enemies": [{"hp": 30, "intents": [{"total_damage": 10}]}],
++            "allies": [{"character": "FOOL", "hp": 50, "max_hp": 60, "block": 0, "ended_turn": false, "energy": 2,
++                        "hand": [{"id": "HOBBLING_SHOT", "cost": 1, "name": "Hobbling Shot"}]}]
++        });
++        assert!(!needs_teammate_mcts(&fast));
++        // Fool's v0.115 Hobbling Shot applies Vulnerable so attack waits for ally!
++        let waited = apply_ally_wait(&fast, json!({"best": {"card_index": 0}, "note": "instinct"}));
++        assert_eq!(waited["wait_for_ally"]["card"], json!("Hobbling Shot"));
++
++        // Boss fight -> MCTS.
++        let mut boss = fast.clone();
++        boss["room_type"] = json!("Boss");
++        assert!(needs_teammate_mcts(&boss));
++
++        // Ally facing lethal -> MCTS.
++        let mut lethal = fast.clone();
++        lethal["allies"][0]["hp"] = json!(8);
++        assert!(needs_teammate_mcts(&lethal));
++
++        // AnyAlly card in hand -> MCTS.
++        let mut ally_card = fast.clone();
++        ally_card["hand"] = json!([{"id": "INTERCEPT", "cost": 1, "target_type": "AnyAlly"}]);
++        assert!(needs_teammate_mcts(&ally_card));
++
++        // Ally already ended turn -> MCTS.
++        let mut ended = fast.clone();
++        ended["allies"][0]["ended_turn"] = json!(true);
++        assert!(needs_teammate_mcts(&ended));
++
++        // Ally target hint selects the teammate in lethal danger.
++        let multi = json!({
++            "hand": [{"id": "INTERCEPT", "cost": 1, "target_type": "AnyAlly"}],
++            "enemies": [{"hp": 30, "intents": [{"total_damage": 20}]}],
++            "allies": [
++                {"character": "IRONCLAD", "hp": 70, "max_hp": 80, "block": 10, "is_dead": false},
++                {"character": "REGENT", "hp": 12, "max_hp": 70, "block": 0, "is_dead": false},
++            ]
++        });
++        let targeted = apply_ally_target_hint(
++            &multi,
++            json!({"best": {"action": "play", "card_index": 0, "label": "Intercept"}}),
++        );
++        assert_eq!(targeted["best"]["ally_index"], json!(1));
 +    }
  }
 diff --git a/sts2-rs/crates/sts2-advisor/src/crystal_sphere.rs b/sts2-rs/crates/sts2-advisor/src/crystal_sphere.rs
@@ -6478,7 +7435,7 @@ index e4ac7b0..8319599 100644
 +    ),
  ];
 diff --git a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
-index e27ac31..4d6485c 100644
+index e27ac31..72e810d 100644
 --- a/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/instinct_advisor.rs
 @@ -30,18 +30,40 @@ pub const INSTINCT_CHARACTERS: [&str; 5] =
@@ -7120,7 +8077,32 @@ index e27ac31..4d6485c 100644
          t.last_screen = Some(advice_for.to_string());
          let estimate = t.first_estimate.clone();
          drop(guard);
-@@ -700,10 +1181,18 @@ impl InstinctAdvisor {
+@@ -694,16 +1175,51 @@ impl InstinctAdvisor {
+         Ok(advice)
+     }
+ 
++    /// Solo-projected Instinct evaluation used as Tier-2 safe fallback when
++    /// teammate-aware co-op MCTS or mirror card selection fails on an exotic
++    /// co-op state. Always strips `allies` / `player_count` so Instinct never
++    /// refuses back to MCTS.
++    ///
++    /// # Errors
++    ///
++    /// As [`Self::advise`].
++    pub fn advise_solo_fallback(
++        &self,
++        state: &Value,
++        advice_for: &str,
++        ctx: Context<'_>,
++        log: &mut Vec<(&'static str, String)>,
++    ) -> Result<Value, InstinctError> {
++        let solo = crate::coop::strip_coop_for_solo_instinct(state);
++        self.advise(&solo, advice_for, ctx, log)
++    }
++
+     fn dispatch(
+         net: Option<&E2eNet>,
+         t: &mut Inner,
          state: &Value,
          advice_for: &str,
          ctx: Context<'_>,
@@ -7131,36 +8113,47 @@ index e27ac31..4d6485c 100644
 -            "combat_action" => return Self::advise_combat(net, t, state, ctx, log),
 +            "combat_action" => {
 +                if is_coop_state(state) {
-+                    return Err(InstinctError::Unavailable(
-+                        tr("co-op combat uses teammate-aware MCTS").into(),
-+                    ));
++                    if crate::coop::needs_teammate_mcts(state) {
++                        return Err(InstinctError::Unavailable(
++                            tr("co-op combat uses teammate-aware MCTS").into(),
++                        ));
++                    }
++                    // Strategy 2A: teammates are still acting on a non-boss,
++                    // non-lethal turn without AnyAlly support cards — answer in
++                    // ~15 ms via solo-projected Instinct (no deep_search) so
++                    // advice keeps pace with fast co-op play.
++                    let solo = crate::coop::strip_coop_for_solo_instinct(state);
++                    return Self::advise_combat(net, t, &solo, ctx, None, log);
 +                }
 +                return Self::advise_combat(net, t, state, ctx, deep, log);
 +            }
              "map_select" => {
                  // The session's cached act graph, when the message omits it.
                  let patched = ctx
-@@ -723,9 +1212,19 @@ impl InstinctAdvisor {
+@@ -723,12 +1239,19 @@ impl InstinctAdvisor {
                  );
              }
              "card_select" if !get(state, "combat").is_null() => {
 +                if is_coop_state(state) {
-+                    return Err(InstinctError::Unavailable(
-+                        tr("co-op combat uses teammate-aware MCTS").into(),
-+                    ));
++                    let solo = crate::coop::strip_coop_for_solo_instinct(state);
++                    return Self::advise_combat_select(net, t, &solo, ctx, log);
 +                }
                  return Self::advise_combat_select(net, t, state, ctx, log);
              }
              "card_reward" if crate::screen_advice::is_fight_offer(state) => {
-+                if is_coop_state(state) {
-+                    return Err(InstinctError::Unavailable(
-+                        tr("co-op combat uses teammate-aware MCTS").into(),
-+                    ));
-+                }
-                 // A card generated into the fight (Discovery, a Skill
-                 // Potion's offer): the in-combat selection it is.
-                 let select = crate::screen_advice::fight_offer_as_select(state);
-@@ -748,6 +1247,11 @@ impl InstinctAdvisor {
+-                // A card generated into the fight (Discovery, a Skill
+-                // Potion's offer): the in-combat selection it is.
+-                let select = crate::screen_advice::fight_offer_as_select(state);
++                let select = if is_coop_state(state) {
++                    let solo = crate::coop::strip_coop_for_solo_instinct(state);
++                    crate::screen_advice::fight_offer_as_select(&solo)
++                } else {
++                    crate::screen_advice::fight_offer_as_select(state)
++                };
+                 return Self::advise_combat_select(net, t, &select, ctx, log);
+             }
+             "treasure" => {
+@@ -748,6 +1271,11 @@ impl InstinctAdvisor {
                          json!(tr("Instinct (e2e net, no search) · the chest's one relic"));
                      return Ok(advice);
                  }
@@ -7172,7 +8165,7 @@ index e27ac31..4d6485c 100644
                  return Err(InstinctError::Unavailable(
                      tr("the chest relic is taken, not chosen, in Instinct's game").into(),
                  ));
-@@ -796,6 +1300,7 @@ impl InstinctAdvisor {
+@@ -796,6 +1324,7 @@ impl InstinctAdvisor {
              "rest_site" => screens::rest_site(&mut ev, state, version),
              "map_select" => screens::map(&mut ev, state, version),
              "boss_relic" => screens::boss_relic(&mut ev, state, version),
@@ -7180,7 +8173,7 @@ index e27ac31..4d6485c 100644
              "potion_swap" => screens::potion_swap(&mut ev, state, version, names),
              "card_select" => {
                  let mut with_event = state.clone();
-@@ -832,7 +1337,26 @@ impl InstinctAdvisor {
+@@ -832,7 +1361,26 @@ impl InstinctAdvisor {
                  ))
              }
          };
@@ -7208,7 +8201,7 @@ index e27ac31..4d6485c 100644
      }
  
      /// A `combat_action` board: the student stands in the fight the search
-@@ -842,6 +1366,7 @@ impl InstinctAdvisor {
+@@ -842,6 +1390,7 @@ impl InstinctAdvisor {
          t: &mut Inner,
          state: &Value,
          ctx: Context<'_>,
@@ -7216,7 +8209,7 @@ index e27ac31..4d6485c 100644
          log: &mut Vec<(&'static str, String)>,
      ) -> Result<Value, InstinctError> {
          let (mut rm, _notes) = graft::graft_run(state, engine_game_version(state))?;
-@@ -854,8 +1379,8 @@ impl InstinctAdvisor {
+@@ -854,8 +1403,8 @@ impl InstinctAdvisor {
          let cfg = ctx.cfg.unwrap_or(&default_cfg);
          let mut lines = Vec::new();
          let (driver, cache) = t.driver_for(state, i64::from(rm.seed));
@@ -7227,7 +8220,7 @@ index e27ac31..4d6485c 100644
          );
          let out = match out {
              Ok(o) => o,
-@@ -1002,7 +1527,7 @@ mod tests {
+@@ -1002,7 +1551,7 @@ mod tests {
          let fool = json!({"run_state": {"character": "FOOL"}, "game_version": "v0.111.0"});
          assert_eq!(
              InstinctAdvisor::eligibility(&fool).as_deref(),
@@ -7236,7 +8229,7 @@ index e27ac31..4d6485c 100644
          );
          let fool_new = json!({"run_state": {"character": "FOOL"}, "game_version": "v0.113.0"});
          assert_eq!(InstinctAdvisor::eligibility(&fool_new), None);
-@@ -1013,7 +1538,7 @@ mod tests {
+@@ -1013,7 +1562,7 @@ mod tests {
          let legacy = json!({"run_state": {"character": "IRONCLAD"}});
          assert_eq!(
              InstinctAdvisor::eligibility(&legacy).as_deref(),
@@ -7245,7 +8238,7 @@ index e27ac31..4d6485c 100644
          );
          assert_eq!(engine_game_version(&legacy), INSTINCT_GAME_VERSION);
          assert_eq!(engine_game_version(&ok), "v0.113.0");
-@@ -1033,8 +1558,17 @@ mod tests {
+@@ -1033,8 +1582,17 @@ mod tests {
          let fool = json!({"run_state": {"character": "FOOL"}, "game_version": "v0.114.0"});
          assert_eq!(InstinctAdvisor::eligibility(&fool), None);
          assert_eq!(engine_game_version(&fool), "v0.114.0");
@@ -7265,7 +8258,7 @@ index e27ac31..4d6485c 100644
      }
  
      #[test]
-@@ -1042,6 +1576,29 @@ mod tests {
+@@ -1042,6 +1600,55 @@ mod tests {
          assert!(is_coop(&json!({"player_count": 2})));
          assert!(!is_coop(&json!({"player_count": null})));
          assert!(!is_coop(&json!({"player_count": "x"})));
@@ -7280,18 +8273,44 @@ index e27ac31..4d6485c 100644
 +    fn coop_combat_routes_away_from_solo_instinct() {
 +        let adv = InstinctAdvisor::new(PathBuf::from("/nonexistent.e2ew"));
 +        let names = names();
-+        let coop_combat = json!({
++        // Strategy 2A: Boss fights, ended-turn teammates, lethal danger, and
++        // AnyAlly support hands route to bounded teammate-aware MCTS.
++        let coop_boss = json!({
 +            "player_count": 2,
++            "room_type": "Boss",
 +            "run_state": {"character": "IRONCLAD"},
-+            "allies": [{"character": "SILENT", "hp": 60, "max_hp": 70}]
++            "allies": [{"character": "SILENT", "hp": 60, "max_hp": 70, "ended_turn": false}]
 +        });
 +        let err = adv
-+            .dispatch_unloaded(&coop_combat, "combat_action", ctx(&names), &mut Vec::new())
++            .dispatch_unloaded(&coop_boss, "combat_action", ctx(&names), &mut Vec::new())
 +            .unwrap_err();
 +        assert!(
 +            matches!(err, InstinctError::Unavailable(ref m) if m.contains("MCTS")),
-+            "expected Unavailable routing to MCTS, got {err:?}"
++            "expected Boss co-op routing to MCTS, got {err:?}"
 +        );
++        let coop_all_ended = json!({
++            "player_count": 2,
++            "run_state": {"character": "IRONCLAD"},
++            "allies": [{"character": "SILENT", "hp": 60, "max_hp": 70, "ended_turn": true}]
++        });
++        let err_ended = adv
++            .dispatch_unloaded(&coop_all_ended, "combat_action", ctx(&names), &mut Vec::new())
++            .unwrap_err();
++        assert!(
++            matches!(err_ended, InstinctError::Unavailable(ref m) if m.contains("MCTS")),
++            "expected calm ended-ally co-op routing to MCTS, got {err_ended:?}"
++        );
++        // Active-teammate normal non-lethal turn without AnyAlly cards takes
++        // the fast solo-projected Instinct path instead of refusing for MCTS.
++        let coop_fast = json!({
++            "player_count": 2,
++            "run_state": {"character": "IRONCLAD"},
++            "player": {"energy": 3},
++            "hand": [{"id": "STRIKE_IRONCLAD", "cost": 1}],
++            "enemies": [{"hp": 30, "intents": [{"total_damage": 10}]}],
++            "allies": [{"character": "SILENT", "hp": 60, "max_hp": 70, "block": 0, "ended_turn": false}]
++        });
++        assert!(!crate::coop::needs_teammate_mcts(&coop_fast));
      }
  
      #[test]
@@ -7801,8 +8820,72 @@ index beb0172..7091e37 100644
              }
              return Outcome::Advice(json!({
                  "note": trf("no run-policy net: {error}", &[("error", &error)]),
+diff --git a/sts2-rs/crates/sts2-advisor/src/search.rs b/sts2-rs/crates/sts2-advisor/src/search.rs
+index 4191044..9cd965e 100644
+--- a/sts2-rs/crates/sts2-advisor/src/search.rs
++++ b/sts2-rs/crates/sts2-advisor/src/search.rs
+@@ -9,6 +9,7 @@
+ 
+ use serde_json::Value;
+ use sts2_core::CombatState;
++pub use sts2_mcts::{bump_search_epoch, current_search_epoch};
+ use sts2_wire::emit::mcts::{parse_hidden_info, parse_rollout_policy, RecommendParams};
+ 
+ use crate::py;
+@@ -36,6 +37,10 @@ pub struct RecommendConfig {
+     pub dominance_pruning: bool,
+     pub win_hp_carry: Option<f64>,
+     pub win_potion_carry: Option<f64>,
++    /// Optional wall-clock cap (ms) for live search responsiveness.
++    pub time_limit_ms: Option<u64>,
++    /// Optional cancellation epoch snapshot from [`current_search_epoch`].
++    pub cancel_epoch: Option<u64>,
+ }
+ 
+ impl Default for RecommendConfig {
+@@ -59,6 +64,8 @@ impl Default for RecommendConfig {
+             dominance_pruning: false,
+             win_hp_carry: None,
+             win_potion_carry: None,
++            time_limit_ms: None,
++            cancel_epoch: None,
+         }
+     }
+ }
+@@ -192,6 +199,8 @@ impl RecommendConfig {
+             dominance_pruning: false,
+             win_hp_carry: self.win_hp_carry.map(|c| c as f32),
+             win_potion_carry: self.win_potion_carry.map(|c| c as f32),
++            time_limit_ms: self.time_limit_ms,
++            cancel_epoch: self.cancel_epoch,
+         })
+     }
+ }
+@@ -236,4 +245,22 @@ mod tests {
+             .params()
+             .is_err());
+     }
++
++    #[test]
++    fn time_limit_and_cancel_epoch_forward_to_mcts_config() {
++        let ep = bump_search_epoch();
++        assert_eq!(current_search_epoch(), ep);
++        let cfg = RecommendConfig {
++            sims: 50_000,
++            time_limit_ms: Some(50),
++            cancel_epoch: Some(ep),
++            ..RecommendConfig::default()
++        };
++        let params = cfg.params().unwrap();
++        assert_eq!(params.time_limit_ms, Some(50));
++        assert_eq!(params.cancel_epoch, Some(ep));
++        let mcfg = params.mcts_config();
++        assert_eq!(mcfg.time_limit_ms, Some(50));
++        assert_eq!(mcfg.cancel_epoch, Some(ep));
++    }
+ }
 diff --git a/sts2-rs/crates/sts2-advisor/src/serve.rs b/sts2-rs/crates/sts2-advisor/src/serve.rs
-index 1cfe7a1..fcb2948 100644
+index 1cfe7a1..e1aeb7a 100644
 --- a/sts2-rs/crates/sts2-advisor/src/serve.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/serve.rs
 @@ -103,7 +103,7 @@ const BUILD_GATED_CHARACTERS: [(&str, &str, GameVersion); 1] =
@@ -7853,9 +8936,54 @@ index 1cfe7a1..fcb2948 100644
          }
      }
  }
-@@ -1167,10 +1178,18 @@ impl Advisor {
+@@ -1037,6 +1048,7 @@ impl Advisor {
+         let mut state = msg.clone();
+         let mut search_tree_log: Option<Value> = None;
+         let mut combat: Option<(Vec<Value>, Mirrored, RecommendConfig)> = None;
++        let search_epoch = crate::search::current_search_epoch();
+         let t0 = Instant::now();
+         let advice = match self.advise(
+             msg,
+@@ -1045,6 +1057,7 @@ impl Advisor {
+             &mut combat,
+             &mut search_tree_log,
+             logged_step,
++            search_epoch,
+         ) {
+             Ok(a) => a,
+             Err(Refusal::GameVersion(note, raw)) => {
+@@ -1071,6 +1084,18 @@ impl Advisor {
+                 })
+             }
+         };
++        if self
++            .link
++            .as_ref()
++            .is_some_and(|l| l.newer_advice_request_pending(get(msg, "advice_for")))
++        {
++            self.info(&format!(
++                "advice: discarded superseded request {} ({advice_for}) after {:.2}s",
++                py::str_of(&request_id),
++                t0.elapsed().as_secs_f64()
++            ));
++            return Ok(());
++        }
+         // The wire boundary: no raw game id reaches the HUD.
+         let mut advice = advice;
+         self.names
+@@ -1158,6 +1183,7 @@ impl Advisor {
+     }
+ 
+     /// The advice for one request, or why there is none.
++    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+     fn advise(
+         &mut self,
+         msg: &Value,
+@@ -1166,11 +1192,20 @@ impl Advisor {
+         combat: &mut Option<(Vec<Value>, Mirrored, RecommendConfig)>,
          search_tree_log: &mut Option<Value>,
          logged_step: Option<usize>,
++        search_epoch: u64,
      ) -> Result<Value, Refusal> {
 -        // The build the mod reports; an unknown build is refused first.
 -        let version = crate::headless::game_version(msg)
@@ -7875,7 +9003,7 @@ index 1cfe7a1..fcb2948 100644
          if let Some((raw, note)) = unsupported_character(msg) {
              return Err(Refusal::Character(raw, note));
          }
-@@ -1179,17 +1198,46 @@ impl Advisor {
+@@ -1179,17 +1214,71 @@ impl Advisor {
          }
          freeze_fight_run_hp(&mut self.room_hp, &mut self.fight_hp, state);
          let is_boss = get(state, "room_type").as_str() == Some("Boss");
@@ -7897,6 +9025,7 @@ index 1cfe7a1..fcb2948 100644
          } else {
              self.settings.sims
          };
+-        let fight_cfg = fight_search_cfg(&self.cfg, state);
 +        // Large-hand guard (e.g. 30+ hand cards on Fool in 3-player co-op):
 +        // branching factor explodes with 50-90 legal actions, so cap MCTS
 +        // sims to keep advice responsive on both desktop PC and Steam Deck.
@@ -7912,7 +9041,32 @@ index 1cfe7a1..fcb2948 100644
 +            };
 +            sims = sims.min(cap);
 +        }
-         let fight_cfg = fight_search_cfg(&self.cfg, state);
++        let mut fight_cfg = fight_search_cfg(&self.cfg, state);
++        if self.link.is_some() {
++            let handheld = self.settings.coop_sims.is_some_and(|s| s <= 1200);
++            fight_cfg.cancel_epoch = Some(search_epoch);
++            if advice_for == "combat_action" {
++                fight_cfg.time_limit_ms = Some(if is_coop {
++                    if hand_len >= 15 {
++                        600
++                    } else if is_boss {
++                        if handheld {
++                            1000
++                        } else {
++                            1400
++                        }
++                    } else if handheld {
++                        600
++                    } else {
++                        800
++                    }
++                } else if is_boss {
++                    3000
++                } else {
++                    2000
++                });
++            }
++        }
          // The player's brain: Instinct answers when it can read the
          // position; otherwise the search answers and says why.
 +        // Crystal Sphere uses its exact relic solver/digger directly (no
@@ -7924,20 +9078,59 @@ index 1cfe7a1..fcb2948 100644
              let mut log = Vec::new();
              let out = {
                  let mut session = lock(&self.session);
-@@ -1231,7 +1279,8 @@ impl Advisor {
+@@ -1231,19 +1320,76 @@ impl Advisor {
          }
          let mut advice = if let Some(a) = instinct_advice {
              if advice_for == "combat_action" {
 -                crate::coop::apply_ally_wait(state, a)
++                let a = crate::coop::apply_ally_target_hint(state, a);
 +                let a = crate::coop::apply_ally_wait(state, a);
 +                crate::coop::apply_coop_context(state, a)
              } else {
                  a
              }
-@@ -1239,11 +1288,30 @@ impl Advisor {
-             self.screen_advice(state, advice_for, &fight_cfg, sims)?
+         } else if SCREEN_ADVICE_FOR.contains(&advice_for) {
+-            self.screen_advice(state, advice_for, &fight_cfg, sims)?
++            match self.screen_advice(state, advice_for, &fight_cfg, sims) {
++                Ok(a) if !(is_coop && advice_for == "card_select" && truthy(get(&a, "hand_back"))) => {
++                    a
++                }
++                fallback_trigger => {
++                    // Co-op card_select resilience: if mirror/search screen
++                    // advice failed or handed back, retry via solo Instinct.
++                    let mut ilog = Vec::new();
++                    let recovered = if is_coop && advice_for == "card_select" {
++                        let mut session = lock(&self.session);
++                        self.instinct
++                            .advise_solo_fallback(
++                                state,
++                                advice_for,
++                                Context {
++                                    names: &self.names,
++                                    cfg: Some(&fight_cfg),
++                                    mirror: Some(&mut self.mirror),
++                                    session: Some(&mut session),
++                                    sims: Some(sims),
++                                },
++                                &mut ilog,
++                            )
++                            .ok()
++                    } else {
++                        None
++                    };
++                    self.flush_mirror();
++                    self.emit(ilog, "realgame_instinct");
++                    if let Some(a) = recovered {
++                        instinct_reason = None;
++                        a
++                    } else {
++                        fallback_trigger?
++                    }
++                }
++            }
          } else if advice_for == "combat_action" {
              let mut log = Vec::new();
+-            let out = crate::advise_combat::compute_combat_advice(
 +            // In co-op combat, teammates actively changing the board invalidate
 +            // deep multi-card turn-plan re-searches; use the free MCTS PV while
 +            // teammates are still acting and a bounded budget once they finish.
@@ -7957,7 +9150,7 @@ index 1cfe7a1..fcb2948 100644
 +            } else {
 +                self.settings.plan_budget_s
 +            };
-             let out = crate::advise_combat::compute_combat_advice(
++            let first = crate::advise_combat::compute_combat_advice(
                  state,
                  &fight_cfg,
                  sims,
@@ -7966,14 +9159,120 @@ index 1cfe7a1..fcb2948 100644
                  Some(&mut self.mirror),
                  &self.names,
                  &mut log,
-@@ -1259,6 +1327,7 @@ impl Advisor {
-                 e => Refusal::Error(e.to_string()),
-             })?;
-             let advice = crate::coop::apply_ally_wait(state, out.advice);
-+            let advice = crate::coop::apply_coop_context(state, advice);
-             // GH #1918: `best.target_index` is already in board space.
-             self.mirror
-                 .set_advice_target(get(get(&advice, "best"), "target_index").clone());
+@@ -1252,29 +1398,93 @@ impl Advisor {
+             for (level, line) in log {
+                 (self.log)(level.into(), "realgame_advisor", &line);
+             }
+-            let out = out.map_err(|e| match e {
+-                crate::advise_combat::AdviseError::Headless(
++            let out = match first {
++                Ok(o) => Ok(o),
++                Err(crate::advise_combat::AdviseError::Headless(
+                     crate::headless::HeadlessError::GameVersion(m),
+-                ) => Refusal::GameVersion(m, get(msg, "game_version").clone()),
+-                e => Refusal::Error(e.to_string()),
+-            })?;
+-            let advice = crate::coop::apply_ally_wait(state, out.advice);
+-            // GH #1918: `best.target_index` is already in board space.
+-            self.mirror
+-                .set_advice_target(get(get(&advice, "best"), "target_index").clone());
+-            *lock(&self.last_combat) = Some(LastCombat {
+-                state_id: get(msg, "state_id").clone(),
+-                fight: out.fight.clone(),
+-                cfg: out.cfg.clone(),
+-            });
+-            if self.settings.log_search_tree > 0 && logged_step.is_some_and(|s| s > 0) {
+-                match companion_search_tree(&out.fight, &out.cfg, self.settings.log_search_tree) {
+-                    Ok(t) => *search_tree_log = Some(t),
+-                    Err(e) => self.warning(&format!("search-tree logging failed: {e}")),
++                )) => Err(Refusal::GameVersion(m, get(msg, "game_version").clone())),
++                Err(e) if is_coop => {
++                    // Tier-1 co-op safe degradation: strip teammate hands/piles/relics
++                    // to minimal HP+block seats and retry bounded MCTS without mirror.
++                    self.warning(&format!(
++                        "co-op full MCTS failed ({e}); retrying Tier-1 minimal-ally MCTS"
++                    ));
++                    let slim = crate::coop::strip_allies_to_minimal(state);
++                    let mut slim_log = Vec::new();
++                    let tier1 = crate::advise_combat::compute_combat_advice(
++                        &slim,
++                        &fight_cfg,
++                        sims.min(1200),
++                        0.0,
++                        None,
++                        &self.names,
++                        &mut slim_log,
++                    );
++                    for (level, line) in slim_log {
++                        (self.log)(level.into(), "realgame_advisor", &line);
++                    }
++                    tier1.map_err(|e2| Refusal::Error(format!("{e}; minimal-ally retry: {e2}")))
++                }
++                Err(e) => Err(Refusal::Error(e.to_string())),
++            };
++            match out {
++                Ok(out) => {
++                    let advice = crate::coop::apply_ally_target_hint(state, out.advice);
++                    let advice = crate::coop::apply_ally_wait(state, advice);
++                    let advice = crate::coop::apply_coop_context(state, advice);
++                    // GH #1918: `best.target_index` is already in board space.
++                    self.mirror
++                        .set_advice_target(get(get(&advice, "best"), "target_index").clone());
++                    *lock(&self.last_combat) = Some(LastCombat {
++                        state_id: get(msg, "state_id").clone(),
++                        fight: out.fight.clone(),
++                        cfg: out.cfg.clone(),
++                    });
++                    if self.settings.log_search_tree > 0 && logged_step.is_some_and(|s| s > 0) {
++                        match companion_search_tree(&out.fight, &out.cfg, self.settings.log_search_tree) {
++                            Ok(t) => *search_tree_log = Some(t),
++                            Err(e) => self.warning(&format!("search-tree logging failed: {e}")),
++                        }
++                    }
++                    *combat = Some((out.rows, out.fight, out.cfg));
++                    advice
++                }
++                Err(Refusal::Error(mcts_err)) if is_coop => {
++                    // Tier-2 co-op safe degradation: fall back to fast solo-view Instinct
++                    // so complex/unmodeled co-op states NEVER leave the player with no advice.
++                    self.warning(&format!(
++                        "co-op Tier-1 MCTS failed ({mcts_err}); falling back to Tier-2 solo Instinct"
++                    ));
++                    let mut ilog = Vec::new();
++                    let recovered = {
++                        let mut session = lock(&self.session);
++                        self.instinct.advise_solo_fallback(
++                            state,
++                            advice_for,
++                            Context {
++                                names: &self.names,
++                                cfg: Some(&fight_cfg),
++                                mirror: Some(&mut self.mirror),
++                                session: Some(&mut session),
++                                sims: Some(sims),
++                            },
++                            &mut ilog,
++                        )
++                    };
++                    self.flush_mirror();
++                    self.emit(ilog, "realgame_instinct");
++                    match recovered {
++                        Ok(a) => {
++                            instinct_reason = None;
++                            let a = crate::coop::apply_ally_target_hint(state, a);
++                            let a = crate::coop::apply_ally_wait(state, a);
++                            crate::coop::apply_coop_context(state, a)
++                        }
++                        Err(_) => return Err(Refusal::Error(mcts_err)),
++                    }
+                 }
++                Err(e) => return Err(e),
+             }
+-            *combat = Some((out.rows, out.fight, out.cfg));
+-            advice
+         } else {
+             return Err(Refusal::Error(format!(
+                 "unsupported advice_for={}",
 diff --git a/sts2-rs/crates/sts2-content/src/ascension_scaling.rs b/sts2-rs/crates/sts2-content/src/ascension_scaling.rs
 index 019eac3..65b077f 100644
 --- a/sts2-rs/crates/sts2-content/src/ascension_scaling.rs
@@ -9774,6 +11073,151 @@ index 16c15c3..fab6789 100644
          for line in card_types_tsv.lines() {
              if line.is_empty() || line.starts_with('#') {
                  continue;
+diff --git a/sts2-rs/crates/sts2-mcts/src/lib.rs b/sts2-rs/crates/sts2-mcts/src/lib.rs
+index 3ef169c..c212fa4 100644
+--- a/sts2-rs/crates/sts2-mcts/src/lib.rs
++++ b/sts2-rs/crates/sts2-mcts/src/lib.rs
+@@ -814,6 +814,32 @@ pub struct MctsConfig {
+     /// ([`dominance::salt`]) its `search_hash` does, so the pruning stays
+     /// path-conditional under either key.
+     pub tt_hash_v2: bool,
++    /// Optional wall-clock cap (milliseconds) for [`Mcts::try_search_n`] and
++    /// root-parallel workers. Once a minimum floor of 16 simulations has run,
++    /// the loop exits cleanly as soon as the deadline expires so complex
++    /// co-op or large-hand boards never stall the live advisor.
++    /// `None` (default) keeps fixed-simulation determinism byte-identical.
++    pub time_limit_ms: Option<u64>,
++    /// Optional cancellation epoch snapshot ([`current_search_epoch`]). When
++    /// set, [`bump_search_epoch`] aborts the search at the next 16-simulation
++    /// check (after at least 1 simulation so the root always has a valid pick).
++    /// `None` (default) disables mid-search cancellation.
++    pub cancel_epoch: Option<u64>,
++}
++
++static SEARCH_CANCEL_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++/// Current global search cancellation epoch. Snapshot before starting a live
++/// search and store in [`MctsConfig::cancel_epoch`].
++#[must_use]
++pub fn current_search_epoch() -> u64 {
++    SEARCH_CANCEL_EPOCH.load(std::sync::atomic::Ordering::Acquire)
++}
++
++/// Bump the global search cancellation epoch so any in-flight live search with
++/// an older [`MctsConfig::cancel_epoch`] exits promptly at the next check.
++pub fn bump_search_epoch() -> u64 {
++    SEARCH_CANCEL_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
+ }
+ 
+ /// How simulation returns combine on the way back up the tree
+@@ -1289,6 +1315,8 @@ impl Default for MctsConfig {
+             backup_power_shift: MAX_LEAF_VALUE_ABS,
+             leaf_playouts: 1,
+             tt_hash_v2: false,
++            time_limit_ms: None,
++            cancel_epoch: None,
+         }
+     }
+ }
+@@ -3327,10 +3355,24 @@ impl<P: Policy> Mcts<P> {
+     /// }
+     /// ```
+     pub fn try_search_n(&mut self, n: u32) -> Result<Action, SearchError> {
++        let deadline = self
++            .config
++            .time_limit_ms
++            .filter(|&ms| ms > 0)
++            .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
++        let cancel_epoch = self.config.cancel_epoch;
+         if self.config.root_sequential_halving {
+-            self.run_sequential_halving(n);
++            self.run_sequential_halving(n, deadline, cancel_epoch);
+         } else {
+-            for _ in 0..n {
++            for i in 0..n {
++                if i > 0 && i.trailing_zeros() >= 4 {
++                    if cancel_epoch.is_some_and(|ep| current_search_epoch() != ep) {
++                        break;
++                    }
++                    if i >= 16 && deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
++                        break;
++                    }
++                }
+                 self.one_simulation();
+                 self.sim_index = self.sim_index.wrapping_add(1);
+             }
+@@ -3431,12 +3473,26 @@ impl<P: Policy> Mcts<P> {
+     /// Budget accounting is exact-or-under, never over: leftover simulations
+     /// from integer division are spent on the final survivors, so the arm
+     /// costs the same wall-clock as the UCT arm at equal `n`.
+-    fn run_sequential_halving(&mut self, n: u32) {
++    fn run_sequential_halving(
++        &mut self,
++        n: u32,
++        deadline: Option<std::time::Instant>,
++        cancel_epoch: Option<u64>,
++    ) {
++        let should_stop = |spent_now: u32| -> bool {
++            if spent_now == 0 || spent_now.trailing_zeros() < 4 {
++                return false;
++            }
++            if cancel_epoch.is_some_and(|ep| current_search_epoch() != ep) {
++                return true;
++            }
++            spent_now >= 16 && deadline.is_some_and(|dl| std::time::Instant::now() >= dl)
++        };
+         // Warm-up: materialize every root child and give it one visit.
+         // Expansion is lazy (one child per simulation), so this both creates
+         // the arms and seeds the means SH ranks on.
+         let mut spent = 0_u32;
+-        while spent < n {
++        while spent < n && !should_stop(spent) {
+             self.one_simulation_forcing(None);
+             spent += 1;
+             let root = self.tree.node(self.tree.root);
+@@ -3462,7 +3518,7 @@ impl<P: Policy> Mcts<P> {
+             .collect();
+         if survivors.len() < 2 || spent >= n {
+             // Single arm (or budget already gone): nothing for SH to allocate.
+-            while spent < n {
++            while spent < n && !should_stop(spent) {
+                 self.one_simulation_forcing(None);
+                 spent += 1;
+             }
+@@ -3472,19 +3528,22 @@ impl<P: Policy> Mcts<P> {
+         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+         let rounds = (survivors.len() as f64).log2().ceil().max(1.0) as u32;
+         for _ in 0..rounds {
+-            if survivors.len() < 2 || spent >= n {
++            if survivors.len() < 2 || spent >= n || should_stop(spent) {
+                 break;
+             }
+             #[allow(clippy::cast_possible_truncation)]
+             let per_arm = ((n - spent) / (survivors.len() as u32 * rounds)).max(1);
+             for &arm in &survivors.clone() {
+                 for _ in 0..per_arm {
+-                    if spent >= n {
++                    if spent >= n || should_stop(spent) {
+                         break;
+                     }
+                     self.one_simulation_forcing(Some(arm));
+                     spent += 1;
+                 }
++                if should_stop(spent) {
++                    return;
++                }
+             }
+             // Eliminate the worse half by mean value. Unvisited arms sort
+             // last; ties keep child-creation order, matching the first-max
+@@ -3509,7 +3568,7 @@ impl<P: Policy> Mcts<P> {
+         // Spend the integer-division remainder on the survivors, round-robin,
+         // so the arm never under-spends its nominal budget.
+         let mut i = 0_usize;
+-        while spent < n {
++        while spent < n && !should_stop(spent) {
+             let arm = survivors[i % survivors.len()];
+             self.one_simulation_forcing(Some(arm));
+             spent += 1;
 diff --git a/sts2-rs/crates/sts2-py/src/run_manager.rs b/sts2-rs/crates/sts2-py/src/run_manager.rs
 index a49a3de..c4e3f88 100644
 --- a/sts2-rs/crates/sts2-py/src/run_manager.rs
@@ -9882,6 +11326,39 @@ index 00eb61a..747b363 100644
      out.insert("melody".to_owned(), serde_json::json!(melody));
      let impaled: Vec<Value> = f
          .map(|f| {
+diff --git a/sts2-rs/crates/sts2-wire/src/emit/mcts.rs b/sts2-rs/crates/sts2-wire/src/emit/mcts.rs
+index 3162f37..f71d3c0 100644
+--- a/sts2-rs/crates/sts2-wire/src/emit/mcts.rs
++++ b/sts2-rs/crates/sts2-wire/src/emit/mcts.rs
+@@ -106,6 +106,10 @@ pub struct RecommendParams {
+     /// [`sts2_mcts::boss_win_carry`]. `None` keeps the default value.
+     pub win_hp_carry: Option<f32>,
+     pub win_potion_carry: Option<f32>,
++    /// Optional wall-clock search cap in milliseconds (`MctsConfig::time_limit_ms`).
++    pub time_limit_ms: Option<u64>,
++    /// Optional cancellation epoch (`MctsConfig::cancel_epoch`).
++    pub cancel_epoch: Option<u64>,
+ }
+ 
+ impl Default for RecommendParams {
+@@ -131,6 +135,8 @@ impl Default for RecommendParams {
+             dominance_pruning: false,
+             win_hp_carry: None,
+             win_potion_carry: None,
++            time_limit_ms: None,
++            cancel_epoch: None,
+         }
+     }
+ }
+@@ -324,6 +330,8 @@ impl RecommendParams {
+         }
+         cfg.win_hp_carry = self.win_hp_carry;
+         cfg.win_potion_carry = self.win_potion_carry;
++        cfg.time_limit_ms = self.time_limit_ms;
++        cfg.cancel_epoch = self.cancel_epoch;
+         cfg
+     }
+ }
 diff --git a/sts2-rs/crates/sts2-wire/src/fool_state.rs b/sts2-rs/crates/sts2-wire/src/fool_state.rs
 index 369ab60..ebf8654 100644
 --- a/sts2-rs/crates/sts2-wire/src/fool_state.rs
@@ -10345,7 +11822,7 @@ index 84d9a86..5dbf270 100644
          cell.get_or_init(|| {
              let d = data::data_for(version);
 diff --git a/sts2-rs/crates/sts2-workbench/src/combat_import.rs b/sts2-rs/crates/sts2-workbench/src/combat_import.rs
-index 05b06f6..27d8f78 100644
+index 05b06f6..3f19698 100644
 --- a/sts2-rs/crates/sts2-workbench/src/combat_import.rs
 +++ b/sts2-rs/crates/sts2-workbench/src/combat_import.rs
 @@ -105,7 +105,7 @@ const ORB_TITLE_TO_ID: [(&str, &str); 6] = [
@@ -10431,6 +11908,24 @@ index 05b06f6..27d8f78 100644
  /// `_orb_type_stem` + `_translate_orb`: the `id` (`LIGHTNING_ORB` or
  /// `LightningOrb`) wins; the rendered `name` is in the game's language, so it
  /// is only the fallback (GH #1423).
+@@ -1179,7 +1236,7 @@ fn translate_ally(
+     i: usize,
+     next_idx: &mut i64,
+     warnings: &mut Vec<String>,
+-) -> Result<(Value, Option<String>), UnsupportedState> {
++) -> (Value, Option<String>) {
+     let path = format!("$.allies[{i}]");
+     let mut out = Map::new();
+     out.insert("hp".into(), json!(py_int(get(ally, "hp"))));
+@@ -1187,7 +1244,7 @@ fn translate_ally(
+     out.insert("block".into(), json!(py_int(get(ally, "block"))));
+     let net_id = get(ally, "net_id").map(py_str);
+     let Some(hand_raw) = ally.get("hand").and_then(Value::as_array) else {
+-        return Ok((Value::Object(out), net_id));
++        return (Value::Object(out), net_id);
+     };
+     let character = get(ally, "character").and_then(str_of).unwrap_or("");
+     if let Some(class) = class_of_character_id(character) {
 @@ -1233,6 +1290,9 @@ fn translate_ally(
      if let Some(stars) = int_of(ally.get("stars")) {
          out.insert("stars".into(), json!(stars));
@@ -10441,7 +11936,35 @@ index 05b06f6..27d8f78 100644
      if ally.get("hp_lost_this_turn") == Some(&Value::Bool(true)) {
          out.insert("hp_lost_this_turn".into(), json!(true));
      }
-@@ -1313,16 +1373,17 @@ fn resolve_power_appliers(out: &mut Value, seats: &BTreeMap<String, i64>) {
+@@ -1244,11 +1304,13 @@ fn translate_ally(
+         out.insert("cards_played_this_turn".into(), b);
+     }
+     if let Some(orbs_raw) = ally.get("orbs").and_then(Value::as_array) {
+-        let orbs = orbs_raw
+-            .iter()
+-            .enumerate()
+-            .map(|(j, o)| translate_orb(o, &format!("{path}.orbs[{j}]")))
+-            .collect::<Result<Vec<_>, _>>()?;
++        let mut orbs = Vec::new();
++        for (j, o) in orbs_raw.iter().enumerate() {
++            match translate_orb(o, &format!("{path}.orbs[{j}]")) {
++                Ok(v) => orbs.push(v),
++                Err(e) => warnings.push(format!("dropped a teammate orb ({e})")),
++            }
++        }
+         out.insert("orbs".into(), Value::Array(orbs));
+         if let Some(slots) = orb_slots_of(ally, orbs_raw.len()) {
+             out.insert("orb_slots".into(), json!(slots));
+@@ -1268,7 +1330,7 @@ fn translate_ally(
+             .collect();
+         out.insert("potions".into(), Value::Array(potions));
+     }
+-    Ok((Value::Object(out), net_id))
++    (Value::Object(out), net_id)
+ }
+ 
+ /// `_is_whole_seat`: a teammate the engine can play for a whole fight — a
+@@ -1313,16 +1375,17 @@ fn resolve_power_appliers(out: &mut Value, seats: &BTreeMap<String, i64>) {
  /// levels act in a fight). Twin of `sts2_core::ascension::combat_ascension`.
  const BLITZ_FIGHT_ASCENSION: [u8; 6] = [0, 0, 0, 8, 9, 9];
  
@@ -10464,7 +11987,7 @@ index 05b06f6..27d8f78 100644
              Err(e) => unsupported(format!("$.game_version: {e}")),
          },
          Some(other) => unsupported(format!("$.game_version: must be a string, got {other}")),
-@@ -1502,6 +1563,9 @@ pub fn combat_wire_from_bridge(
+@@ -1502,6 +1565,9 @@ pub fn combat_wire_from_bridge(
      if let Some(stars) = int_of(player.get("stars")) {
          player_out.insert("stars".into(), json!(stars));
      }
@@ -10474,7 +11997,16 @@ index 05b06f6..27d8f78 100644
      let character_id = get(run_state, "character").and_then(str_of).unwrap_or("");
      if let Some(osty) =
          translate_osty_besides(arr(board, "pets"), character_id, &["WUPPY"], &mut warnings)
-@@ -2022,4 +2086,76 @@ mod tests {
+@@ -1643,7 +1709,7 @@ pub fn combat_wire_from_bridge(
+         .filter(|a| a.is_object())
+         .enumerate()
+     {
+-        let (ally, net_id) = translate_ally(a, i, &mut next_idx, &mut warnings)?;
++        let (ally, net_id) = translate_ally(a, i, &mut next_idx, &mut warnings);
+         if let Some(net_id) = net_id {
+             seats.insert(net_id, i as i64 + 1);
+         }
+@@ -2022,4 +2088,76 @@ mod tests {
              json!({"alive": false, "hp": 0, "max_hp": 30, "block": 0})
          );
      }
