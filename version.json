@@ -1,21 +1,21 @@
 {
   "schema": 1,
-  "build": "2026.12.15.2",
+  "build": "2026.12.19.1",
   "model_version": "v0115-d11k+ic114+fl115",
   "game_version": "v0.115.0+",
-  "published_at": "2026-12-15T02:10:36+08:00",
-  "summary_zh": "多人联机体验全面提速防拒答 + 瓦皮(Wuppy)无效起防修复（约 15 MB 极速热更新）：① MCTS 新增加硬时间上限(0.6–1.4s)与毫秒级中途打断；② 联机 2A 智能分流（队友出牌时 15ms 秒出神经网络，Boss/队友濒死/联机卡/队友结束回合走限时队友 MCTS）+ 3 级异常安全降级（队友未知球/状态局部容错，战斗内选牌直连神经网络，彻底告别拒答与超时）；③ Mod 端联机防抖提速 + 保旧不闪烁刷新；④ 补全 v0.115 愚者协同表与 AnyAlly 队友目标优选；⑤ 全 6 职业新增瓦皮(Wuppy)无效起防守卫（精确计算溢伤并放行壁垒/模糊/卡钳/重击/格挡反伤等例外）。",
-  "summary_en": "Co-op responsiveness & zero-refusal overhaul + Wuppy overblock guard (~15 MB fast hotfix): (1) MCTS hard wall-clock caps (600–1400 ms) and live mid-search cancellation; (2) Co-op Strategy 2A dual-track (instant ~15 ms Instinct during active teammate turns, bounded MCTS on Boss/lethal/AnyAlly/ended turns) + 3-tier fallback + resilient ally import; (3) C# co-op anti-flicker & no-op teammate filter; (4) v0.115 Fool co-op synergy tables & AnyAlly target picker; (5) Wuppy overblock guard across all 6 characters with overflow math and full block-payoff whitelist.",
+  "published_at": "2026-12-19T20:55:00+08:00",
+  "summary_zh": "4 项核心体验与逻辑修复（约 15 MB 极速热更新）：① 利爪(CLAWS)→撕咬(MAUL) 支持最多 6 张多选高亮与自动连选（优先转诅咒/打击/防御/基础/普通牌，保留能力/稀有/已有撕咬，注：上游训练环境未开放交互选牌，当前为规则排序）；② 水晶球自动代打修复：修复坐标标签匹配导致不点击的 Bug，并在执行前保留大小刷子(tool)提示；③ 水晶球界面视觉区分大格(3×3)金色包围框与小格(1×1)青色单格框及角标/面板标题，同时同步修复离线/SideAsk 刷子选择；④ 战斗药水守卫：手牌/能量耗尽时跳过仅本回合生效的肌肉药水(FLEX_POTION)/速度药水(SPEED_POTION)（放行人工制品卡永久、联机给队友及存在能量/过牌/衍生药水的情况，永久力量/敏捷药水仍交由策略模型决定）。",
+  "summary_en": "4 targeted gameplay & UX fixes (~15 MB fast hotfix): (1) CLAWS -> Maul multi-select up to 6 cards (Rust ranks Curse/Strike/Defend/Basic/Common/Uncommon while keeping Maul/Power/Rare, C# CardGridRules keeps offering picks 2..6); (2) Crystal Sphere Autopilot fix (coordinate-aware ReconcileIndex + preserve executing tool across _lastBest clear + honor advised tool on RevealAfterAsk); (3) Crystal Sphere visual Big 3x3 Gold bounding frame vs Small 1x1 Cyan single-cell frame with 3x3/1x1 badges & HUD headers; (4) Turn-end potion guard skips self-targeted temporary Flex/Speed Potions when no playable cards/energy remain (exempting Artifact, co-op ally targets, and turn-extending belt potions; permanent Strength/Dexterity left to policy).",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "1b237314a95bbbeedce87882c0c75064ef3b70aed7364919e89c23db3c10cb4f",
+      "sha256": "1ba60c3c06c3a83e77a4ea6477bc827449f9cc1420711cff648710934c81b2b2",
       "size_mb": 15
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "9b6f68d85128eae581e1d7f043931cf2875cd6de9829865c70b96de080d003cd",
+      "sha256": "601ff6defd854f5240ddf458d80f3bcbffc2f7358702c06fefedcd26d6e179d7",
       "size_mb": 125
     },
     "steamos_full": {

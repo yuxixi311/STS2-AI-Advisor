@@ -1,8 +1,28 @@
 diff --git a/spire-mentor-mod/AdviceMarks.cs b/spire-mentor-mod/AdviceMarks.cs
-index f996ede..f5c4467 100644
+index f996ede..60200c3 100644
 --- a/spire-mentor-mod/AdviceMarks.cs
 +++ b/spire-mentor-mod/AdviceMarks.cs
-@@ -173,6 +173,7 @@ public static class AdviceMarks
+@@ -69,7 +69,8 @@ public sealed record MarkOption(
+     bool InBand,
+     double? Share,
+     double? Q,
+-    int? PickRank);
++    int? PickRank,
++    string? Tool = null);
+ 
+ /// <summary>One step of the turn's plan (`advice.plan[]`).</summary>
+ public sealed record MarkPlanStep(
+@@ -90,7 +91,8 @@ public sealed record Mark(
+     int? AllyIndex,
+     string Label,
+     double? Share,
+-    double? Q);
++    double? Q,
++    string? Tool = null);
+ 
+ public static class AdviceMarks
+ {
+@@ -173,6 +175,7 @@ public static class AdviceMarks
          }
  
          var marks = new List<Mark>();
@@ -10,7 +30,7 @@ index f996ede..f5c4467 100644
          foreach (((MarkKind kind, int key), MarkOption o) in byThing)
          {
              bool planned = order.TryGetValue((kind, key), out var step);
-@@ -197,7 +198,11 @@ public static class AdviceMarks
+@@ -197,10 +200,14 @@ public static class AdviceMarks
              {
                  continue;
              }
@@ -22,7 +42,118 @@ index f996ede..f5c4467 100644
 +                    : null;
              int? target = planned ? step.Step.TargetIndex ?? o.TargetIndex : o.TargetIndex;
              int? ally = planned ? step.Step.AllyIndex ?? o.AllyIndex : o.AllyIndex;
-             marks.Add(new Mark(kind, key, tier, markOrder, target, ally, o.Label, o.Share, o.Q));
+-            marks.Add(new Mark(kind, key, tier, markOrder, target, ally, o.Label, o.Share, o.Q));
++            marks.Add(new Mark(kind, key, tier, markOrder, target, ally, o.Label, o.Share, o.Q, o.Tool));
+         }
+ 
+         // A planned step the options did not list (an advisor that sends the
+diff --git a/spire-mentor-mod/CardGridRules.cs b/spire-mentor-mod/CardGridRules.cs
+index 2439f9f..b465abd 100644
+--- a/spire-mentor-mod/CardGridRules.cs
++++ b/spire-mentor-mod/CardGridRules.cs
+@@ -10,6 +10,9 @@ internal static class CardGridRules
+     /// <summary>The combat pile picker (Neow's Fury, Headbutt, ...).</summary>
+     public const string CombatPileScreen = "NCombatPileCardSelectScreen";
+ 
++    /// <summary>Claws' "transform up to 6 deck cards into Maul" prompt key.</summary>
++    public const string ClawsPrompt = "CLAWS.SELECTIONSCREENPROMPT";
++
+     /// <summary>
+     /// Whether a grid with <paramref name="selected"/> cards picked keeps
+     /// offering the remaining <paramref name="remaining"/> cards, instead of
+@@ -17,15 +20,18 @@ internal static class CardGridRules
+     ///
+     /// <para>Most grids only wait for a confirm once a card is selected.
+     /// Offering their cards again let autoplay pick a 2nd, 3rd, ... card
+-    /// (NDeckEnchantSelectScreen, 2026-08-06). A combat pile pick of "up to
+-    /// N" is different: the player may still take more. Offering only
+-    /// confirm there cut every Neow's Fury (up to 2 from the discard) to one
+-    /// card (issue #1206). The advisor answers `skip` (confirm) itself once
+-    /// its picks are done (`selected_count` in the state).</para>
++    /// (NDeckEnchantSelectScreen, 2026-08-06). Combat pile picks of "up to N"
++    /// (Neow's Fury, #1206) and Claws' "up to 6 into Maul" deck transform are
++    /// different: the player may still take more. The advisor answers `skip`
++    /// (confirm) itself once its picks are done (`selected_count` in the
++    /// state).</para>
+     ///
+     /// <para>With no card left to pick, it is confirm-only again: offering
+     /// nothing would leave the screen without a decision.</para>
+     /// </summary>
+-    public static bool OffersMorePicks(string screen, int selected, int maxSelect, int remaining) =>
+-        selected <= 0 || (screen == CombatPileScreen && selected < maxSelect && remaining > 0);
++    public static bool OffersMorePicks(string screen, int selected, int maxSelect, int remaining, string? promptKey = null) =>
++        selected <= 0 ||
++        (selected < maxSelect && remaining > 0 &&
++         (screen == CombatPileScreen ||
++          string.Equals(promptKey, ClawsPrompt, System.StringComparison.OrdinalIgnoreCase)));
+ }
+diff --git a/spire-mentor-mod/CrystalSphereWire.cs b/spire-mentor-mod/CrystalSphereWire.cs
+index 9fd34eb..20e96dc 100644
+--- a/spire-mentor-mod/CrystalSphereWire.cs
++++ b/spire-mentor-mod/CrystalSphereWire.cs
+@@ -125,6 +125,62 @@ public static class CrystalSphereWire
+         return null;
+     }
+ 
++    /// <summary>
++    /// `advice.tool` or `advice.best.tool` ("big" / "small"), or null when absent.
++    /// </summary>
++    public static string? AdvisedTool(JsonElement adviceReply)
++    {
++        if (adviceReply.ValueKind != JsonValueKind.Object ||
++            !adviceReply.TryGetProperty("advice", out JsonElement advice) ||
++            advice.ValueKind != JsonValueKind.Object)
++        {
++            return null;
++        }
++        if (advice.TryGetProperty("best", out JsonElement best) &&
++            best.ValueKind == JsonValueKind.Object &&
++            best.TryGetProperty("tool", out JsonElement bestTool) &&
++            bestTool.ValueKind == JsonValueKind.String &&
++            !string.IsNullOrWhiteSpace(bestTool.GetString()))
++        {
++            return bestTool.GetString();
++        }
++        if (advice.TryGetProperty("tool", out JsonElement tool) &&
++            tool.ValueKind == JsonValueKind.String &&
++            !string.IsNullOrWhiteSpace(tool.GetString()))
++        {
++            return tool.GetString();
++        }
++        return null;
++    }
++
++    /// <summary>
++    /// Extract the trailing <c>(x,y)</c> grid coordinate from a Crystal Sphere
++    /// label such as <c>"(4,4)"</c>, <c>"Big 3x3 · dig (4,4)"</c>, or
++    /// <c>"大格(3×3) · 挖 (4,4)"</c>.
++    /// </summary>
++    public static string? ExtractCoord(string? label)
++    {
++        if (string.IsNullOrWhiteSpace(label))
++        {
++            return null;
++        }
++        System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(
++            label, @"\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*$");
++        return m.Success ? $"({m.Groups[1].Value},{m.Groups[2].Value})" : null;
++    }
++
++    /// <summary>
++    /// Whether a screen option label (<c>"(4,4)"</c>) names the same cell as
++    /// the advisor's label (<c>"大格(3×3) · 挖 (4,4)"</c> / <c>"Big 3x3 · dig (4,4)"</c>).
++    /// </summary>
++    public static bool MatchesCellLabel(string? optionLabel, string? bestLabel)
++    {
++        string? optCoord = ExtractCoord(optionLabel);
++        string? bestCoord = ExtractCoord(bestLabel);
++        return optCoord != null && bestCoord != null &&
++               string.Equals(optCoord, bestCoord, System.StringComparison.Ordinal);
++    }
++
+     /// <summary>
+     /// Who decided a played reveal, for the action log: the advisor's digger,
+     /// the advisor's #872 rule, another policy the advisor named, or -- when
 diff --git a/spire-mentor-mod/GameVersionFormat.cs b/spire-mentor-mod/GameVersionFormat.cs
 index acd29be..75c1dc6 100644
 --- a/spire-mentor-mod/GameVersionFormat.cs
@@ -318,7 +449,7 @@ index ad4dc55..a6e458e 100644
      /// The option labels, in option index order: "decline", then
      /// "discard &lt;POTION_ID&gt;" per belt slot -- the autopilot's labels
 diff --git a/spire-mentor-mod/SimAdvisor.cs b/spire-mentor-mod/SimAdvisor.cs
-index ea1abab..9befc1e 100644
+index ea1abab..d8293ee 100644
 --- a/spire-mentor-mod/SimAdvisor.cs
 +++ b/spire-mentor-mod/SimAdvisor.cs
 @@ -87,7 +87,8 @@ internal sealed class SimAdvisor
@@ -331,7 +462,7 @@ index ea1abab..9befc1e 100644
  
      /// <summary>
      /// How long to give an enqueued combat action to show up in the combat
-@@ -139,6 +140,14 @@ internal sealed class SimAdvisor
+@@ -139,6 +140,15 @@ internal sealed class SimAdvisor
      private long _generation;
      private string? _inflightRequestId;
      private long _inflightStateId = -1;
@@ -341,12 +472,13 @@ index ea1abab..9befc1e 100644
 +    private string _lastCoopCombatFingerprint = "";
 +    private string _lastCoopHandEnemyTopology = "";
 +
-+    /// <summary>Crystal Sphere tool hint ("big" / "small") on the standing recommendation.</summary>
-+    internal string? LastBestTool => _lastBest?.Tool;
++    /// <summary>Crystal Sphere tool hint ("big" / "small") on the standing or executing recommendation.</summary>
++    private string? _executingTool;
++    internal string? LastBestTool => _executingTool ?? _lastBest?.Tool;
  
      // v5 coach correlation (PROTOCOL.md section 5, `human_action` v5): every
      // human action names the advice rendered for EXACTLY the position it was
-@@ -189,6 +198,9 @@ internal sealed class SimAdvisor
+@@ -189,6 +199,9 @@ internal sealed class SimAdvisor
      private static IReadOnlyList<InstinctTarget> _advisorInstinct = Array.Empty<InstinctTarget>();
      public static IReadOnlyList<InstinctTarget> AdvisorInstinctCapability => Volatile.Read(ref _advisorInstinct);
  
@@ -356,7 +488,7 @@ index ea1abab..9befc1e 100644
      /// <summary>
      /// The advisor's <c>capabilities.potion_swap</c> from its latest reply
      /// (v5.2); 0 until one arrives and whenever no advisor is connected. At
-@@ -199,6 +211,16 @@ internal sealed class SimAdvisor
+@@ -199,6 +212,16 @@ internal sealed class SimAdvisor
      private static int _advisorPotionSwapCapability;
      public static int AdvisorPotionSwapCapability => Volatile.Read(ref _advisorPotionSwapCapability);
  
@@ -373,7 +505,7 @@ index ea1abab..9befc1e 100644
      /// <summary>
      /// The advisor's <c>capabilities.crystal_sphere</c> from its latest reply;
      /// 0 until one arrives and whenever no advisor is connected. At &gt;= 1 F7
-@@ -525,6 +547,7 @@ internal sealed class SimAdvisor
+@@ -525,6 +548,7 @@ internal sealed class SimAdvisor
                  SetAutoPlay(false);
                  DropInflight();
                  // The advisor goes with the mode: so does what it could play.
@@ -381,7 +513,7 @@ index ea1abab..9befc1e 100644
                  Volatile.Write(ref _advisorInstinct, Array.Empty<InstinctTarget>());
                  Volatile.Write(ref _advisorPotionSwapCapability, 0);
                  Volatile.Write(ref _advisorCrystalSphereCapability, 0);
-@@ -641,9 +664,44 @@ internal sealed class SimAdvisor
+@@ -641,9 +665,44 @@ internal sealed class SimAdvisor
                      _adviceDeferredNoClient = false;
                      Logger.Log("[SimAdvisor] Advisor connected; re-requesting advice for the current decision.");
                      ScheduleAdvice();
@@ -426,7 +558,7 @@ index ea1abab..9befc1e 100644
              _polledScreen = screen;
              _polledSignature = signature;
              if (current != null)
-@@ -920,6 +978,32 @@ internal sealed class SimAdvisor
+@@ -920,6 +979,32 @@ internal sealed class SimAdvisor
          });
      }
  
@@ -459,7 +591,7 @@ index ea1abab..9befc1e 100644
      private void OnHistoryChanged()
      {
          // Off: the action log still records the fight (bug report
-@@ -941,17 +1025,143 @@ internal sealed class SimAdvisor
+@@ -941,17 +1026,143 @@ internal sealed class SimAdvisor
          {
              return;
          }
@@ -604,7 +736,7 @@ index ea1abab..9befc1e 100644
      // ------------------------------------------------------------------
      // Advisor brain: Instinct, Search as its fallback (AdvisorBrainRules)
      // ------------------------------------------------------------------
-@@ -986,25 +1196,28 @@ internal sealed class SimAdvisor
+@@ -986,25 +1197,28 @@ internal sealed class SimAdvisor
      // Debounce + request
      // ------------------------------------------------------------------
  
@@ -650,7 +782,7 @@ index ea1abab..9befc1e 100644
          }
          long gen = ++_generation;
          try
-@@ -1013,7 +1226,7 @@ internal sealed class SimAdvisor
+@@ -1013,7 +1227,7 @@ internal sealed class SimAdvisor
              {
                  return;
              }
@@ -659,7 +791,7 @@ index ea1abab..9befc1e 100644
              timer.Connect(SceneTreeTimer.SignalName.Timeout, Callable.From(() =>
              {
                  if (gen == _generation)
-@@ -1281,6 +1494,7 @@ internal sealed class SimAdvisor
+@@ -1281,6 +1495,7 @@ internal sealed class SimAdvisor
              {
                  SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.None);
                  _adviceDeferredNoClient = true;
@@ -667,7 +799,7 @@ index ea1abab..9befc1e 100644
                  Volatile.Write(ref _advisorCoachCapability, 0);
                  Volatile.Write(ref _advisorInstinct, Array.Empty<InstinctTarget>());
                  Volatile.Write(ref _advisorPotionSwapCapability, 0);
-@@ -1359,6 +1573,13 @@ internal sealed class SimAdvisor
+@@ -1359,6 +1574,13 @@ internal sealed class SimAdvisor
              {
                  return;
              }
@@ -681,7 +813,7 @@ index ea1abab..9befc1e 100644
  
              Dictionary<string, object>? state = SimCombatHandler.BuildCombatState(player);
              if (state == null)
-@@ -1457,9 +1678,21 @@ internal sealed class SimAdvisor
+@@ -1457,9 +1679,21 @@ internal sealed class SimAdvisor
                  _adviceDeferredNoClient = false;
                  _inflightRequestId = requestId;
                  _inflightStateId = stateId;
@@ -703,7 +835,7 @@ index ea1abab..9befc1e 100644
                  ClearActedFrom();
                  UpdateThinkFps();
                  SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.Thinking);
-@@ -1492,7 +1725,8 @@ internal sealed class SimAdvisor
+@@ -1492,7 +1726,8 @@ internal sealed class SimAdvisor
          // after a cancellation, so a card reward screen showed nothing at
          // all. Let a request for the same screen node run to completion.
          if (!screen.Local && _inflightRequestId != null &&
@@ -713,7 +845,7 @@ index ea1abab..9befc1e 100644
          {
              return;
          }
-@@ -1535,6 +1769,7 @@ internal sealed class SimAdvisor
+@@ -1535,6 +1770,7 @@ internal sealed class SimAdvisor
          {
              SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.None);
              _adviceDeferredNoClient = true;
@@ -721,7 +853,7 @@ index ea1abab..9befc1e 100644
              Volatile.Write(ref _advisorCoachCapability, 0);
              Volatile.Write(ref _advisorInstinct, Array.Empty<InstinctTarget>());
              Volatile.Write(ref _advisorPotionSwapCapability, 0);
-@@ -1586,6 +1821,7 @@ internal sealed class SimAdvisor
+@@ -1586,6 +1822,7 @@ internal sealed class SimAdvisor
              _adviceDeferredNoClient = false;
              _inflightRequestId = requestId;
              _inflightStateId = stateId;
@@ -729,7 +861,7 @@ index ea1abab..9befc1e 100644
              _inflightScreen = screen.Screen;
              _inflightEpoch = _positionEpoch;
              _inflightSignature = screen.SignatureOrDefault;
-@@ -1654,6 +1890,7 @@ internal sealed class SimAdvisor
+@@ -1654,6 +1891,7 @@ internal sealed class SimAdvisor
          string? previous = _inflightRequestId;
          _inflightRequestId = null;
          _inflightStateId = -1;
@@ -737,7 +869,7 @@ index ea1abab..9befc1e 100644
          _inflightScreen = null;
          _inflightEpoch = -1;
          _inflightSignature = "";
-@@ -1710,6 +1947,7 @@ internal sealed class SimAdvisor
+@@ -1710,6 +1948,7 @@ internal sealed class SimAdvisor
                  : new SimAdvice();
              // Every reply speaks for the advisor build that sent it, accepted
              // or not: absent = an advisor without coach support.
@@ -745,7 +877,7 @@ index ea1abab..9befc1e 100644
              Volatile.Write(ref _advisorCoachCapability, CoachCapabilityOf(root));
              Volatile.Write(ref _advisorInstinct, AdvisorBrainRules.ParseCapability(root));
              Volatile.Write(ref _advisorPotionSwapCapability, PotionSwapAdvice.CapabilityOf(root));
-@@ -1750,6 +1988,7 @@ internal sealed class SimAdvisor
+@@ -1750,6 +1989,7 @@ internal sealed class SimAdvisor
                      : ReferenceEquals(forScreen, _polledScreen) && forSignature == _polledSignature;
                  _inflightRequestId = null;
                  _inflightStateId = -1;
@@ -753,7 +885,7 @@ index ea1abab..9befc1e 100644
                  _inflightScreen = null;
                  _inflightEpoch = -1;
                  _inflightSignature = "";
-@@ -1770,6 +2009,39 @@ internal sealed class SimAdvisor
+@@ -1770,6 +2010,39 @@ internal sealed class SimAdvisor
                      }
                  }
  
@@ -793,7 +925,7 @@ index ea1abab..9befc1e 100644
                  _lastBestLabel = advice.Options.FirstOrDefault(o => o.IsBest)?.Label
                                   ?? advice.Options.FirstOrDefault()?.Label;
                  // A fight reply that raced a board change (our own play, a
-@@ -1781,7 +2053,6 @@ internal sealed class SimAdvisor
+@@ -1781,7 +2054,6 @@ internal sealed class SimAdvisor
                  // the Anger it had already played (live, 2026-11-08); a
                  // legal card at the stale index would have been played
                  // silently instead.
@@ -801,7 +933,7 @@ index ea1abab..9befc1e 100644
                  if (racedBoard)
                  {
                      Logger.Log($"[SimAdvisor] Advice {requestId} raced a board change: shown, not played; the fresh one is coming.");
-@@ -1791,13 +2062,7 @@ internal sealed class SimAdvisor
+@@ -1791,13 +2063,7 @@ internal sealed class SimAdvisor
                  _lastBestNote = advice.Note;
  
                  SimHud.Instance.SetAdvisorStatus(SimAdvisorStatus.Connected);
@@ -816,7 +948,7 @@ index ea1abab..9befc1e 100644
                  RenderLatchedPeek();
  
                  // The screen this reply answers, for `pause_on`'s ids and the
-@@ -1830,6 +2095,537 @@ internal sealed class SimAdvisor
+@@ -1830,6 +2096,537 @@ internal sealed class SimAdvisor
          }
      }
  
@@ -1354,7 +1486,49 @@ index ea1abab..9befc1e 100644
      // ------------------------------------------------------------------
      // Phase 7: takeover ("AI takes this decision" / "AI plays until I stop")
      // ------------------------------------------------------------------
-@@ -2923,30 +3719,38 @@ internal sealed class SimAdvisor
+@@ -2443,7 +3240,17 @@ internal sealed class SimAdvisor
+ 
+         // Whatever this decision resolves to is the AI's pick, not the human's.
+         SimChoiceCapture.MarkAiChoice(current.Screen, current.SignatureOrDefault);
+-        if (!current.Choose(index))
++        _executingTool = best.Tool;
++        bool chose;
++        try
++        {
++            chose = current.Choose(index);
++        }
++        finally
++        {
++            _executingTool = null;
++        }
++        if (!chose)
+         {
+             // The screen is still up and unchanged, so no game event will ask
+             // again: without a re-ask, a press the game dropped wedges the run
+@@ -2528,6 +3335,22 @@ internal sealed class SimAdvisor
+         // Compared in display form on both sides: the advisor names an option
+         // in words ("discard Fire Potion") where the screen may still spell
+         // the game id ("discard FIRE_POTION", PotionSwapAdvice.Labels).
++        if (current.AdviceFor == CrystalSphereWire.AdviceFor)
++        {
++            if (index >= 0 && index < labels.Count &&
++                CrystalSphereWire.MatchesCellLabel(labels[index], best.Label))
++            {
++                return index;
++            }
++            for (int i = 0; i < labels.Count; i++)
++            {
++                if (CrystalSphereWire.MatchesCellLabel(labels[i], best.Label))
++                {
++                    Logger.Log($"[SimAdvisor] Takeover: crystal sphere '{best.Label}' moved {index} -> {i}; clicking matched cell.");
++                    return i;
++                }
++            }
++        }
+         string want = AdviceMarks.Humanize(best.Label).Trim();
+         if (index >= 0 && index < labels.Count &&
+             string.Equals(AdviceMarks.Humanize(labels[index]).Trim(), want, StringComparison.OrdinalIgnoreCase))
+@@ -2923,30 +3746,38 @@ internal sealed class SimAdvisor
  
      /// <param name="advisorOn">False in Off: write the action log only (no
      /// wire reports, no verdicts, no advice labels).</param>
@@ -1399,7 +1573,7 @@ index ea1abab..9befc1e 100644
              if (!ShouldLog(entry))
              {
                  continue;
-@@ -3060,6 +3864,7 @@ internal sealed class SimAdvisor
+@@ -3060,6 +3891,7 @@ internal sealed class SimAdvisor
              SendHumanAction("card_play", detail, PlayOf(entry), DrinkOf(entry));
          }
          _historySeen = entries.Count;
@@ -2055,11 +2229,232 @@ index ecaeffe..0d8371f 100644
          }
          if (_hint != null && GodotObject.IsInstanceValid(_hint))
          {
+diff --git a/spire-mentor-mod/SimHighlights.cs b/spire-mentor-mod/SimHighlights.cs
+index 4ce9f15..a48960d 100644
+--- a/spire-mentor-mod/SimHighlights.cs
++++ b/spire-mentor-mod/SimHighlights.cs
+@@ -55,6 +55,7 @@ using MegaCrit.Sts2.Core.Models;
+ using MegaCrit.Sts2.Core.Nodes.Cards;
+ using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
+ using MegaCrit.Sts2.Core.Nodes.Combat;
++using MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere;
+ using MegaCrit.Sts2.Core.Nodes.Potions;
+ using MegaCrit.Sts2.Core.Nodes.Rooms;
+ using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
+@@ -72,6 +73,7 @@ internal sealed class SimHighlights
+     // The pick: a warm white-gold, apart from the game's own saturated gold
+     // (a card condition, NCardHighlight.gold) and its cyan "playable" glow.
+     private static readonly Color PickGold = new(1f, 0.87f, 0.45f, 0.98f);
++    private static readonly Color SmallCyan = new(0.32f, 0.90f, 1f, 0.98f);
+     private static readonly Color StepGold = new(1f, 0.93f, 0.72f, 0.8f);
+     private static readonly Color AltBlue = new(0.72f, 0.82f, 1f, 0.6f);
+     private static readonly Color TargetRed = new(1f, 0.35f, 0.28f);
+@@ -244,17 +246,26 @@ internal sealed class SimHighlights
+         }
+ 
+         Color color = TierColor(m.Tier);
++        bool isSphereCell = ring.Node is NCrystalSphereCell;
++        bool isSmallBrush = isSphereCell && string.Equals(m.Tool, "small", StringComparison.OrdinalIgnoreCase);
++        if (isSphereCell)
++        {
++            color = isSmallBrush ? SmallCyan : PickGold;
++        }
+         var style = new StyleBoxFlat
+         {
+             // A soft rounded glow, not a hard box: thin line, wide halo.
+-            DrawCenter = false,
++            // Crystal Sphere cells get a light tint so the 3x3 vs 1x1 brush
++            // footprint reads instantly over the fog.
++            DrawCenter = isSphereCell,
++            BgColor = isSphereCell ? new Color(color.R, color.G, color.B, isSmallBrush ? 0.20f : 0.11f) : Colors.Transparent,
+             BorderColor = color,
+-            ShadowColor = new Color(color.R, color.G, color.B, m.Tier == MarkTier.Alt ? 0.25f : 0.5f),
+-            ShadowSize = m.Tier == MarkTier.Best ? 22 : 12,
++            ShadowColor = new Color(color.R, color.G, color.B, m.Tier == MarkTier.Alt ? 0.25f : (isSphereCell ? 0.55f : 0.5f)),
++            ShadowSize = isSphereCell ? 20 : (m.Tier == MarkTier.Best ? 22 : 12),
+             AntiAliasing = true,
+         };
+-        style.SetBorderWidthAll(m.Tier == MarkTier.Best ? 3 : 2);
+-        style.SetCornerRadiusAll(16);
++        style.SetBorderWidthAll(isSphereCell ? 4 : (m.Tier == MarkTier.Best ? 3 : 2));
++        style.SetCornerRadiusAll(isSphereCell ? (isSmallBrush ? 6 : 12) : 16);
+         var frame = new Panel
+         {
+             Name = $"SpireMentorMark_{m.Kind}_{m.Key}",
+@@ -266,7 +277,12 @@ internal sealed class SimHighlights
+         _layer!.AddChildSafely(frame);
+         ring.Frame = frame;
+ 
+-        if (m.Order is int order)
++        if (isSphereCell)
++        {
++            ring.Badge = MakeBrushBadge(isSmallBrush ? "1×1" : "3×3", color);
++            _layer!.AddChildSafely(ring.Badge);
++        }
++        else if (m.Order is int order)
+         {
+             // A sibling of the frame, in screen space -- not its child under an
+             // inverse scale: over the card-reward Skip button the child badge
+@@ -332,6 +348,44 @@ internal sealed class SimHighlights
+         return badge;
+     }
+ 
++    private const float BrushBadgeW = 50f;
++    private const float BrushBadgeH = 26f;
++
++    private static Panel MakeBrushBadge(string labelText, Color color)
++    {
++        var style = new StyleBoxFlat
++        {
++            BgColor = color,
++            BorderColor = new Color(0.08f, 0.10f, 0.14f, 0.90f),
++            ShadowColor = new Color(0, 0, 0, 0.55f),
++            ShadowSize = 4,
++            AntiAliasing = true,
++        };
++        style.SetBorderWidthAll(2);
++        style.SetCornerRadiusAll(10);
++        var badge = new Panel
++        {
++            Name = "BrushBadge",
++            Size = new Vector2(BrushBadgeW, BrushBadgeH),
++            MouseFilter = Control.MouseFilterEnum.Ignore,
++            FocusMode = Control.FocusModeEnum.None,
++            Visible = false,
++        };
++        badge.AddThemeStyleboxOverride("panel", style);
++        var text = new Label
++        {
++            Text = labelText,
++            HorizontalAlignment = HorizontalAlignment.Center,
++            VerticalAlignment = VerticalAlignment.Center,
++            Size = new Vector2(BrushBadgeW, BrushBadgeH),
++            MouseFilter = Control.MouseFilterEnum.Ignore,
++        };
++        text.AddThemeColorOverride("font_color", new Color(0.08f, 0.08f, 0.10f));
++        text.AddThemeFontSizeOverride("font_size", 15);
++        badge.AddChild(text);
++        return badge;
++    }
++
+     // ------------------------------------------------------------------
+     // Per-frame placement
+     // ------------------------------------------------------------------
+@@ -494,9 +548,90 @@ internal sealed class SimHighlights
+             return;
+         }
+ 
++        if (node is NCrystalSphereCell cell)
++        {
++            bool isSmall = string.Equals(r.Mark.Tool, "small", StringComparison.OrdinalIgnoreCase);
++            r.Frame.Visible = PlaceCrystalSphere(r, cell, isSmall);
++            return;
++        }
++
+         r.Frame.Visible = Place(r, Drawn(node), cardBadge: false);
+     }
+ 
++    /// <summary>
++    /// Draw the Crystal Sphere highlight footprint in canvas space:
++    /// Big (3x3) unions all valid cells in [cx-1..cx+1] x [cy-1..cy+1];
++    /// Small (1x1) wraps only the target cell tightly.
++    /// </summary>
++    private static bool PlaceCrystalSphere(Ring r, NCrystalSphereCell cell, bool isSmall)
++    {
++        Rect2? bounds = null;
++        void AddCellRect(NCrystalSphereCell c)
++        {
++            Vector2 sz = c.Size;
++            if (sz.X <= 1f || sz.Y <= 1f)
++            {
++                return;
++            }
++            Transform2D xf = c.GetGlobalTransformWithCanvas();
++            Vector2 p0 = xf * Vector2.Zero;
++            Vector2 p1 = xf * new Vector2(sz.X, 0f);
++            Vector2 p2 = xf * new Vector2(0f, sz.Y);
++            Vector2 p3 = xf * sz;
++            float minX = Math.Min(Math.Min(p0.X, p1.X), Math.Min(p2.X, p3.X));
++            float maxX = Math.Max(Math.Max(p0.X, p1.X), Math.Max(p2.X, p3.X));
++            float minY = Math.Min(Math.Min(p0.Y, p1.Y), Math.Min(p2.Y, p3.Y));
++            float maxY = Math.Max(Math.Max(p0.Y, p1.Y), Math.Max(p2.Y, p3.Y));
++            var rect = new Rect2(minX, minY, maxX - minX, maxY - minY);
++            bounds = bounds is Rect2 cur ? cur.Merge(rect) : rect;
++        }
++
++        if (isSmall || cell.GetParent() is not Node parent)
++        {
++            AddCellRect(cell);
++        }
++        else
++        {
++            int cx = cell.Entity.X;
++            int cy = cell.Entity.Y;
++            foreach (NCrystalSphereCell other in UiHelper.FindAll<NCrystalSphereCell>(parent))
++            {
++                if (GodotObject.IsInstanceValid(other) && other.IsVisibleInTree() &&
++                    Math.Abs(other.Entity.X - cx) <= 1 && Math.Abs(other.Entity.Y - cy) <= 1)
++                {
++                    AddCellRect(other);
++                }
++            }
++            if (bounds == null)
++            {
++                AddCellRect(cell);
++            }
++        }
++        if (bounds is not Rect2 b || b.Size.X <= 1f || b.Size.Y <= 1f)
++        {
++            return false;
++        }
++        float pad = isSmall ? 2f : 4f;
++        r.Frame.Position = new Vector2(b.Position.X - pad, b.Position.Y - pad);
++        r.Frame.Rotation = 0f;
++        r.Frame.Scale = Vector2.One;
++        r.Frame.Size = new Vector2(b.Size.X + pad * 2f, b.Size.Y + pad * 2f);
++        if (r.Badge != null && GodotObject.IsInstanceValid(r.Badge))
++        {
++            var badgeSize = new Vector2(BrushBadgeW, BrushBadgeH);
++            r.Badge.Scale = Vector2.One;
++            r.Badge.Rotation = 0f;
++            r.Badge.Size = badgeSize;
++            if (r.Badge.GetChildCount() > 0 && r.Badge.GetChild(0) is Label text)
++            {
++                text.Position = Vector2.Zero;
++                text.Size = badgeSize;
++            }
++            r.Badge.Position = new Vector2(r.Frame.Position.X, r.Frame.Position.Y - BrushBadgeH * 0.7f);
++        }
++        return true;
++    }
++
+     /// <summary>
+     /// The part of <paramref name="node"/> the player actually sees: a bundle
+     /// or other container whose own rect is empty -- its hitbox, or its first
 diff --git a/spire-mentor-mod/SimHud.cs b/spire-mentor-mod/SimHud.cs
-index f4dbb45..5850e24 100644
+index f4dbb45..b587ef9 100644
 --- a/spire-mentor-mod/SimHud.cs
 +++ b/spire-mentor-mod/SimHud.cs
-@@ -153,6 +153,9 @@ internal sealed class SimBestAction
+@@ -110,6 +110,9 @@ internal sealed class SimAdviceOption
+     /// <summary>Screen option index (`index`), for a screen decision.</summary>
+     public int? Index;
+ 
++    /// <summary>Crystal Sphere tool hint ("big" for 3x3, "small" for 1x1).</summary>
++    public string? Tool;
++
+     /// <summary>`hp_mean`: the HP the search expects this move to leave you
+     /// with (PROTOCOL.md section 5); null when the advisor sends none.</summary>
+     public double? HpMean;
+@@ -120,7 +123,7 @@ internal sealed class SimAdviceOption
+ 
+     /// <summary>The game-free view AdviceMarks works on.</summary>
+     public MarkOption ToMark() => new(Label, Action, CardIndex, TargetIndex, AllyIndex, Slot, Index,
+-        IsBest, InBand, Share, Q, PickRank);
++        IsBest, InBand, Share, Q, PickRank, Tool);
+ }
+ 
+ /// <summary>One step of the turn's plan (`advice.plan[]`, PROTOCOL.md section 5).</summary>
+@@ -153,6 +156,9 @@ internal sealed class SimBestAction
      /// <summary>Option index for screen decisions ("choose").</summary>
      public int Index = -1;
  
@@ -2069,7 +2464,7 @@ index f4dbb45..5850e24 100644
      public string Label = "";
  }
  
-@@ -220,6 +223,15 @@ internal sealed class SimAdvice
+@@ -220,6 +226,15 @@ internal sealed class SimAdvice
      /// move up to this long. 0 on a normal reply and on older advisors.
      /// </summary>
      public int WaitForAllyMs;
@@ -2085,7 +2480,7 @@ index f4dbb45..5850e24 100644
  
      /// <summary>Projected route through the act (map advice only).</summary>
      public readonly List<SimPathNode> Path = new();
-@@ -265,6 +277,24 @@ internal sealed class SimAdvice
+@@ -265,6 +280,24 @@ internal sealed class SimAdvice
          if (el.TryGetProperty("wait_for_ally", out JsonElement waitEl) && waitEl.ValueKind == JsonValueKind.Object)
          {
              advice.WaitForAllyMs = Math.Max(0, ReadInt(waitEl, "max_ms") ?? 0);
@@ -2110,7 +2505,7 @@ index f4dbb45..5850e24 100644
          }
          if (el.TryGetProperty("pick", out JsonElement pickEl) && pickEl.ValueKind == JsonValueKind.Object)
          {
-@@ -282,6 +312,7 @@ internal sealed class SimAdvice
+@@ -282,6 +315,7 @@ internal sealed class SimAdvice
                  AllyIndex = ReadInt(bestEl, "ally_index") ?? -1,
                  Slot = ReadInt(bestEl, "slot") ?? -1,
                  Index = ReadInt(bestEl, "index") ?? -1,
@@ -2118,7 +2513,15 @@ index f4dbb45..5850e24 100644
                  Label = ReadString(bestEl, "label") ?? "",
              };
          }
-@@ -709,8 +740,16 @@ internal sealed class SimHud
+@@ -316,6 +350,7 @@ internal sealed class SimAdvice
+                     AllyIndex = ReadInt(o, "ally_index"),
+                     Slot = ReadInt(o, "slot"),
+                     Index = ReadInt(o, "index"),
++                    Tool = ReadString(o, "tool") ?? ReadString(el, "tool"),
+                     HpMean = ReadDouble(o, "hp_mean"),
+                 });
+             }
+@@ -709,8 +744,16 @@ internal sealed class SimHud
                  SimHighlights.Instance.Clear();
                  return;
              }
@@ -2136,7 +2539,7 @@ index f4dbb45..5850e24 100644
                  peek ? null : advice.Plan.ConvertAll(s => s.ToMark()));
              if (peek)
              {
-@@ -915,10 +954,29 @@ internal sealed class SimHud
+@@ -915,10 +958,29 @@ internal sealed class SimHud
          FrameLink.PublishAdvice(advice); // framed, panels inside: keep the frame current
  
          bool hasRanked = advice.Options.Exists(o => o.PWin != null || o.Q != null || o.VisitShare != null);
@@ -2166,7 +2569,7 @@ index f4dbb45..5850e24 100644
                           advice.Pv.Count > 0 || advice.Plan.Count > 0;
          if (!wantPanel || _adviceRows == null || !GodotObject.IsInstanceValid(_adviceRows))
          {
-@@ -955,6 +1013,68 @@ internal sealed class SimHud
+@@ -955,6 +1017,68 @@ internal sealed class SimHud
              _adviceRows.AddChildSafely(BuildEstimateBar(estimate));
          }
  
@@ -2235,7 +2638,7 @@ index f4dbb45..5850e24 100644
          if (SpireMentorModConfig.ShowRankedList && hasRanked)
          {
              // Best first, then the plan in its order, then by share. A move
-@@ -1004,6 +1124,73 @@ internal sealed class SimHud
+@@ -1004,6 +1128,82 @@ internal sealed class SimHud
              {
                  _adviceRows.AddChildSafely(SmallLabel(line, new Color(0.7f, 0.7f, 0.75f)));
              }
@@ -2276,7 +2679,16 @@ index f4dbb45..5850e24 100644
 +            {
 +                if (isCrystalSphere)
 +                {
-+                    Label hdr = SmallLabel(L10n.T("Crystal Sphere:"), new Color(1f, 0.88f, 0.35f));
++                    string? tool = unrankedBest.FirstOrDefault()?.Tool ?? advice.Best?.Tool;
++                    string hdrText = string.Equals(tool, "small", StringComparison.OrdinalIgnoreCase)
++                        ? L10n.T("Crystal Sphere — Small brush (1×1):")
++                        : string.Equals(tool, "big", StringComparison.OrdinalIgnoreCase)
++                            ? L10n.T("Crystal Sphere — Big brush (3×3):")
++                            : L10n.T("Crystal Sphere:");
++                    Color hdrColor = string.Equals(tool, "small", StringComparison.OrdinalIgnoreCase)
++                        ? new Color(0.32f, 0.90f, 1f)
++                        : new Color(1f, 0.88f, 0.35f);
++                    Label hdr = SmallLabel(hdrText, hdrColor);
 +                    _adviceRows.AddChildSafely(hdr);
 +                }
 +                else if (isCardOffer && unrankedBest.Count == 1)
@@ -2309,7 +2721,7 @@ index f4dbb45..5850e24 100644
          }
  
          // The turn's plan in words, numbered like the cards' badges. Without a
-@@ -1528,7 +1715,16 @@ internal sealed class SimHud
+@@ -1528,7 +1728,16 @@ internal sealed class SimHud
                  perCard[ci] = o;
              }
          }
@@ -2328,7 +2740,7 @@ index f4dbb45..5850e24 100644
              try
              {
 diff --git a/spire-mentor-mod/SimScreenAdvice.cs b/spire-mentor-mod/SimScreenAdvice.cs
-index 5eda98e..50a8eaa 100644
+index 5eda98e..347ff03 100644
 --- a/spire-mentor-mod/SimScreenAdvice.cs
 +++ b/spire-mentor-mod/SimScreenAdvice.cs
 @@ -33,6 +33,7 @@ using MegaCrit.Sts2.Core.Entities.Cards;
@@ -2474,7 +2886,7 @@ index 5eda98e..50a8eaa 100644
              Choose = index => ClickHolder(buttons, index),
          };
      }
-@@ -795,67 +872,103 @@ internal static class SimScreenAdvice
+@@ -795,67 +872,111 @@ internal static class SimScreenAdvice
  
          // A look at the minigame on every poll, so divinations_total is the
          // count the screen opened with, not the count when F7 first asks.
@@ -2599,6 +3011,14 @@ index 5eda98e..50a8eaa 100644
 -        // read the board themselves lists "CrystalSphere" in `pause_on`.
 +            signature: $"crystal_sphere:offline:{pickX},{pickY}:{hidden.Count}");
 +        decision.OptionNodes = new List<Control?> { hidden[pick] };
++        if (decision.LocalAdvice?.Best != null)
++        {
++            decision.LocalAdvice.Best.Tool = "big";
++        }
++        if (decision.LocalAdvice?.Options.Count > 0)
++        {
++            decision.LocalAdvice.Options[0].Tool = "big";
++        }
          return decision;
      }
  
@@ -2623,7 +3043,67 @@ index 5eda98e..50a8eaa 100644
      /// <summary>How long F7 waits for the advisor before it plays
      /// CrystalSpherePick instead.</summary>
      private const int SphereAskWaitMs = 3000;
-@@ -1047,6 +1160,15 @@ internal static class SimScreenAdvice
+@@ -923,6 +1044,7 @@ internal static class SimScreenAdvice
+ 
+         int advised = -1;
+         string? advisedPolicy = null;
++        string? advisedTool = null;
+         string why = "no advisor to ask";
+         try
+         {
+@@ -942,6 +1064,7 @@ internal static class SimScreenAdvice
+                 {
+                     advised = CrystalSphereWire.AdvisedIndex(reply.Task.Result, hidden.Count);
+                     advisedPolicy = CrystalSphereWire.AdvisedPolicy(reply.Task.Result);
++                    advisedTool = CrystalSphereWire.AdvisedTool(reply.Task.Result);
+                     why = "the advisor's answer named no usable cell";
+                 }
+                 else
+@@ -959,7 +1082,7 @@ internal static class SimScreenAdvice
+ 
+         if (NGame.IsMainThread())
+         {
+-            RevealAfterAsk(screen, hidden, token, atAsk, advised, advisedPolicy, fallback, why);
++            RevealAfterAsk(screen, hidden, token, atAsk, advised, advisedPolicy, advisedTool, fallback, why);
+         }
+         else
+         {
+@@ -967,15 +1090,16 @@ internal static class SimScreenAdvice
+             // click (and the ask's bookkeeping) still belongs on the main thread.
+             int a = advised;
+             string? p = advisedPolicy;
++            string? tl = advisedTool;
+             string w = why;
+-            Callable.From(() => RevealAfterAsk(screen, hidden, token, atAsk, a, p, fallback, w)).CallDeferred();
++            Callable.From(() => RevealAfterAsk(screen, hidden, token, atAsk, a, p, tl, fallback, w)).CallDeferred();
+         }
+     }
+ 
+     /// <summary>The click that ends <see cref="AskThenRevealAsync"/>. Main thread.</summary>
+     private static void RevealAfterAsk(
+         NCrystalSphereScreen screen, List<NCrystalSphereCell> hidden, int token,
+-        CrystalSphereWire.Takeover atAsk, int advised, string? advisedPolicy, int fallback, string why)
++        CrystalSphereWire.Takeover atAsk, int advised, string? advisedPolicy, string? advisedTool, int fallback, string why)
+     {
+         // The backstop gave up on this ask, so the screen has been described
+         // (and maybe played) again without it: clicking now could divine twice.
+@@ -1009,7 +1133,14 @@ internal static class SimScreenAdvice
+             SimActionLog.Note(L10n.F("crystal sphere: reveal cell ({0},{1}) ({2})", cell.Entity.X, cell.Entity.Y,
+                 CrystalSphereWire.ClickSource(advised >= 0, advisedPolicy)));
+             _sphereAskClickedMs = Time.GetTicksMsec();
+-            SelectBigDivination(screen);
++            if (advised >= 0 && string.Equals(advisedTool, "small", StringComparison.OrdinalIgnoreCase))
++            {
++                SelectSmallDivination(screen);
++            }
++            else
++            {
++                SelectBigDivination(screen);
++            }
+             if (!ClickHolder(hidden, index))
+             {
+                 ForgetSphereAsk();
+@@ -1047,6 +1178,15 @@ internal static class SimScreenAdvice
          }
      }
  
@@ -2639,7 +3119,7 @@ index 5eda98e..50a8eaa 100644
      /// <summary>
      /// The run is over. Not a decision, and deliberately NOT clicked: leaving
      /// the game-over screen is the player's call, and autoplay clicking
-@@ -1082,7 +1204,7 @@ internal static class SimScreenAdvice
+@@ -1082,7 +1222,7 @@ internal static class SimScreenAdvice
              {
                  Note = note,
                  Best = new SimBestAction { Action = "choose", Index = 0, Label = label },
@@ -2648,7 +3128,7 @@ index 5eda98e..50a8eaa 100644
              },
              Choose = choose,
          };
-@@ -1176,6 +1298,28 @@ internal static class SimScreenAdvice
+@@ -1176,6 +1316,28 @@ internal static class SimScreenAdvice
          };
          SimStateExtractor.ApplyEnvelope(state, runState, me);
  
@@ -2677,7 +3157,7 @@ index 5eda98e..50a8eaa 100644
          return new SimScreenDecision
          {
              AdviceFor = NonCombatBridgeProtocol.EventState,
-@@ -1193,6 +1337,10 @@ internal static class SimScreenAdvice
+@@ -1193,6 +1355,10 @@ internal static class SimScreenAdvice
              ScreenName = "NEventRoom",
              OptionRefs = options.Select(o => (object?)o.Option).ToList(),
              OptionNodes = options.Select(o => (Control?)o).ToList(),
@@ -2688,7 +3168,7 @@ index 5eda98e..50a8eaa 100644
              Choose = index => ChooseEventOption(room, index),
          };
      }
-@@ -1507,6 +1655,15 @@ internal static class SimScreenAdvice
+@@ -1507,6 +1673,15 @@ internal static class SimScreenAdvice
          }
          SimStateExtractor.ApplyEnvelope(state, runState, me);
  
@@ -2704,7 +3184,7 @@ index 5eda98e..50a8eaa 100644
          return new SimScreenDecision
          {
              AdviceFor = NonCombatBridgeProtocol.ShopState,
-@@ -1521,6 +1678,7 @@ internal static class SimScreenAdvice
+@@ -1521,6 +1696,7 @@ internal static class SimScreenAdvice
              // Option 0 is "leave" (no slot); the slots follow in option order.
              OptionNodes = new List<Control?> { null }.Concat(slots.Select(s => (Control?)s)).ToList(),
              Choose = index => ChooseShopOption(room, slots, index),
@@ -2712,7 +3192,7 @@ index 5eda98e..50a8eaa 100644
          };
      }
  
-@@ -1653,6 +1811,9 @@ internal static class SimScreenAdvice
+@@ -1653,6 +1829,9 @@ internal static class SimScreenAdvice
          };
          SimStateExtractor.ApplyEnvelope(state, runState, LocalContext.GetMe(runState));
  
@@ -2722,7 +3202,7 @@ index 5eda98e..50a8eaa 100644
          // The map node lives for the whole act, so its identity cannot tell
          // two map decisions apart; the visit count plus the offer can.
          string offered = string.Join("|", available.Select(p => $"{p.Point.coord.col},{p.Point.coord.row}"));
-@@ -1664,10 +1825,57 @@ internal static class SimScreenAdvice
+@@ -1664,10 +1843,57 @@ internal static class SimScreenAdvice
              Signature = "map:" + runState.VisitedMapCoords.Count + ":" + offered,
              Screen = map,
              ScreenName = nameof(NMapScreen),
@@ -2780,7 +3260,7 @@ index 5eda98e..50a8eaa 100644
      private static bool ChooseMapNode(int index)
      {
          NMapScreen? map = NMapScreen.Instance;
-@@ -1730,9 +1938,14 @@ internal static class SimScreenAdvice
+@@ -1730,9 +1956,14 @@ internal static class SimScreenAdvice
              ShownCardRewards.Add(_openedCardReward);
              _openedCardReward = null;
          }
@@ -2795,7 +3275,7 @@ index 5eda98e..50a8eaa 100644
          for (int i = 0; i < holders.Count; ++i)
          {
              CardModel? card = holders[i].CardModel;
-@@ -1742,6 +1955,10 @@ internal static class SimScreenAdvice
+@@ -1742,6 +1973,10 @@ internal static class SimScreenAdvice
              data["index"] = i;
              cards.Add(data);
              labels.Add(card?.Title ?? "");
@@ -2806,7 +3286,7 @@ index 5eda98e..50a8eaa 100644
          }
  
          RunState? runState = RunManager.Instance.DebugOnlyGetState();
-@@ -1767,6 +1984,7 @@ internal static class SimScreenAdvice
+@@ -1767,6 +2002,7 @@ internal static class SimScreenAdvice
              // (CardRewardAlternative.Generate adds Skip before any other).
              SkipNode = RewardSkipButton(screen),
              Choose = index => ChooseCardReward(screen, index),
@@ -2814,7 +3294,7 @@ index 5eda98e..50a8eaa 100644
          };
      }
  
-@@ -1849,6 +2067,7 @@ internal static class SimScreenAdvice
+@@ -1849,6 +2085,7 @@ internal static class SimScreenAdvice
  
          var cards = new List<Dictionary<string, object?>>();
          var labels = new List<string>();
@@ -2822,7 +3302,7 @@ index 5eda98e..50a8eaa 100644
          for (int i = 0; i < holders.Count; ++i)
          {
              CardModel card = holders[i].CardModel!;
-@@ -1856,6 +2075,10 @@ internal static class SimScreenAdvice
+@@ -1856,6 +2093,10 @@ internal static class SimScreenAdvice
              data["index"] = i;
              cards.Add(data);
              labels.Add(card.Title);
@@ -2833,7 +3313,7 @@ index 5eda98e..50a8eaa 100644
          }
  
          bool canSkip = SkipButton(screen) != null;
-@@ -1903,6 +2126,8 @@ internal static class SimScreenAdvice
+@@ -1903,6 +2144,8 @@ internal static class SimScreenAdvice
              OptionNodes = holders.Select(h => (Control?)h).ToList(),
              SkipNode = SkipButton(screen),
              Choose = index => ChooseGeneratedCard(screen, index),
@@ -2842,7 +3322,7 @@ index 5eda98e..50a8eaa 100644
          };
      }
  
-@@ -2034,38 +2259,72 @@ internal static class SimScreenAdvice
+@@ -2034,38 +2277,72 @@ internal static class SimScreenAdvice
      private static SimScreenDecision? DescribeRewards(NRewardsScreen screen)
      {
          List<NRewardButton> buttons = ClaimableRewards(screen);
@@ -2927,7 +3407,7 @@ index 5eda98e..50a8eaa 100644
          advice.Best = new SimBestAction
          {
              Action = "choose",
-@@ -2076,15 +2335,98 @@ internal static class SimScreenAdvice
+@@ -2076,15 +2353,98 @@ internal static class SimScreenAdvice
          return new SimScreenDecision
          {
              AdviceFor = NonCombatBridgeProtocol.RewardScreenState,
@@ -2939,9 +3419,9 @@ index 5eda98e..50a8eaa 100644
              LocalAdvice = advice,
 -            Choose = index => ChooseReward(screen, index),
 +            Choose = index => ChooseRewardFromList(screen, normalButtons, index),
-         };
-     }
- 
++        };
++    }
++
 +    /// <summary>
 +    /// Toy Box wax-relic pickup ordering on <see cref="NRewardsScreen"/>: asks
 +    /// Instinct's relic head (<c>advice_for: "treasure"</c>) to score all
@@ -2994,9 +3474,9 @@ index 5eda98e..50a8eaa 100644
 +            IsWaxMeltOrder = true,
 +            WaxOffers = offers,
 +            Choose = index => ClickWaxReward(screen, waxButtons, index),
-+        };
-+    }
-+
+         };
+     }
+ 
 +    private static string SafeRelicTitle(RelicModel relic)
 +    {
 +        try
@@ -3028,7 +3508,7 @@ index 5eda98e..50a8eaa 100644
      /// <summary>A potion's display name, or its id if the loc lookup throws.</summary>
      private static string SafePotionTitle(PotionModel potion)
      {
-@@ -2107,9 +2449,13 @@ internal static class SimScreenAdvice
+@@ -2107,9 +2467,13 @@ internal static class SimScreenAdvice
      /// from 0. Null when the advisor does not advertise
      /// <c>capabilities.potion_swap</c>, or no such potion is left.
      /// </summary>
@@ -3044,7 +3524,7 @@ index 5eda98e..50a8eaa 100644
          RunState? runState = RunManager.Instance.DebugOnlyGetState();
          Player? me = LocalContext.GetMe(runState);
          if (me == null)
-@@ -2117,7 +2463,7 @@ internal static class SimScreenAdvice
+@@ -2117,7 +2481,7 @@ internal static class SimScreenAdvice
              return null;
          }
          List<NRewardButton> blocked = FullBeltPotionRewards(screen, me);
@@ -3053,7 +3533,7 @@ index 5eda98e..50a8eaa 100644
          {
              return null;
          }
-@@ -2161,22 +2507,117 @@ internal static class SimScreenAdvice
+@@ -2161,22 +2525,117 @@ internal static class SimScreenAdvice
              ["options"] = options,
          };
          SimStateExtractor.ApplyEnvelope(state, runState, me);
@@ -3174,7 +3654,7 @@ index 5eda98e..50a8eaa 100644
      /// <summary>Full-belt potion rewards still on the screen that we have not
      /// declined (SimPotionRules.BlockedOnlyByFullBelt: Sozu-refused ones stay
      /// hidden, no discard helps there).</summary>
-@@ -2280,13 +2721,138 @@ internal static class SimScreenAdvice
+@@ -2280,13 +2739,138 @@ internal static class SimScreenAdvice
      /// potions only when the player can take them (free slot, no Sozu), and
      /// never a card reward we already opened and skipped.
      /// </summary>
@@ -3314,7 +3794,7 @@ index 5eda98e..50a8eaa 100644
              .ToList();
      }
  
-@@ -2308,13 +2874,15 @@ internal static class SimScreenAdvice
+@@ -2308,13 +2892,15 @@ internal static class SimScreenAdvice
          }
      }
  
@@ -3332,7 +3812,7 @@ index 5eda98e..50a8eaa 100644
          if (index >= 0 && index < buttons.Count)
          {
              // Remember which card reward this opens, so that if its screen is
-@@ -2528,7 +3096,7 @@ internal static class SimScreenAdvice
+@@ -2528,7 +3114,7 @@ internal static class SimScreenAdvice
          if (canConfirm && !CardSelectRules.HandOffersMorePicks(selected, maxSelect, holders.Count))
          {
              string label = selected == 1 ? "confirm" : $"confirm ({selected} cards)";
@@ -3341,7 +3821,7 @@ index 5eda98e..50a8eaa 100644
                  NonCombatBridgeProtocol.CardSelectState, hand, "NPlayerHand",
                  selected == 1 ? L10n.T("hand select: confirm") : L10n.F("hand select: confirm ({0} cards)", selected), label,
                  _ =>
-@@ -2541,6 +3109,9 @@ internal static class SimScreenAdvice
+@@ -2541,6 +3127,9 @@ internal static class SimScreenAdvice
                      return true;
                  },
                  signature: $"handselect:confirm:{selected}");
@@ -3351,7 +3831,7 @@ index 5eda98e..50a8eaa 100644
          }
  
          if (holders.Count == 0)
-@@ -2604,6 +3175,8 @@ internal static class SimScreenAdvice
+@@ -2604,6 +3193,8 @@ internal static class SimScreenAdvice
              State = state,
              OptionCount = holders.Count,
              OptionLabels = labels,
@@ -3360,10 +3840,26 @@ index 5eda98e..50a8eaa 100644
              Screen = hand,
              ScreenName = "NPlayerHand",
              // `index == OptionCount` is the takeover's SKIP leg (SimAdvisor).
-@@ -2948,6 +3521,20 @@ internal static class SimScreenAdvice
-         (string? source, string? promptKey, string? sourceModel, bool? cancelable) =
-             SimCardSelectContext.Peek();
- 
+@@ -2887,7 +3478,9 @@ internal static class SimScreenAdvice
+         // so re-picking one DE-selects it, and an autoplay loop that keeps
+         // being offered its own last pick can toggle a card on and off forever.
+         List<NGridCardHolder> holders = SelectableHolders(screen);
+-        if (!CardGridRules.OffersMorePicks(screen.GetType().Name, selected, maxSelect, holders.Count))
++        (string? source, string? promptKey, string? sourceModel, bool? cancelable) =
++            SimCardSelectContext.Peek();
++        if (!CardGridRules.OffersMorePicks(screen.GetType().Name, selected, maxSelect, holders.Count, promptKey))
+         {
+             NConfirmButton? confirm = PendingConfirm(screen);
+             if (confirm != null)
+@@ -2944,9 +3537,21 @@ internal static class SimScreenAdvice
+         // side keys its policy surface off it. CardSelectContextPatch records
+         // it for every CardSelectCmd entry point, including the ones that
+         // never reach ICardSelector -- which is all of them in advisor mode --
+-        // so PEEK it here rather than consuming it.
+-        (string? source, string? promptKey, string? sourceModel, bool? cancelable) =
+-            SimCardSelectContext.Peek();
++        // so PEEK it here rather than consuming it (already peeked above).
++
 +        string? pendingEnchantment = PendingEnchantmentOf(screen);
 +        var cardSelectOffers = new List<AdviceGuards.CloneCardSnapshot>(holders.Count);
 +        for (int i = 0; i < holders.Count; ++i)
@@ -3377,11 +3873,10 @@ index 5eda98e..50a8eaa 100644
 +                cm.IsUpgraded,
 +                enchId));
 +        }
-+
+ 
          RunState? runState = RunManager.Instance.DebugOnlyGetState();
          Player? me = LocalContext.GetMe(runState);
-         Dictionary<string, object> state = new()
-@@ -2973,7 +3560,7 @@ internal static class SimScreenAdvice
+@@ -2973,7 +3578,7 @@ internal static class SimScreenAdvice
              ["screen"] = screen.GetType().Name,
              // Which enchantment a TO_ENCHANT pick stamps (GH #574); null on
              // every other grid.
@@ -3390,7 +3885,7 @@ index 5eda98e..50a8eaa 100644
              // Cards already taken on this screen (an "up to N" combat pile
              // pick asks again after each one): the advisor continues its
              // planned picks, or confirms.
-@@ -2988,10 +3575,16 @@ internal static class SimScreenAdvice
+@@ -2988,10 +3593,16 @@ internal static class SimScreenAdvice
              State = state,
              OptionCount = holders.Count,
              OptionLabels = labels,
@@ -3748,10 +4243,10 @@ index 4165af4..88020fe 100644
      /// Whether the node implements the game's IPoolable (only NCard and
      /// NGridCardHolder do, v0.107.1). Checked by name to keep this file free of
 diff --git a/spire-mentor-mod/ZhText.Hud.cs b/spire-mentor-mod/ZhText.Hud.cs
-index 60f840b..16cc2f2 100644
+index 60f840b..58379de 100644
 --- a/spire-mentor-mod/ZhText.Hud.cs
 +++ b/spire-mentor-mod/ZhText.Hud.cs
-@@ -221,5 +221,72 @@ internal static partial class ZhText
+@@ -221,5 +221,75 @@ internal static partial class ZhText
          ("▴ show fewer", "▴ 收起"),
          ("… {0} more ▾", "… 还有 {0} 项 ▾"),
          ("{0} HP", "{0} 生命"),
@@ -3763,8 +4258,11 @@ index 60f840b..16cc2f2 100644
 +        ("Pick highlighted cards, then click Confirm", "依次点击高亮卡牌，选完后点确认"),
 +        ("Select 1 card:", "单选建议（选 1 张）："),
 +        ("Crystal Sphere:", "水晶球建议："),
++        ("Crystal Sphere — Big brush (3×3):", "水晶球建议 · 大格 (3×3)："),
++        ("Crystal Sphere — Small brush (1×1):", "水晶球建议 · 小格 (1×1)："),
 +        ("Potion swap:", "药水替换建议："),
 +        ("Big 3x3 · dig ({0},{1})", "大格(3×3) · 挖 ({0},{1})"),
++        ("Small 1x1 · dig ({0},{1})", "小格(1×1) · 挖 ({0},{1})"),
 +        ("crystal sphere: divinations spent — proceed", "水晶球：占卜已结束，点击继续"),
 +        ("crystal sphere: {0} (offline 3x3 block order)", "水晶球：{0}（离线 3×3 顺序）"),
 +        ("confirm", "确认"),
@@ -3839,7 +4337,7 @@ index 42f59ce..d08ccaa 100644
    </ItemGroup>
  </Project>
 diff --git a/spire-mentor-mod/tests/unit/Program.cs b/spire-mentor-mod/tests/unit/Program.cs
-index 38a9046..cec548d 100644
+index 38a9046..f949924 100644
 --- a/spire-mentor-mod/tests/unit/Program.cs
 +++ b/spire-mentor-mod/tests/unit/Program.cs
 @@ -66,18 +66,24 @@ Check("default is stable", GameVersionFormat.Default, "v0.107.1");
@@ -3870,7 +4368,25 @@ index 38a9046..cec548d 100644
  Check("engine: null", GameVersionFormat.EngineBuild(null, supportedBuilds), null);
  
  // ChoiceInference: which option the human picked, from a before/after diff.
-@@ -1188,10 +1194,15 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+@@ -958,6 +964,17 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+         CrystalSphereWire.MayStillClick(f7, f7 with { AdvisorMode = false }).ToString(), "False");
+     var f6 = new CrystalSphereWire.Takeover(true, false, 2);
+     Check("sphere click: F6 one-shot", CrystalSphereWire.MayStillClick(f6, f6).ToString(), "True");
++    string ToolOf(string json)
++    {
++        using var doc = System.Text.Json.JsonDocument.Parse(json);
++        return CrystalSphereWire.AdvisedTool(doc.RootElement) ?? "null";
++    }
++    Check("sphere tool: best.tool", ToolOf("""{"advice":{"best":{"tool":"small"},"tool":"big"}}"""), "small");
++    Check("sphere tool: advice.tool fallback", ToolOf("""{"advice":{"best":{"action":"choose"},"tool":"big"}}"""), "big");
++    Check("sphere tool: missing", ToolOf("""{"advice":{"best":{"action":"choose"}}}"""), "null");
++    Check("sphere coord: zh big matches cell", CrystalSphereWire.MatchesCellLabel("(4,4)", "大格(3×3) · 挖 (4,4)").ToString(), "True");
++    Check("sphere coord: en small matches cell", CrystalSphereWire.MatchesCellLabel("(10,2)", "Small 1x1 · dig (10,2)").ToString(), "True");
++    Check("sphere coord: (1,1) does not match (10,1)", CrystalSphereWire.MatchesCellLabel("(1,1)", "Big 3x3 · dig (10,1)").ToString(), "False");
+     Check("sphere click: F6 then F7 on",
+         CrystalSphereWire.MayStillClick(f6, new(true, true, 3)).ToString(), "False");
+     Check("sphere click: never outside Advisor mode",
+@@ -1188,10 +1205,15 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
      Check("eligible: other character", E("SILENT", "v0.111.0"), "False");
      Check("eligible: other build", E("IRONCLAD", "v0.107.1"), "False");
      Check("eligible: hotfix of the build", E("IRONCLAD", "v0.111.2"), "True");
@@ -3887,7 +4403,7 @@ index 38a9046..cec548d 100644
  
      Check("requested: Instinct where it plays", AdvisorBrainRules.Requested("instinct", known: true, eligible: true), "instinct");
      Check("requested: Search, quietly, where it does not", AdvisorBrainRules.Requested("instinct", known: true, eligible: false), "search");
-@@ -1277,6 +1288,28 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+@@ -1277,6 +1299,28 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
      Check("swap ask: older advisor keeps today's loot screen", PotionSwapAdvice.ShouldAsk(0, 1, 0).ToString(), "False");
      Check("swap ask: nothing blocked", PotionSwapAdvice.ShouldAsk(0, 0, 1).ToString(), "False");
  
@@ -3916,7 +4432,7 @@ index 38a9046..cec548d 100644
      var belt = new List<string?> { "FIRE_POTION", "BLOCK_POTION", "FIRE_POTION" };
      Check("swap labels: decline, then the autopilot's discard labels",
          string.Join("|", PotionSwapAdvice.Labels(belt)), "decline|discard FIRE_POTION|discard BLOCK_POTION|discard FIRE_POTION");
-@@ -1337,6 +1370,17 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+@@ -1337,6 +1381,17 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
      };
      Check("marks: card reward pick + skip alt", Show(AdviceMarks.Build(rewardMarks, null)), "ScreenOption1:Best#1 Skip0:Alt");
  
@@ -3934,7 +4450,19 @@ index 38a9046..cec548d 100644
      // Search: a Q within the band is as good as the pick.
      var qs = new List<MarkOption>
      {
-@@ -1526,6 +1570,358 @@ CoachL10nTests.Run(Check);
+@@ -1427,6 +1482,11 @@ Check("screen: run snapshot", BugReportDump.ScreenOf(new Dictionary<string, obje
+     Check("grid: combat pile with nothing left confirms", CardGridRules.OffersMorePicks(pile, 1, 2, 0).ToString(), "False");
+     Check("grid: enchant 1 of 2 confirms", CardGridRules.OffersMorePicks("NDeckEnchantSelectScreen", 1, 2, 3).ToString(), "False");
+     Check("grid: deck select 1 of 2 confirms", CardGridRules.OffersMorePicks("NDeckCardSelectScreen", 1, 2, 3).ToString(), "False");
++    Check("grid: Claws transform 1 of 6 offers the rest", CardGridRules.OffersMorePicks("NDeckTransformSelectScreen", 1, 6, 12, CardGridRules.ClawsPrompt).ToString(), "True");
++    Check("grid: Claws transform 5 of 6 offers the rest", CardGridRules.OffersMorePicks("NDeckTransformSelectScreen", 5, 6, 8, CardGridRules.ClawsPrompt).ToString(), "True");
++    Check("grid: Claws transform 6 of 6 confirms", CardGridRules.OffersMorePicks("NDeckTransformSelectScreen", 6, 6, 7, CardGridRules.ClawsPrompt).ToString(), "False");
++    Check("grid: Claws transform with nothing left confirms", CardGridRules.OffersMorePicks("NDeckTransformSelectScreen", 2, 6, 0, CardGridRules.ClawsPrompt).ToString(), "False");
++    Check("grid: ordinary transform 1 of 2 confirms", CardGridRules.OffersMorePicks("NDeckTransformSelectScreen", 1, 2, 5, "TO_TRANSFORM").ToString(), "False");
+ }
+ 
+ // card_select replies that select nothing (#1326): a skip only on a cancelable
+@@ -1526,6 +1586,358 @@ CoachL10nTests.Run(Check);
  AutopilotAttachTests.Run(Check);
  AgentHeartbeatTests.Run(Check);
  
@@ -5642,7 +6170,7 @@ index 66f22c8..40cec01 100644
              json!({"stable_idx": 0, "ally_index": 0}),
              json!({"stable_idx": 0, "ally_index": 1}),
 diff --git a/sts2-rs/crates/sts2-advisor/src/combat_advice.rs b/sts2-rs/crates/sts2-advisor/src/combat_advice.rs
-index 60aaa33..52646e6 100644
+index 60aaa33..6dde299 100644
 --- a/sts2-rs/crates/sts2-advisor/src/combat_advice.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/combat_advice.rs
 @@ -22,6 +22,10 @@ use crate::turn_plan::{ally_label, enemy_label};
@@ -5676,7 +6204,7 @@ index 60aaa33..52646e6 100644
      } else if i == CHOOSE_SKIP {
          return tr("skip").into();
      } else if i <= CHOOSE_BASE {
-@@ -733,6 +741,11 @@ pub fn build_advice(
+@@ -733,6 +741,12 @@ pub fn build_advice(
          .collect();
      let engine_best = tags.iter().find(|t| t.is_best).and_then(|t| t.origin);
      let (tags, vetoed) = veto_unplayable(tags, state);
@@ -5685,20 +6213,24 @@ index 60aaa33..52646e6 100644
 +        return json!({"note": tr("no legal actions")});
 +    }
 +    let (tags, wuppy_note) = demote_wuppy_overblock(tags, state);
++    let (tags, potion_note) = demote_useless_turn_end_temp_potions(tags, state);
      let best = tags[0].clone();
      let total: i64 = tags.iter().map(|t| t.visits).sum();
      let total = if total == 0 { 1 } else { total };
-@@ -776,6 +789,9 @@ pub fn build_advice(
+@@ -776,6 +790,12 @@ pub fn build_advice(
          })
          .collect();
      let mut note = trf("MCTS {sims} sims · beliefdraw", &[("sims", &sims)]);
 +    if let Some(wn) = wuppy_note {
 +        note.push_str(&wn);
 +    }
++    if let Some(pn) = potion_note {
++        note.push_str(&pn);
++    }
      if !vetoed.is_empty() {
          // Loud on purpose: each is a live disagreement between the mirror
          // and the game.
-@@ -875,11 +891,22 @@ pub fn instinct_combat_advice(
+@@ -875,11 +895,26 @@ pub fn instinct_combat_advice(
      if tags.is_empty() {
          return Err(tr("none of Instinct's moves map onto this board").into());
      }
@@ -5710,11 +6242,15 @@ index 60aaa33..52646e6 100644
      }
 -    tags.sort_by_key(|t| t.pick_rank.unwrap_or(1 << 30));
 +    let (tags, skipped_dry_ritual) = demote_dry_forgotten_ritual(tags, state);
-+    let (mut tags, wuppy_note) = demote_wuppy_overblock(tags, state);
++    let (tags, wuppy_note) = demote_wuppy_overblock(tags, state);
++    let (mut tags, potion_note) = demote_useless_turn_end_temp_potions(tags, state);
 +    tags.sort_by_key(|t| {
 +        if t.is_best {
 +            (0_u8, t.pick_rank.unwrap_or(1 << 30))
-+        } else if is_dry_forgotten_ritual_tag(t, state) || is_wuppy_overblock_tag(t, state) {
++        } else if is_dry_forgotten_ritual_tag(t, state)
++            || is_wuppy_overblock_tag(t, state)
++            || is_useless_turn_end_temp_potion_tag(t, state)
++        {
 +            (2_u8, t.pick_rank.unwrap_or(1 << 30))
 +        } else {
 +            (1_u8, t.pick_rank.unwrap_or(1 << 30))
@@ -5723,7 +6259,7 @@ index 60aaa33..52646e6 100644
      let best_at = tags.iter().position(|t| t.is_best).unwrap_or(0);
      let best = tags[best_at].clone();
      let options: Vec<Value> = tags
-@@ -925,9 +952,474 @@ pub fn instinct_combat_advice(
+@@ -925,9 +960,650 @@ pub fn instinct_combat_advice(
              advice["note"].as_str().unwrap_or_default()
          ));
      }
@@ -5737,6 +6273,12 @@ index 60aaa33..52646e6 100644
 +    if let Some(wn) = wuppy_note {
 +        advice["note"] = json!(format!(
 +            "{}{wn}",
++            advice["note"].as_str().unwrap_or_default()
++        ));
++    }
++    if let Some(pn) = potion_note {
++        advice["note"] = json!(format!(
++            "{}{pn}",
 +            advice["note"].as_str().unwrap_or_default()
 +        ));
 +    }
@@ -6195,10 +6737,180 @@ index 60aaa33..52646e6 100644
 +    (out, note)
 +}
 +
++/// Temporary Strength/Dexterity potion ids whose bonus reverts at the end of
++/// the current turn (absent `Artifact`).
++fn temp_turn_potion_kind(potion: &Value) -> Option<&'static str> {
++    for k in ["id", "name"] {
++        if let Some(s) = py::get(potion, k).as_str() {
++            let n = norm_alnum_upper(s);
++            if matches!(n.as_str(), "FLEXPOTION" | "MUSCLEPOTION") {
++                return Some("flex");
++            }
++            if n == "SPEEDPOTION" {
++                return Some("speed");
++            }
++        }
++    }
++    None
++}
++
++fn potion_can_extend_turn(potion: &Value) -> bool {
++    const EXTENDERS: [&str; 11] = [
++        "ENERGYPOTION",
++        "SWIFTPOTION",
++        "SNECKOIL",
++        "SNECKOOIL",
++        "ATTACKPOTION",
++        "SKILLPOTION",
++        "POWERPOTION",
++        "COLORLESSPOTION",
++        "LIQUIDMEMORIES",
++        "OROBICACID",
++        "BOTTLEDSONG",
++    ];
++    for k in ["id", "name"] {
++        if let Some(s) = py::get(potion, k).as_str() {
++            let n = norm_alnum_upper(s);
++            if EXTENDERS.contains(&n.as_str()) || n == "DISTILLEDCHAOS" {
++                return true;
++            }
++        }
++    }
++    false
++}
++
++fn player_has_artifact(state: &Value) -> bool {
++    py::list(py::get(state, "player"), "powers")
++        .iter()
++        .any(|p| {
++            let amt = py::int_of(py::get(p, "amount"));
++            let has_amt = p.get("amount").is_none_or(|_| amt > 0);
++            has_amt
++                && ["id", "name"].iter().any(|k| {
++                    py::get(p, k).as_str().is_some_and(|s| {
++                        let n = norm_alnum_upper(s);
++                        n == "ARTIFACT" || n == "ARTIFACTPOWER"
++                    })
++                })
++        })
++}
++
++fn card_is_playable_now(card: &Value, energy: Option<i64>) -> bool {
++    if !card.is_object() {
++        return false;
++    }
++    if let Some(b) = card.get("playable").and_then(Value::as_bool) {
++        return b;
++    }
++    if let Some(e) = energy {
++        let cost = card
++            .get("effective_cost")
++            .or_else(|| card.get("cost"))
++            .or_else(|| card.get("energy_cost"))
++            .and_then(py_int);
++        if let Some(c) = cost {
++            if c >= 0 {
++                return c <= e;
++            }
++        }
++    }
++    true
++}
++
++fn is_useless_turn_end_temp_potion_tag(tag: &Tag, state: &Value) -> bool {
++    if !is_potion(tag.stable_idx) || tag.ally_index.is_some() {
++        return false;
++    }
++    let Ok(dense) = usize::try_from(POTION_BASE - tag.stable_idx) else {
++        return false;
++    };
++    let held = held_potions(state);
++    let Some(potion) = held.get(dense).copied() else {
++        return false;
++    };
++    let Some(kind) = temp_turn_potion_kind(potion) else {
++        return false;
++    };
++    // With Artifact, the end-of-turn drain is negated, making +5 Str/Dex permanent.
++    if player_has_artifact(state) {
++        return false;
++    }
++    // Another potion on the belt that generates energy/draw/cards can still
++    // make a turn-only buff useful right after drinking this one.
++    if held
++        .iter()
++        .enumerate()
++        .any(|(i, p)| i != dense && potion_can_extend_turn(p))
++    {
++        return false;
++    }
++    let energy = py::get(state, "player")
++        .get("energy")
++        .or_else(|| state.get("energy"))
++        .and_then(py_int);
++    let playable: Vec<&Value> = py::list(state, "hand")
++        .iter()
++        .filter(|c| card_is_playable_now(c, energy))
++        .collect();
++    if playable.is_empty() {
++        return true;
++    }
++    if kind == "flex" {
++        // Temporary Strength does nothing if every remaining playable card is
++        // a pure-block Skill (no Attacks, no draw, no energy/card generation).
++        if playable.iter().all(|c| is_pure_block_card(c)) {
++            return true;
++        }
++    }
++    false
++}
++
++/// Demote self-targeted turn-only Strength/Dexterity potions (`FLEX_POTION` /
++/// `SPEED_POTION`) when no playable cards/energy remain (or, for Flex Potion,
++/// only pure-block Skills remain), unless Artifact keeps the buff permanently
++/// or another belt potion can extend the turn.
++fn demote_useless_turn_end_temp_potions(tags: Vec<Tag>, state: &Value) -> (Vec<Tag>, Option<String>) {
++    let mut kept: Vec<Tag> = Vec::with_capacity(tags.len());
++    let mut blocked: Vec<Tag> = Vec::new();
++    let mut top_name: Option<String> = None;
++    for mut t in tags {
++        if is_useless_turn_end_temp_potion_tag(&t, state) {
++            if t.is_best && top_name.is_none() {
++                top_name = Some(tag_label(&t, state));
++            }
++            t.is_best = false;
++            blocked.push(t);
++        } else {
++            kept.push(t);
++        }
++    }
++    if kept.is_empty() || blocked.is_empty() {
++        let mut all = kept;
++        all.extend(blocked);
++        return (all, None);
++    }
++    let top_was_blocked = top_name.is_some();
++    let kept = if top_was_blocked {
++        crown_engine_heir(kept)
++    } else {
++        kept
++    };
++    let mut out = kept;
++    out.extend(blocked);
++    let note = top_name.map(|name| {
++        if crate::i18n::is_zh() {
++            format!(" · 药水守卫：手牌/能量已打完，跳过仅本回合生效的{name}")
++        } else {
++            format!(" · Potion guard: no playable cards/energy left, skipped turn-only {name}")
++        }
++    });
++    (out, note)
++}
++
  /// A row's or an option's identity: `(stable_idx, target_index, ally_index)`.
  fn row_key(d: &Value) -> [Value; 3] {
      ["stable_idx", "target_index", "ally_index"].map(|k| py::get(d, k).clone())
-@@ -1057,4 +1549,155 @@ mod tests {
+@@ -1057,4 +1733,229 @@ mod tests {
          assert!(calibrated_p_win(0.5) > 0.9);
          assert!(calibrated_p_win(0.0) > 0.0);
      }
@@ -6352,6 +7064,80 @@ index 60aaa33..52646e6 100644
 +        let mut opener = base;
 +        opener["run_state"]["relics"] = json!([{"id": "LETTER_OPENER"}]);
 +        assert!(!is_wuppy_overblock_tag(&Tag::new(3, 0.9, "", true), &opener));
++    }
++
++    #[test]
++    fn turn_end_flex_and_speed_potions_are_demoted_when_spent_with_exemptions() {
++        let mk_tags = || {
++            let mut p0 = Tag::new(POTION_BASE, 0.85, "", true);
++            p0.pick_rank = Some(0);
++            let mut p1 = Tag::new(POTION_BASE - 1, 0.10, "", false);
++            p1.pick_rank = Some(1);
++            let mut end = Tag::new(END_TURN, 0.05, "", false);
++            end.pick_rank = Some(2);
++            vec![p0, p1, end]
++        };
++
++        // Empty hand / 0 energy: Flex & Speed both demoted -> End turn wins.
++        let spent = json!({
++            "player": {"energy": 0, "powers": []},
++            "hand": [{"id": "STRIKE_IRONCLAD", "type": "Attack", "cost": 1, "playable": false}],
++            "potions": [
++                {"slot": 0, "empty": false, "id": "FLEX_POTION", "name": "Flex Potion"},
++                {"slot": 1, "empty": false, "id": "SPEED_POTION", "name": "Speed Potion"},
++            ]
++        });
++        let (reordered, note) = demote_useless_turn_end_temp_potions(mk_tags(), &spent);
++        assert_eq!(reordered[0].stable_idx, END_TURN);
++        assert!(reordered[0].is_best);
++        assert!(note.is_some());
++
++        // Flex Potion with only pure-block Defend playable: demoted; Speed Potion allowed.
++        let defend_only = json!({
++            "player": {"energy": 1, "powers": []},
++            "hand": [{"id": "DEFEND_IRONCLAD", "type": "Skill", "cost": 1, "playable": true}],
++            "potions": [
++                {"slot": 0, "empty": false, "id": "FLEX_POTION", "name": "Flex Potion"},
++                {"slot": 1, "empty": false, "id": "SPEED_POTION", "name": "Speed Potion"},
++            ]
++        });
++        assert!(is_useless_turn_end_temp_potion_tag(&Tag::new(POTION_BASE, 0.9, "", true), &defend_only));
++        assert!(!is_useless_turn_end_temp_potion_tag(&Tag::new(POTION_BASE - 1, 0.9, "", true), &defend_only));
++
++        // Artifact turns temporary buff permanent: never demote!
++        let mut with_artifact = spent.clone();
++        with_artifact["player"]["powers"] = json!([{"id": "ARTIFACT", "amount": 1}]);
++        assert!(!is_useless_turn_end_temp_potion_tag(&Tag::new(POTION_BASE, 0.9, "", true), &with_artifact));
++        assert!(!is_useless_turn_end_temp_potion_tag(&Tag::new(POTION_BASE - 1, 0.9, "", true), &with_artifact));
++
++        // Energy Potion on belt can extend the turn: never demote!
++        let mut with_energy_pot = spent.clone();
++        with_energy_pot["potions"]
++            .as_array_mut()
++            .unwrap()
++            .push(json!({"slot": 2, "empty": false, "id": "ENERGY_POTION", "name": "Energy Potion"}));
++        assert!(!is_useless_turn_end_temp_potion_tag(&Tag::new(POTION_BASE, 0.9, "", true), &with_energy_pot));
++
++        // Co-op ally-targeted Flex Potion is never demoted!
++        let mut ally_tag = Tag::new(POTION_BASE, 0.9, "", true);
++        ally_tag.ally_index = Some(0);
++        assert!(!is_useless_turn_end_temp_potion_tag(&ally_tag, &spent));
++
++        // Playable Attack remains: Flex Potion allowed.
++        let with_attack = json!({
++            "player": {"energy": 1, "powers": []},
++            "hand": [{"id": "STRIKE_IRONCLAD", "type": "Attack", "cost": 1, "playable": true}],
++            "potions": [{"slot": 0, "empty": false, "id": "FLEX_POTION", "name": "Flex Potion"}]
++        });
++        assert!(!is_useless_turn_end_temp_potion_tag(&Tag::new(POTION_BASE, 0.9, "", true), &with_attack));
++
++        // Permanent Strength Potion is untouched even at 0 energy.
++        let perm = json!({
++            "player": {"energy": 0, "powers": []},
++            "hand": [],
++            "potions": [{"slot": 0, "empty": false, "id": "STRENGTH_POTION", "name": "Strength Potion"}]
++        });
++        assert!(!is_useless_turn_end_temp_potion_tag(&Tag::new(POTION_BASE, 0.9, "", true), &perm));
 +    }
  }
 diff --git a/sts2-rs/crates/sts2-advisor/src/coop.rs b/sts2-rs/crates/sts2-advisor/src/coop.rs
@@ -7309,7 +8095,7 @@ index 4935231..f18bfe7 100644
          );
      }
 diff --git a/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs b/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
-index e4ac7b0..8319599 100644
+index e4ac7b0..562f379 100644
 --- a/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/i18n/zh.rs
 @@ -21,6 +21,8 @@ pub(super) const TABLE: &[(&str, &str)] = &[
@@ -7376,6 +8162,17 @@ index e4ac7b0..8319599 100644
      ),
      // -- Instinct ----------------------------------------------------------
      (
+@@ -90,8 +116,8 @@ pub(super) const TABLE: &[(&str, &str)] = &[
+         "直觉（端到端网络，无搜索）· 它在商店里选中的那张牌",
+     ),
+     (
+-        "Instinct (e2e net, no search) · Claws by rule: the first six cards, as its env plays them",
+-        "直觉（端到端网络，无搜索）· 按规则处理利爪：前六张牌，与它的环境一致",
++        "Instinct (e2e net, no search) · Claws: prioritize up to 6 low-value cards into Maul",
++        "直觉（端到端网络，无搜索）· 利爪规则：优先将最多 6 张低价值牌（诅咒/打击/防御/基础/普通）变化为撕咬",
+     ),
+     ("Instinct (e2e net, no search) · choice", "直觉（端到端网络，无搜索）· 选择"),
+     (" · its first choice is not on this screen", " · 它的首选不在此界面上"),
 @@ -116,7 +142,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
          "直觉只支持 {builds}（本游戏为 {version}）",
      ),
@@ -8473,7 +9270,7 @@ index 875785a..bd32872 100644
      if name == "combat" {
          ApplyKind::Combat
 diff --git a/sts2-rs/crates/sts2-advisor/src/instinct_screens.rs b/sts2-rs/crates/sts2-advisor/src/instinct_screens.rs
-index ecad071..f738bca 100644
+index ecad071..424757a 100644
 --- a/sts2-rs/crates/sts2-advisor/src/instinct_screens.rs
 +++ b/sts2-rs/crates/sts2-advisor/src/instinct_screens.rs
 @@ -388,6 +388,66 @@ pub fn boss_relic(ev: &mut dyn Evaluator, state: &Value, version: &str) -> Resul
@@ -8543,10 +9340,146 @@ index ecad071..f738bca 100644
  /// An Act 2 / 3 Ancient's relic offer: the engine's boss-relic pick.
  ///
  /// # Errors
-@@ -3883,4 +3943,72 @@ mod tests {
+@@ -720,24 +780,87 @@ fn offered_card_types(cards: &[&Value]) -> (Option<String>, Option<String>) {
+     }
+ }
+ 
+-/// Claws' "up to 6 into Maul" screen, played as Instinct's env plays it:
+-/// the first offered card until six are taken, then confirm (GH #1353).
++/// Tier for `CLAWS` ("transform up to 6 deck cards into Maul"): lower score is
++/// transformed first. `MAUL` itself is skipped (`None`).
++fn claws_transform_rank(card: &Value) -> Option<(u8, u8, u8)> {
++    let raw_id = py::str_of(py::get(card, "id")).to_uppercase();
++    let id = raw_id.rsplit('.').next().unwrap_or(&raw_id);
++    if id == "MAUL" {
++        return None;
++    }
++    let ctype = py::str_of(py::get(card, "type")).to_lowercase();
++    let rarity = py::str_of(py::get(card, "rarity")).to_lowercase();
++    let tier = if ctype == "curse" || rarity == "curse" {
++        0
++    } else if id.starts_with("STRIKE") {
++        1
++    } else if id.starts_with("DEFEND") {
++        2
++    } else if rarity == "basic" {
++        3
++    } else if rarity == "common" && ctype != "power" {
++        4
++    } else if rarity == "uncommon" && ctype != "power" {
++        5
++    } else if ctype == "power" || rarity == "rare" {
++        return None;
++    } else {
++        // Unknown / synthetic test card without rarity/type metadata.
++        4
++    };
++    let enchanted = u8::from(
++        py::truthy(py::get(card, "enchantment"))
++            || py::truthy(py::get(card, "enchantments"))
++            || card
++                .get("enchantment")
++                .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())),
++    );
++    let upgraded = u8::from(py::truthy(py::get(card, "upgraded")));
++    Some((tier, enchanted, upgraded))
++}
++
++/// Claws' "up to 6 into Maul" screen: highlight up to `room` best candidates
++/// simultaneously (ranked Curse -> Strike -> Defend -> Basic -> Common ->
++/// Uncommon, excluding existing Mauls, Powers, and Rares so key scaling cards
++/// are preserved), while setting `best` to the #1 pick for one-at-a-time
++/// autopilot clicking. Stops with `skip` (confirm) once `room == 0` or no
++/// favorable candidates remain.
+ fn claws_rule(state: &Value, cards: &[&Value]) -> Value {
+     let taken = int_or2(state, "selected_count", "selected_count", 0).max(0);
+-    let room = (int_or2(state, "max_select", "max_count", 0) - taken).max(0);
++    let room = usize::try_from((int_or2(state, "max_select", "max_count", 0) - taken).max(0))
++        .unwrap_or(0);
++    let mut ranked: Vec<(usize, (u8, u8, u8))> = if room > 0 {
++        cards
++            .iter()
++            .enumerate()
++            .filter_map(|(j, c)| claws_transform_rank(c).map(|r| (j, r)))
++            .collect()
++    } else {
++        Vec::new()
++    };
++    ranked.sort_by_key(|&(j, r)| (r, j));
++    let mut chosen: Vec<usize> = ranked.into_iter().take(room).map(|(j, _)| j).collect();
++    // Keep display numbering aligned with the screen order? Keep `best` at rank #1.
++    let first_pick = chosen.first().copied();
++    chosen.sort_unstable();
+     let options: Vec<Value> = cards
+         .iter()
+         .enumerate()
+-        .map(|(j, c)| json!({"label": label(c), "is_best": room > 0 && j == 0, "index": index_or(c, j), "action": "choose"}))
++        .map(|(j, c)| {
++            json!({
++                "label": label(c),
++                "is_best": chosen.binary_search(&j).is_ok(),
++                "index": index_or(c, j),
++                "action": "choose",
++            })
++        })
+         .collect();
+-    let best = match cards.first() {
+-        Some(c) if room > 0 => {
+-            json!({"action": "choose", "index": index_or(c, 0), "label": label(c)})
+-        }
+-        _ => json!({"action": "skip", "label": tr("confirm")}),
++    let best = match first_pick.and_then(|j| cards.get(j).copied().map(|c| (j, c))) {
++        Some((j, c)) => json!({"action": "choose", "index": index_or(c, j), "label": label(c)}),
++        None => json!({"action": "skip", "label": tr("confirm")}),
+     };
+     json!({
+-        "note": tr("Instinct (e2e net, no search) · Claws by rule: the first six cards, as its env plays them"),
++        "note": tr("Instinct (e2e net, no search) · Claws: prioritize up to 6 low-value cards into Maul"),
+         "options": options,
+         "best": best,
+     })
+@@ -3872,15 +3995,107 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn claws_takes_the_first_card_until_six_then_confirms() {
+-        let cards = [json!({"index": 3, "name": "Strike"})];
++    fn claws_multi_selects_low_value_cards_up_to_six_then_confirms() {
++        let cards = [
++            json!({"index": 0, "id": "BARRICADE", "name": "Barricade", "type": "Power", "rarity": "Rare"}),
++            json!({"index": 1, "id": "MAUL", "name": "Maul", "type": "Attack", "rarity": "Event"}),
++            json!({"index": 2, "id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "rarity": "Basic"}),
++            json!({"index": 3, "id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "rarity": "Basic"}),
++            json!({"index": 4, "id": "SHRUG_IT_OFF", "name": "Shrug It Off", "type": "Skill", "rarity": "Common"}),
++            json!({"index": 5, "id": "STRIKE_IRONCLAD", "name": "Strike+", "type": "Attack", "rarity": "Basic", "upgraded": true}),
++            json!({"index": 6, "id": "SHAME", "name": "Shame", "type": "Curse", "rarity": "Curse"}),
++        ];
+         let refs: Vec<&Value> = cards.iter().collect();
+         let open = claws_rule(&json!({"max_select": 6, "selected_count": 2}), &refs);
++        // room = 4 -> Curse(6), Strike(3), Strike+(5), Defend(2)
+         assert_eq!(
+             open["best"],
+-            json!({"action": "choose", "index": 3, "label": "Strike"})
++            json!({"action": "choose", "index": 6, "label": "Shame"})
+         );
++        let flagged: Vec<i64> = open["options"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .filter(|o| o["is_best"] == true)
++            .map(|o| o["index"].as_i64().unwrap())
++            .collect();
++        assert_eq!(flagged, vec![2, 3, 5, 6]);
          let full = claws_rule(&json!({"max_select": 6, "selected_count": 6}), &refs);
          assert_eq!(full["best"], json!({"action": "skip", "label": "confirm"}));
-     }
++        let rare_only = [
++            json!({"index": 0, "id": "BARRICADE", "name": "Barricade", "type": "Power", "rarity": "Rare"}),
++            json!({"index": 1, "id": "MAUL", "name": "Maul", "type": "Attack", "rarity": "Event"}),
++        ];
++        let rare_refs: Vec<&Value> = rare_only.iter().collect();
++        let stop = claws_rule(&json!({"max_select": 6, "selected_count": 2}), &rare_refs);
++        assert_eq!(stop["best"], json!({"action": "skip", "label": "confirm"}));
++    }
 +
 +    #[test]
 +    fn coop_treasure_scores_multi_relic_chest_with_boss_relic_head() {
@@ -8614,7 +9547,7 @@ index ecad071..f738bca 100644
 +        assert!(advice["note"]
 +            .as_str()
 +            .is_some_and(|n| n.contains("scored with Instinct's relic head")));
-+    }
+     }
  }
 diff --git a/sts2-rs/crates/sts2-advisor/src/lib.rs b/sts2-rs/crates/sts2-advisor/src/lib.rs
 index c8de3d3..1bf0fab 100644

@@ -110,3 +110,33 @@ Durable decisions for **STS2-AI-Advisor**. Update existing entries when supersed
 2. **Stop further Fool A10 training (user Option 1):** Keep promoted `fool_v0114.e2ew` (`27.3%` A10 / `73.3%` A8 / `93.3%` A0, `+4.0pp` over baseline). All three focus characters (**Ironclad `76.3%`**, **Silent `63.3%`**, **Necrobinder `61.0%`**) exceed the 60% A10 target.
 3. **Clean Patch-Based Git Repo + GitHub Release Binary Distribution + `ubuntu-22.04` SteamOS CI:** Keep Git history strictly source/patches/scripts/docs (`patches/spire-mentor-v0114.patch` + `patches/overlay/` pinned to upstream `7d6d9e9`, zero >50 MiB blobs, zero Mega Crit assets). Ship prebuilt self-contained bundles (`STS2-AI-Advisor-v0.114.0-win64.zip`, `SimAdvisor-linux-x64`, and dual-mode `STS2-AI-Advisor-v0.114.0-steamos.zip`) via GitHub Release `v0.114.0-release`, with SteamOS native x64 built and smoke-tested on `ubuntu-22.04` (`glibc 2.35` gate) via `.github/workflows/build-steamos.yml`.
 4. **Steam Deck Gamepad Support (`SimGamepad.cs`):** Implement `L3` hold-chord gamepad shortcuts using built-in `Godot.Timer` composition (no `Godot.Node` subclassing) inside single cross-platform `SpireMentor.dll`, plus 1280×800 Help panel vertical clamping.
+
+---
+
+## DEC-08: Forward-Compatible Game Version Unlock (`v0.115.0+`) — Verified (`2026-12-14`, `ad2980f`)
+
+**Decision:** Remove strict minor-version lockouts across Rust (`GameVersion::LATEST = V0_115_0`, `GameVersion::parse_compat()`), C# (`GameVersionFormat.EngineBuild` / `IsForwardCompat`), and Python (`sts2_client.py` `hotfix_base`). Newer unrecognized builds (e.g., `v0.116.0`, `v0.117.1-beta`, `v1.0.0`) run in forward-compat mode on the latest supported engine (`v0.115.0`) and all 6 models; builds `< v0.107.1` remain rejected.  
+**Rationale:** User reported that minor game updates broke the entire advisor globally even when most characters were untouched. `serve.rs::engine_missing_content` already degrades unknown card/relic/potion IDs per screen without crashing.  
+**Consequences:** Routine patches keep working immediately; only breaking `sts2.dll` C# ABI/method-signature changes require a `SpireMentor.dll` update (caught by `RefCheck`).  
+**Alternatives considered:** *Keep strict allowlist per version:* Rejected because every beta patch caused total advisor outage until a manual release.
+
+---
+
+## DEC-09: Adopt Upstream MIT `allchar_d11000` + `fool_v0115_d330` & Normal-Run Reporting Rule — Verified (`2026-12-14`, `851e7b9`)
+
+**Decision:** Replace weaker local specialists (`defect_v0115`, `regent_v0115`, `necro_v0115`, `silent_v0114`, old `fool_v0115`) with upstream MIT `tfriedel/spire-mentor` weights (`allchar_e2e_d11000_ema0999.e2ew` + `fool_e2e_v0115_d330_ema0999.e2ew`), each fitted locally on RTX 4070 Ti with calibrated `A0/A5/A10` `e2e-probe/1` Win Probes; retain self-trained `ironclad_v0114.e2ew` for Ironclad. Unwire superseded specialist slots in `sim-advisor/src/lib.rs` and auto-prune obsolete `.e2ew` files in `UpdateRules.cs`. Report **normal-run metrics only** (never break out or separately report Clone runs).  
+**Rationale:** Paired `v0.115.0` A10 benchmarks showed large free gains without GPU retraining: Fool `+13.5pp` (180M 200-seed; `56.0%` over 400), Regent `+7.0pp` (`67.6%` / 290), Silent `+5.5pp` (`66.2%` / 290), Defect `+2.5pp` (`74.8%` / 290), Necrobinder `+4.3pp` over 400 paired seeds (`56.7%` / 490). Ironclad `ironclad_v0114` beat both `allchar_d11000` (`74.0%`) and `ironclad_d9000` (`73.0%`) at `78.0%` (180M) / `77.3%` (400). Full Win64 bundle shrunk from `198 MB` to `125 MB` (`steamos` `214 MB` → `140–141 MB`).  
+**Consequences:** Future updates that change `.e2ew` files must bump `model_version` so the updater downloads the full pack and prunes old weights. `YuuLuo/spirenet` `v2.2` (`91.83%` A10 on `v0.114.0`, MIT, 496 MB, Python+PyTorch) remains incompatible with `.e2ew` / pure-Rust `SimAdvisor` and is deferred unless peak win rate outweighs portability/footprint.  
+**Alternatives considered:** *Self-retrain all 6 characters from `d4500`:* Rejected due to tens of GPU hours needed to match 11.0B upstream decisions. *Swap to `SpireNet` immediately:* Deferred to preserve zero-Python pure-Rust dual-OS delivery and custom rules.
+
+---
+
+## DEC-10: Co-op Strategy 2A Overhaul, MCTS Cap/Cancel, & Rust Wuppy Overblock Guard — Verified (`2026-12-15`, `d67e549`)
+
+**Decision:**
+1. **Co-op responsiveness & zero-refusal:** Add `time_limit_ms` (co-op `600–1400 ms`, solo `2000–3000 ms`) and global atomic `cancel_epoch` (bumped on TCP receive in `bridge.rs`) to `sts2-mcts`. Route co-op turns via Strategy 2A (`coop.rs::needs_teammate_mcts`): instant ~12 ms solo-projected Instinct on active non-boss/non-lethal turns without `AnyAlly`/`AllAllies` cards; bounded teammate MCTS otherwise. Route co-op in-combat `card_select` / fight-offer `card_reward` via solo Instinct. Add Tier-1 minimal-ally MCTS + Tier-2 solo Instinct fallback in `serve.rs`, drop unknown teammate orbs in `combat_import.rs`, update `v0.115` Fool synergies + `pick_best_ally_index`, and add `0.18s` debounce / `6s` watchdog / `ComputeCoopCombatFingerprints` + `preserveStanding` anti-flicker in `SimAdvisor.cs`.
+2. **Wuppy (`瓦皮`) overblock guard:** Enforce `combat_advice.rs::demote_wuppy_overblock` in Rust for both Instinct and MCTS across all 6 characters, computing exact `overflow = max(0, incoming - wuppy_hp)` and exempting block-retention/payoff powers, relics, enemy `GRAPPLE`, `BODY_SLAM`/`DEMONIC_SHIELD`/`PROLONG`, hybrid cards, and 0-cost free-skill payoffs.
+
+**Rationale:** `allchar_d11000` is trained on `v0.111.0` and cannot observe `v0.113+` Wuppy pets, causing wasted pure-block plays whenever Wuppy absorbs attacks before player block. Co-op previously disabled Instinct globally, lacked MCTS time caps/cancellation, cleared standing advice on every teammate play, and aborted whole turns on teammate import anomalies.  
+**Consequences:** Live TCP E2E verified Wuppy (`10.6 ms`), 3p co-op fast 2A + unknown orb (`11.5 ms`), 3p Boss 18-card hand (`15.9 ms`), and mid-search cancel (`32.6 ms`). Live in-game co-op/Wuppy validation remains pending in Conversation #2.  
+**Alternatives considered:** *Strategy 2B (progressive refresh: Instinct first, background MCTS overwrite):* Rejected in favor of Strategy 2A's simpler deterministic routing and zero double-compute churn. *Duplicate Wuppy guard in C# `AdviceGuards.cs`:* Omitted because both Instinct and MCTS combat paths flow through Rust `combat_advice.rs`.
