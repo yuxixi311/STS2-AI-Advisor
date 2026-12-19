@@ -21,6 +21,7 @@ def main() -> int:
     ap.add_argument("--resume", default="")
     ap.add_argument("--character", default="Fool")
     ap.add_argument("--version", default="v0.114.0")
+    ap.add_argument("--game-mode", default="standard", choices=["standard", "dread", "blitz"])
     ap.add_argument("--ascensions", default="", help="Optional comma-separated ascension pool, e.g. 10,10,10,10,0,3,6")
     ap.add_argument("--filled", default="WP-ENG-1,chars,content-prior,fool")
     ap.add_argument("--workers", type=int, default=12)
@@ -191,12 +192,17 @@ def main() -> int:
     env["PYTHONPATH"] = str(PYCLI / "python")
     env["STS2_E2E_GAME_VERSION"] = args.version
     env["STS2_GAME_VERSION"] = args.version
+    env["STS2_E2E_GAME_MODE"] = args.game_mode
     env["STS2_E2E_CHARACTER"] = args.character
     env["STS2_E2E_CHARS"] = "1"
     if args.ascensions:
         env["STS2_E2E_ASCENSIONS"] = args.ascensions
     if "ooc-potion" in filled:
         env["STS2_E2E_OOC_POTION"] = "1"
+    if "deck-select" in filled:
+        env["STS2_E2E_DECK_SELECT"] = "1"
+    if "#1069" in filled or "reward-screen" in filled:
+        env["STS2_E2E_REWARD_SCREEN"] = "1"
     env["PYTHONUTF8"] = "1"
 
     print("Launching:", " ".join(cmd[:12]), "...", flush=True)

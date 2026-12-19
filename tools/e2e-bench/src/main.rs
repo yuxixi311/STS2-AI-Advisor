@@ -24,6 +24,9 @@ struct Args {
     version: String,
     #[arg(long, default_value_t = 10)]
     ascension: u8,
+    /// Run in official Dread mode (A10 + Act Dominions + Ascender's Bane per act).
+    #[arg(long, default_value_t = false)]
+    dread: bool,
     #[arg(long, default_value_t = 170_000_000)]
     seed_start: i64,
     #[arg(long, default_value_t = 100)]
@@ -237,14 +240,48 @@ fn play(
     game_version: GameVersion,
     character: CharacterId,
     ascension: u8,
+    dread: bool,
     seed: i64,
     deep: DeepCfg,
 ) -> RunOut {
     let t_init = Instant::now();
     let rm = {
         let _g = Scope::enter(game_version);
-        new_run_for(seed, character, ascension)
+        if dread {
+            let master_seed = u64::try_from(seed).unwrap_or(0);
+            let effective_seed = i32::try_from(seed).unwrap_or(0);
+            let mut rm =
+                sts2_content::run_callbacks::new_run_manager_for_character_with_ascension(
+                    effective_seed,
+                    character,
+                    ascension,
+                )
+                .with_game_version(game_version)
+                .with_game_mode(sts2_core::GameMode::Dread)
+                .with_run_seed(master_seed)
+                .with_neow_start();
+            rm.run_state.interactive_card_removal = false;
+            rm.run_state.interactive_card_upgrade = false;
+            rm.run_state.interactive_card_transform = false;
+            rm.run_state.interactive_potion_swap = true;
+            rm.run_state.direct_event_relic_grant = false;
+            rm.run_state.set_agent_decisions();
+            let mut rm = rm.with_rolled_act1();
+            sts2_content::run_callbacks::initialize_run_setup(&mut rm);
+            rm
+        } else {
+            new_run_for(seed, character, ascension)
+        }
     };
+    if dread && seed == 170_000_000 {
+        eprintln!(
+            "  [dread-check] seed={} mode={:?} asc={} dominion={:?}",
+            seed,
+            rm.run_state.game_mode,
+            rm.ascension_level,
+            rm.run_state.act_dominion()
+        );
+    }
     let _net_scope = Scope::enter(net_build);
     let mut env = E2eEnv::over_run(rm, seed);
     let mut cache = TokCache::new();
@@ -383,6 +420,11 @@ fn main() {
     let net_build = net.build().expect("net build");
     let game_version = sts2_e2e::build::resolve(Some(&args.version)).expect("game version");
     let character = parse_character_for(&args.character, game_version).expect("character");
+    if args.dread {
+        // Ensure engine callbacks are installed once before spawning worker threads.
+        let _g = Scope::enter(game_version);
+        let _ = new_run_for(0, character, args.ascension);
+    }
 
     let deep = DeepCfg {
         enabled: args.deep_search,
@@ -420,6 +462,7 @@ fn main() {
                     game_version,
                     character,
                     args.ascension,
+                    args.dread,
                     seed,
                     deep,
                 );
@@ -473,6 +516,7 @@ fn main() {
         "game_version": game_version.as_str(),
         "character": args.character,
         "ascension": args.ascension,
+        "dread": args.dread,
         "deep_search": deep.enabled,
         "deep_scope": args.deep_scope,
         "runs": rs.len(),

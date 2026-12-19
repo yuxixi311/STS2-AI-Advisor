@@ -1,21 +1,21 @@
 {
   "schema": 1,
-  "build": "2026.12.19.1",
+  "build": "2026.12.19.2",
   "model_version": "v0115-d11k+ic114+fl115",
   "game_version": "v0.115.0+",
-  "published_at": "2026-12-19T20:55:00+08:00",
-  "summary_zh": "4 项核心体验与逻辑修复（约 15 MB 极速热更新）：① 利爪(CLAWS)→撕咬(MAUL) 支持最多 6 张多选高亮与自动连选（优先转诅咒/打击/防御/基础/普通牌，保留能力/稀有/已有撕咬，注：上游训练环境未开放交互选牌，当前为规则排序）；② 水晶球自动代打修复：修复坐标标签匹配导致不点击的 Bug，并在执行前保留大小刷子(tool)提示；③ 水晶球界面视觉区分大格(3×3)金色包围框与小格(1×1)青色单格框及角标/面板标题，同时同步修复离线/SideAsk 刷子选择；④ 战斗药水守卫：手牌/能量耗尽时跳过仅本回合生效的肌肉药水(FLEX_POTION)/速度药水(SPEED_POTION)（放行人工制品卡永久、联机给队友及存在能量/过牌/衍生药水的情况，永久力量/敏捷药水仍交由策略模型决定）。",
-  "summary_en": "4 targeted gameplay & UX fixes (~15 MB fast hotfix): (1) CLAWS -> Maul multi-select up to 6 cards (Rust ranks Curse/Strike/Defend/Basic/Common/Uncommon while keeping Maul/Power/Rare, C# CardGridRules keeps offering picks 2..6); (2) Crystal Sphere Autopilot fix (coordinate-aware ReconcileIndex + preserve executing tool across _lastBest clear + honor advised tool on RevealAfterAsk); (3) Crystal Sphere visual Big 3x3 Gold bounding frame vs Small 1x1 Cyan single-cell frame with 3x3/1x1 badges & HUD headers; (4) Turn-end potion guard skips self-targeted temporary Flex/Speed Potions when no playable cards/energy remain (exempting Artifact, co-op ally targets, and turn-extending belt potions; permanent Strength/Dexterity left to policy).",
+  "published_at": "2026-12-19T22:26:00+08:00",
+  "summary_zh": "整合修复正式包（约 15 MB 热更新 / 全量包同步包含最新 SpireMentor.dll 与双端 SimAdvisor）：① 利爪(CLAWS)→撕咬(MAUL) 支持最多 6 张多选高亮与自动连选（注：上游训练环境未开放交互选牌，当前为规则排序）；② 水晶球自动代打修复（坐标标签匹配 + 保留大小刷子 tool 提示 + 离线/SideAsk 刷子选择）；③ 水晶球界面区分大格(3×3)金色包围框与小格(1×1)青色单格框及角标/面板标题；④ 战斗药水守卫：手牌/能量耗尽时跳过仅本回合生效的肌肉/速度药水（放行人工制品、联机队友及存在能量/过牌/衍生药水的情况，永久力量/敏捷药水仍交由模型决定）；⑤ 修复 2026.12.19.1 发布包中 GitHub Release 仍夹带旧版 SpireMentor.dll 的问题，并同步 CompiledBuild 与恐惧模式评估/训练接线。",
+  "summary_en": "Consolidated fixes release (~15 MB hotfix; full Win64/SteamOS bundles synced with latest SpireMentor.dll + SimAdvisor): (1) CLAWS -> Maul multi-select up to 6 cards (rule-ordered fallback while upstream training env keeps interactive transform closed); (2) Crystal Sphere Autopilot coordinate-aware ReconcileIndex + executing tool preservation + SideAsk tool fix; (3) Crystal Sphere Big 3x3 Gold bounding frame vs Small 1x1 Cyan frame with 3x3/1x1 badges & HUD headers; (4) Turn-end potion guard skips self-targeted temporary Flex/Speed Potions when no playable cards/energy remain (permanent Strength/Dexterity left to policy); (5) Fixes stale SpireMentor.dll inside 2026.12.19.1 GitHub Release zips, bumps CompiledBuild, and adds Dread eval/training plumbing.",
   "release_url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v0.114.0-release",
   "assets": {
     "win64_bin": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64-bin.zip",
-      "sha256": "4ffce92f32f2f89c0d75370744b165efa334642f9a5d3bacbc0ad41f2e7861c6",
+      "sha256": "fc532a61b08dfa256283216822339f2fcfafe3f30d6948f710834f314c1d8ccf",
       "size_mb": 15
     },
     "win64_full": {
       "url": "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v0.114.0-release/STS2-AI-Advisor-v0.114.0-win64.zip",
-      "sha256": "60089dd359595cd0fadff78b184548ba5430539b74a054d1cbc58c9ecbf472e6",
+      "sha256": "95fc692e1452bf052ae080f68c9aeb742dcd0d793d3fe66bd7b644eb8c3d02d4",
       "size_mb": 125
     },
     "steamos_full": {

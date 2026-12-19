@@ -4940,11 +4940,28 @@ index 622088f..0905c71 100644
      return repo_root() / "sts2-wiki" / "decompiled" / version
  
  
+diff --git a/sts2-pycli/python/ppo/e2e/env.py b/sts2-pycli/python/ppo/e2e/env.py
+index 32b594b..ec7ef2a 100644
+--- a/sts2-pycli/python/ppo/e2e/env.py
++++ b/sts2-pycli/python/ppo/e2e/env.py
+@@ -209,7 +209,11 @@ def make_run_manager(
+     the starting deck."""
+     rm = factory.new_run(int(seed), character=character)
+     if forced_card is not None:
+-        rm.force_add_card(str(forced_card))
++        fc = str(forced_card)
++        if fc.startswith("RELIC:"):
++            rm.force_add_relic(fc[6:])
++        else:
++            rm.force_add_card(fc)
+     return rm
+ 
+ 
 diff --git a/sts2-pycli/python/ppo/e2e/factory.py b/sts2-pycli/python/ppo/e2e/factory.py
-index 59cf430..e30184d 100644
+index 59cf430..0498ce1 100644
 --- a/sts2-pycli/python/ppo/e2e/factory.py
 +++ b/sts2-pycli/python/ppo/e2e/factory.py
-@@ -146,6 +146,20 @@ def set_fill_deck_select(on: bool) -> None:
+@@ -146,6 +146,34 @@ def set_fill_deck_select(on: bool) -> None:
  
  
  ASCENSION = 10
@@ -4962,10 +4979,24 @@ index 59cf430..e30184d 100644
 +
 +
 +ASCENSION_POOL = _ascension_pool()
++GAME_MODE_ENV = "STS2_E2E_GAME_MODE"
++GAME_MODES = ("standard", "dread", "blitz")
++
++
++def _game_mode() -> str:
++    raw = os.environ.get(GAME_MODE_ENV, "").strip().lower()
++    if not raw:
++        return "standard"
++    if raw not in GAME_MODES:
++        raise ValueError(f"{GAME_MODE_ENV}={raw!r}: not one of {GAME_MODES}")
++    return raw
++
++
++GAME_MODE = _game_mode()
  MODE = "agent"
  ACT1 = "roll"
  # `RunManager` takes an i32 seed; campaign seeds are non-negative.
-@@ -202,10 +216,18 @@ def new_run(
+@@ -202,14 +230,23 @@ def new_run(
      char = CHARACTER if character is None else str(character)
      if char not in CHARACTERS:
          raise AssertionError(f"character {char!r} not one of {CHARACTERS}")
@@ -4985,7 +5016,12 @@ index 59cf430..e30184d 100644
          neow_start=True,
          act1=ACT1,
          game_version=GAME_VERSION,
-@@ -240,8 +262,8 @@ def check_run(
+         mode=MODE,
++        game_mode=GAME_MODE,
+         interactive_potion_swap=interactive_potion_swap,
+         ooc_potion_actions=fill_ooc_potion(),
+         reward_screen=fill_reward_screen(),
+@@ -240,12 +277,17 @@ def check_run(
      sts2_client.check_game_version(rm, GAME_VERSION, what="RunManager")
      lane = (CHARACTER,) if characters is None else tuple(characters)
      got = (rm.mode, rm.interactive_potion_swap, rm.character, rm.ascension_level)
@@ -4996,6 +5032,15 @@ index 59cf430..e30184d 100644
          raise AssertionError(
              "RunManager is not a campaign run: (mode, interactive_potion_swap, "
              f"character, ascension_level) = {got}, expected {want}"
+         )
++    if str(getattr(rm, "game_mode", "standard")) != GAME_MODE:
++        raise AssertionError(
++            f"RunManager game_mode={getattr(rm, 'game_mode', 'standard')!r}, expected {GAME_MODE!r} "
++            f"({GAME_MODE_ENV})"
++        )
+     if bool(rm.ooc_potion_actions) != fill_ooc_potion():
+         raise AssertionError(
+             f"RunManager ooc_potion_actions={rm.ooc_potion_actions}, the process "
 diff --git a/sts2-pycli/python/ppo/e2e/learner.py b/sts2-pycli/python/ppo/e2e/learner.py
 index e5ecdcd..3cc7bad 100644
 --- a/sts2-pycli/python/ppo/e2e/learner.py
@@ -12151,6 +12196,28 @@ index 3ef169c..c212fa4 100644
              let arm = survivors[i % survivors.len()];
              self.one_simulation_forcing(Some(arm));
              spent += 1;
+diff --git a/sts2-rs/crates/sts2-py/src/lib.rs b/sts2-rs/crates/sts2-py/src/lib.rs
+index 797d59b..3267740 100644
+--- a/sts2-rs/crates/sts2-py/src/lib.rs
++++ b/sts2-rs/crates/sts2-py/src/lib.rs
+@@ -3661,6 +3661,8 @@ fn mcts_recommend<'py>(
+         dominance_pruning,
+         win_hp_carry,
+         win_potion_carry,
++        time_limit_ms: None,
++        cancel_epoch: None,
+     };
+     let root_state = state.inner.clone();
+     // Forward the wire-side trust flag so `--mcts-log` consumers can tell
+@@ -3771,6 +3773,8 @@ fn mcts_score_action_forced<'py>(
+         dominance_pruning,
+         win_hp_carry,
+         win_potion_carry,
++        time_limit_ms: None,
++        cancel_epoch: None,
+     };
+     let root_state = state.inner.clone();
+     let out = py.allow_threads(move || {
 diff --git a/sts2-rs/crates/sts2-py/src/run_manager.rs b/sts2-rs/crates/sts2-py/src/run_manager.rs
 index a49a3de..c4e3f88 100644
 --- a/sts2-rs/crates/sts2-py/src/run_manager.rs

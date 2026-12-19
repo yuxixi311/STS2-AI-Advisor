@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 sts2-core = { path = "../../upstream/spire-mentor/sts2-rs/crates/sts2-core" }
+sts2-content = { path = "../../upstream/spire-mentor/sts2-rs/crates/sts2-content" }
 sts2-e2e = { path = "../../upstream/spire-mentor/sts2-rs/crates/sts2-e2e" }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }

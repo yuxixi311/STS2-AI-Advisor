@@ -2,18 +2,16 @@
 
 **Project root:** `E:\WorkSpace\STS2-AI-Advisor\STS2-AI-Advisor`  
 **GitHub Repo:** `https://github.com/yuxixi311/STS2-AI-Advisor` (Release tag: `v0.114.0-release`)  
-**Checkpointed:** `2026-12-19 20:26 +08:00`  
-**Git state:** `main` at `deb9050` (clean before this handoff doc update; only root docs modified and left uncommitted for this checkpoint). `upstream/spire-mentor` is pinned at `7d6d9e9` with local modifications matching `patches/spire-mentor-v0114.patch` (554,383 B) and `patches/overlay/` (12 overlay files).  
+**Checkpointed:** `2026-12-19 22:28 +08:00`  
+**Git state:** `main` preparing `build 2026.12.19.2` (`upstream/spire-mentor` pinned at `7d6d9e9` with `patches/spire-mentor-v0114.patch` 599,832 B + 12 `patches/overlay/` files).  
 **Target game:** *Slay the Spire 2* `public-beta` `v0.115.0` (`commit 5b7e59a8`, installed at `D:\SteamLibrary\steamapps\common\Slay the Spire 2`), with **forward-compatible fallback** (`v0.115.0+`) for future patches.
 
 ## Objective and acceptance criteria
 
 - Maintain and iterate **STS2-AI-Advisor** (Windows PC + zero-GPU laptop + native SteamOS Steam Deck, single cross-platform `SpireMentor.dll` + pure-Rust `SimAdvisor.exe` / `SimAdvisor-linux-x64`).
-- Current release **`build 2026.12.15.2`** (`model_version: v0115-d11k+ic114+fl115`, `game_version: v0.115.0+`) is deployed and CI-verified. Next work in Conversation #2 splits cleanly into:
-  1. **Real-game field validation** of the just-shipped `2026.12.15.2` changes (2–4p Co-op responsiveness/anti-flicker/zero-refusal, Wuppy event combat guard, and forward-compat logging).
-  2. **Post-validation polish / bug fixes** from live logs (e.g., co-op edge cases, any remaining `v0.115` card/event gaps, Steam Deck 1280×800 live check).
-  3. **Optional next strength push** only when requested by the user: compare (a) `deep_search` / fine-tuning on `allchar_d11000` (MIT `.pt` available upstream) vs (b) evaluating/integrating `YuuLuo/spirenet` (`v2.2`, MIT, `91.83%` A10 on `v0.114.0`, heavy Python+PyTorch architecture, 496 MB).
-- **Explicit user preference:** Always report normal-run metrics only; treat Clone/Copy lines purely as one tactic inside normal gameplay and **never** break out or separately report Clone-run stats.
+- Consolidated **`build 2026.12.19.2`** (`model_version: v0115-d11k+ic114+fl115`, `game_version: v0.115.0+`) packs ALL recent bug fixes (Claws multi-select up to 6, Crystal Sphere autopilot + Big 3×3 / Small 1×1 frames, turn-end Flex/Speed potion guard, `CompiledBuild` sync, and fixes the stale `SpireMentor.dll` inside `2026.12.19.1` GitHub Release zips) plus Dread Mode eval/training plumbing.
+- **Dread Mode direction (`DEC-12`):** User selected **Route 1 (`SpireNet v2.2`, MIT)** for Dread Mode (300/300 zero-shot games confirmed `1,407.7×` streak improvement: `1 / 805.1` vs `1 / 1,133,353`). Six-role rotating streak order is **strictly fixed** (cyclic rightward only: `IRONCLAD → SILENT → REGENT → NECROBINDER → DEFECT → FOOL`); optimal starting character = **FOOL** (`E[runs]=981.2`, `E[dec]=474.0k`).
+- **Explicit user preference:** Always report normal-run metrics only; treat Clone/Copy lines purely as one tactic inside normal gameplay and **never** break out or separately report Clone-run stats. Never ask user to hand-author tactical heuristics that belong to RL/search.
 
 ## Current state
 

@@ -140,3 +140,22 @@ Durable decisions for **STS2-AI-Advisor**. Update existing entries when supersed
 **Rationale:** `allchar_d11000` is trained on `v0.111.0` and cannot observe `v0.113+` Wuppy pets, causing wasted pure-block plays whenever Wuppy absorbs attacks before player block. Co-op previously disabled Instinct globally, lacked MCTS time caps/cancellation, cleared standing advice on every teammate play, and aborted whole turns on teammate import anomalies.  
 **Consequences:** Live TCP E2E verified Wuppy (`10.6 ms`), 3p co-op fast 2A + unknown orb (`11.5 ms`), 3p Boss 18-card hand (`15.9 ms`), and mid-search cancel (`32.6 ms`). Live in-game co-op/Wuppy validation remains pending in Conversation #2.  
 **Alternatives considered:** *Strategy 2B (progressive refresh: Instinct first, background MCTS overwrite):* Rejected in favor of Strategy 2A's simpler deterministic routing and zero double-compute churn. *Duplicate Wuppy guard in C# `AdviceGuards.cs`:* Omitted because both Instinct and MCTS combat paths flow through Rust `combat_advice.rs`.
+
+---
+
+## DEC-11: Consolidated `2026.12.19.2` Hotfix Release Workflow (Sync `SpireMentor.dll` Before CI) — Verified (`2026-12-19`)
+
+**Decision:** Bump `CompiledBuild` in `UpdateRules.cs` (both `upstream/` and `patches/overlay/`) and `version.json` to **`2026.12.19.2`** (`model_version` unchanged at `v0115-d11k+ic114+fl115`), upload the locally built `STS2-AI-Advisor-v0.114.0-win64.zip` + `win64-bin.zip` + `SHA256SUMS-win64.txt` to GitHub Release `v0.114.0-release` **before** pushing `main`, so `build-steamos.yml` repacks all 3 bundles (`win64_full`, `win64_bin`, `steamos_full`) with the latest `SpireMentor.dll` AND `SimAdvisor`.  
+**Rationale:** `build-steamos.yml` downloads the existing `win64.zip` from GitHub Releases and swaps only `SimAdvisor.exe`, so `3a712df` (`2026.12.19.1`) left the old `2026.12.15.2` `SpireMentor.dll` inside the published zips (`131,042,891 B` vs local `131,045,526 B`).  
+**Consequences:** Consolidates Claws multi-select, Crystal Sphere autopilot & 3×3/1×1 frames, turn-end Flex/Speed potion guard, `sts2-py/src/lib.rs` `RecommendParams` fix, `e2e-bench --dread`, and `sts2-pycli` Dread/Wuppy plumbing cleanly in one verified release.
+
+---
+
+## DEC-12: Dread Mode Fixed Cyclic Rotation & Route 1 (`SpireNet v2.2`) Adoption — Confirmed (`2026-12-19`)
+
+**Decision:**
+1. **Six-character Dread Mode rotating streak order is strictly fixed (cyclic rightward rotation only):** `IRONCLAD → SILENT → REGENT → NECROBINDER → DEFECT → FOOL → IRONCLAD`. Optimization only chooses the **starting character** — never free-order permutations. Based on verified `v0.115.0` Dread A10 benchmarks, start with **FOOL (愚者)** (`E[runs] = 981.2`, `E[dec] = 474.0k`, vs `DEFECT` worst `910.9k`).
+2. **Adopt Route 1 (`SpireNet v2.2`, MIT) as the Dread Mode base** instead of further small-model pure-Rust Dread retraining (keeping the 125 MB pure-Rust `SimAdvisor` for lightweight / Steam Deck scenarios).
+
+**Rationale:** On 300 real `v0.115.0` Dread Mode games (`50×6`, `dom_ok=300/300`, `0` errors, `0` truncations), zero-shot `SpireNet v2.2` standard-mode weights beat pure-Rust `sts2-rs` baselines on every character by `2.5×–5.3×` (`FOOL 14% vs 5%`, `NECROBINDER 32% vs 6%`, `SILENT 32% vs 11%`, `REGENT 38% vs 11.5%`, `IRONCLAD 38% vs 15.5%`, `DEFECT 60% vs 15%`), boosting 6-role streak probability **`1,407.7×`** (`0.1242%` ≈ `1/805` vs `0.000088%` ≈ `1/1,133,353`). The gap stems from model capacity (`8L/12L 384d` dedicated per-role vs `4L 256d` shared), exact real-`sts2.dll` training (`SpireHost`) vs Rust reimplementation, and `Calc5/6` deterministic counterfactual solvers (`POT_CALC`, `TURN_CALC6`, `FOE_CALC6`).  
+**Consequences:** Heavy `SpireNet` weights, venvs, and Dread fine-tuning runs stay on **`D:\`** (`128+ GB` free; never `E:\`). Tactical decisions (Claws count, potion timing, Wuppy block economy) remain policy/search responsibilities rather than hardcoded heuristics.

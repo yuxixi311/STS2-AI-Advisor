@@ -170,6 +170,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "serde_json",
+ "sts2-content",
  "sts2-core",
  "sts2-e2e",
 ]
