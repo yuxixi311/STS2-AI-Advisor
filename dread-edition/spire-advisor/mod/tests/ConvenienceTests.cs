@@ -50,6 +50,25 @@ internal static class ConvenienceTests
         Assert(def.AutoplayResetSpeed1x, "Config default: AutoplayResetSpeed1x == true");
         Assert(!def.AutoplayEnabled && !def.AutoplayCombatOnly, "Config default: AutoPlay & CombatOnly OFF");
         Assert(def.VfxCapEnabled && def.GamepadChordsEnabled && def.AutoCheckUpdates, "Config default: VfxCap/Gamepad/AutoCheckUpdates ON");
+        Assert(def.HighlightTopK == 1 && def.TopN == 4 && !def.ShowCombatExtraRows && def.ShowMapRoute && def.UiStyleVersion == 2,
+            "Config default: streamlined clean UI (HighlightTopK=1, TopN=4, ShowMapRoute=true)");
+
+        string tmpLegacyCfg = Path.Combine(Path.GetTempPath(), $"sa_legacy_{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(tmpLegacyCfg, "{\"highlight_top_k\": 3, \"top_n\": 8, \"show_combat_extra_rows\": true}");
+            Config migrated = Config.Load(tmpLegacyCfg);
+            Assert(migrated.HighlightTopK == 1 && migrated.TopN == 4 && !migrated.ShowCombatExtraRows && migrated.ShowMapRoute && migrated.UiStyleVersion == 2,
+                "Config.Load migrates untouched v2.0.0-v2.0.2 verbose UI defaults to clean outline UI");
+            migrated.HighlightTopK = 2;
+            migrated.Save(tmpLegacyCfg);
+            Config reloadedCustom = Config.Load(tmpLegacyCfg);
+            Assert(reloadedCustom.HighlightTopK == 2, "Config.Load preserves custom user HighlightTopK after migration");
+        }
+        finally
+        {
+            if (File.Exists(tmpLegacyCfg)) File.Delete(tmpLegacyCfg);
+        }
 
         string tmpCfg = Path.Combine(Path.GetTempPath(), $"sa_test_{Guid.NewGuid():N}.json");
         try

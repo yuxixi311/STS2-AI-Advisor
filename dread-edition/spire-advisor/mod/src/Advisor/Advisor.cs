@@ -216,7 +216,7 @@ public sealed class AdvisorLoop : IDisposable
     {
         _hud = new Hud(_root, _cfg.HudScale, hudPos, hudVisible, hudDetailed, hudCollapsed);
         _hud.SetKeysHint(_cfg.DetailKey, _cfg.ToggleKey, _cfg.SettingsKey);
-        _marks = new Highlighter(_root, _cfg.HudScale) { Enabled = _cfg.HighlightEnabled };
+        _marks = new Highlighter(_root, _cfg.HudScale) { Enabled = _cfg.HighlightEnabled, ShowMapRoute = _cfg.ShowMapRoute };
         _settings = new SettingsPanel(
             _root,
             _cfg,
@@ -232,6 +232,7 @@ public sealed class AdvisorLoop : IDisposable
             _vfxCap.Enabled = _cfg.VfxCapEnabled;
             _gamepadChords.Enabled = _cfg.GamepadChordsEnabled;
             _marks.Enabled = _cfg.HighlightEnabled;
+            _marks.ShowMapRoute = _cfg.ShowMapRoute;
             _topBarWinRate.Enabled = _cfg.ShowTopbarWinrate;
             _topBarWinRate.Sync(IsInActiveRun());
             _hud.SetAutoplayButtons(_autoPlay.Enabled, _autoPlay.CombatOnly);
@@ -1903,7 +1904,7 @@ public sealed class AdvisorLoop : IDisposable
         _hud.SetRows(rows, extra, "", footer);
         RefreshCoopCombatCoordination(reply, acts);
         UpdateMismatchWarning();
-        MarkOnGameUi(merged);
+        MarkOnGameUi(merged, reply);
     }
 
     private void RefreshCoopCombatCoordination(JsonObject reply, JsonArray acts)
@@ -1954,7 +1955,31 @@ public sealed class AdvisorLoop : IDisposable
         _marks.Set(_shownKind, _shownActions, _shownSelKind, _shownPicked, _shownSelection, _ranked, _shownState == ScanState.Auto);
     }
 
-    private void MarkOnGameUi(IReadOnlyList<(HudRow row, int count, int first, int firstOrder)> merged)
+    private static List<MapRouteStop>? ParseProjectedPath(JsonObject? reply)
+    {
+        if (reply?["projected_path"] is not JsonArray arr || arr.Count < 2)
+        {
+            return null;
+        }
+        List<MapRouteStop> stops = new List<MapRouteStop>(arr.Count);
+        for (int i = 0; i < arr.Count; i++)
+        {
+            if (arr[i] is not JsonObject obj)
+            {
+                continue;
+            }
+            if (obj["col"] is JsonValue cv && cv.TryGetValue(out int col)
+                && obj["row"] is JsonValue rv && rv.TryGetValue(out int row))
+            {
+                int hop = obj["hop"] is JsonValue hv && hv.TryGetValue(out int hVal) ? hVal : i;
+                int? hp = obj["hp"] is JsonValue hpv && hpv.TryGetValue(out int hpVal) ? hpVal : (int?)null;
+                stops.Add(new MapRouteStop(col, row, hop, hp));
+            }
+        }
+        return stops.Count >= 2 ? stops : null;
+    }
+
+    private void MarkOnGameUi(IReadOnlyList<(HudRow row, int count, int first, int firstOrder)> merged, JsonObject? reply = null)
     {
         if (_settings.Visible || _lastMarked == _serial)
         {
@@ -1982,6 +2007,23 @@ public sealed class AdvisorLoop : IDisposable
             }
         }
         _marks.Set(_shownKind, _shownActions, _shownSelKind, _shownPicked, _shownSelection, ranked, _shownState == ScanState.Auto);
+        if (_shownKind == DecisionKind.Map && _cfg.ShowMapRoute)
+        {
+            List<MapRouteStop>? stops = ParseProjectedPath(reply);
+            _marks.SetMapRoute(stops);
+            if (stops != null && stops.Count >= 2)
+            {
+                int? endHp = stops[stops.Count - 1].Hp;
+                string routeSuffix = endHp.HasValue
+                    ? (Labels.Chinese ? $" · 规划 {stops.Count} 层 → 约 {endHp.Value} HP" : $" · route {stops.Count} floors → ~{endHp.Value} HP")
+                    : (Labels.Chinese ? $" · 规划 {stops.Count} 层" : $" · route {stops.Count} floors");
+                _hud.SetContext(Labels.Kind(_shownKind) + _contextLine + routeSuffix);
+            }
+        }
+        else
+        {
+            _marks.ClearMapRoute();
+        }
     }
 
     private static double? Num(JsonNode? n) => n == null || n.GetValueKind() == System.Text.Json.JsonValueKind.Null ? null : (double)n;

@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.20.3",
+    [string]$BuildId = "2026.12.20.4",
     [string]$ModelVersion = "v2-std6+dread1-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -57,11 +57,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.2"
+        version       = "2.0.3"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.2：深度联机专项加固（彻底修复队友选牌/领遗物/独立事件卡住本机、隔离远端 InputLog 防污染、同步共享事件/宝箱队友投票观测、队友出牌期间无闪烁平滑刷新与全套联机等待中文提示），加上队友易伤/虚弱/帮叠甲智能等待、斩杀预警、标准+恐惧双模 fp16 与全套便利化功能。"
-        summary_en    = "Unified v2.0.2: deep co-op hardening (isolate local SelectionCapture/RelicObtain/non-shared Event tasks from teammates, filter InputLog.PreEnqueue by OwnerId, encode shared Event/Treasure SeatVotes, flicker-free combat refresh during ally plays, full Chinese co-op wait labels) plus ally Vulnerable/Weak/Block wait, danger alerts, Standard+Dread dual-mode fp16, and full convenience suite."
+        summary_zh    = "统一新底模 v2.0.3：简洁清爽 UI 全面优化（去除高亮框雾面填充与模糊光晕，改回简洁空心线条框；默认仅框选最佳推荐、次选改淡显不抢镜、精简 HUD 列表；新增由 SpireNet 神经网络驱动的整幕地图规划路线连线与预计到达血量），保留全套联机加固与双模 fp16。"
+        summary_en    = "Unified v2.0.3: streamlined UI polish (crisp hollow outline boxes with zero frosted fill/glow, best-only screen frame by default with faint muted runner-ups, sleeker HUD list, and SpireNet neural projected Act map route overlay with arrival HP) plus full co-op hardening and dual-mode fp16."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{
@@ -87,7 +87,7 @@ function Copy-CleanTree {
     Copy-Item -LiteralPath (Join-Path $saSrc 'mod\SpireAdvisor.json') -Destination (Join-Path $Dst 'SpireAdvisor.json') -Force
 
     New-Item -ItemType Directory -Force -Path (Join-Path $Dst 'server\spire'), (Join-Path $Dst 'vocab\v01131') | Out-Null
-    foreach ($sf in @('advisor_server.py','infer.py','mirror_probe.py','protocol.py','ux_guard.py','requirements.txt','start_server.ps1','start_server.sh')) {
+    foreach ($sf in @('advisor_server.py','infer.py','map_route.py','mirror_probe.py','protocol.py','ux_guard.py','requirements.txt','start_server.ps1','start_server.sh')) {
         Copy-Item -LiteralPath (Join-Path $saSrc "server\$sf") -Destination (Join-Path $Dst "server\$sf") -Force
     }
     Get-ChildItem -LiteralPath (Join-Path $saSrc 'server\spire') -Filter '*.py' -File | ForEach-Object {

@@ -42,16 +42,16 @@ public sealed class Hud : IDisposable
     public static Color ThemeAccentDim => Entry.IsBetaVersion ? BetaAccentDim : GoldDim;
     public static Color ThemePanelBg => Entry.IsBetaVersion ? BetaPanelBg : StablePanelBg;
 
-    private static readonly Color BarBack = new Color(1f, 1f, 1f, 0.08f);
-    private static readonly Color BarFill = new Color(0.36f, 0.70f, 0.78f, 0.95f);
-    private static readonly Color BarBest = new Color(0.90f, 0.72f, 0.36f, 1f);
-    private static readonly Color BarBestBeta = new Color(0.56f, 0.86f, 0.95f, 1f);
+    private static readonly Color BarBack = new Color(1f, 1f, 1f, 0.06f);
+    private static readonly Color BarFill = new Color(0.72f, 0.72f, 0.75f, 0.34f);
+    private static readonly Color BarBest = new Color(0.90f, 0.72f, 0.36f, 0.96f);
+    private static readonly Color BarBestBeta = new Color(0.56f, 0.86f, 0.95f, 0.96f);
 
     /// <summary>The game's own fonts for the HUD (FontManager substitutes for zhs etc.); null = the project theme's default.</summary>
     public static Font? BodyFont, BoldFont;
 
     private const int MaxRows = 16;
-    private const float BarWidth = 120f;
+    private const float BarWidth = 88f;
 
     private readonly CanvasLayer _layer;
     private readonly PanelContainer _panel;
@@ -557,8 +557,8 @@ public sealed class Hud : IDisposable
             _panel.CustomMinimumSize = Vector2.Zero;
             return;
         }
-        float maxW = Math.Max(340f, vp.X - 24f);
-        float targetW = Math.Min(520f * _scale, maxW);
+        float maxW = Math.Max(320f, vp.X - 24f);
+        float targetW = Math.Min(450f * _scale, maxW);
         _panel.CustomMinimumSize = new Vector2(targetW, 0);
     }
 
@@ -642,9 +642,9 @@ public sealed class Hud : IDisposable
         r.Text.ClipText = true;
         r.Text.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         r.Text.CustomMinimumSize = new Vector2(150 * _scale, 0);
-        Control bar = new Control { CustomMinimumSize = new Vector2(BarWidth * _scale, 10 * _scale), MouseFilter = Control.MouseFilterEnum.Ignore, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
-        ColorRect back = new ColorRect { Color = BarBack, MouseFilter = Control.MouseFilterEnum.Ignore, Size = new Vector2(BarWidth * _scale, 10 * _scale) };
-        r.Fill = new ColorRect { Color = BarFill, MouseFilter = Control.MouseFilterEnum.Ignore, Size = new Vector2(0, 10 * _scale) };
+        Control bar = new Control { CustomMinimumSize = new Vector2(BarWidth * _scale, 7 * _scale), MouseFilter = Control.MouseFilterEnum.Ignore, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+        ColorRect back = new ColorRect { Color = BarBack, MouseFilter = Control.MouseFilterEnum.Ignore, Size = new Vector2(BarWidth * _scale, 7 * _scale) };
+        r.Fill = new ColorRect { Color = BarFill, MouseFilter = Control.MouseFilterEnum.Ignore, Size = new Vector2(0, 7 * _scale) };
         bar.AddChild(back);
         bar.AddChild(r.Fill);
         h.AddChild(bar);
@@ -822,18 +822,28 @@ public sealed class Hud : IDisposable
     {
         Color accent = ThemeAccent;
         Color accentDim = ThemeAccentDim;
+        Color altText = new Color(Cream.R, Cream.G, Cream.B, 0.56f);
+        Color altRank = new Color(Muted.R, Muted.G, Muted.B, 0.52f);
         r.Root.Visible = true;
         r.Rank.Text = row.Best ? "▶" : rank;
-        r.Rank.AddThemeColorOverride("font_color", row.Best ? accent : accentDim);
+        r.Rank.AddThemeColorOverride("font_color", row.Best ? accent : altRank);
         r.Text.Text = row.Text;
         r.Text.TooltipText = row.Text;
-        r.Text.AddThemeColorOverride("font_color", (row.Banned || row.Pending) ? Muted : row.Best ? accent : Cream);
-        r.Style.BgColor = row.Best ? new Color(accent, 0.13f) : new Color(0, 0, 0, 0);
+        r.Text.AddThemeColorOverride("font_color", (row.Banned || row.Pending) ? Muted : row.Best ? accent : altText);
+        // Clean hairline accent on #1 instead of heavy tinted slab; #2+ fully transparent & softly muted.
+        r.Style.BgColor = row.Best ? new Color(accent, 0.06f) : new Color(0, 0, 0, 0);
+        r.Style.BorderColor = row.Best ? new Color(accent, 0.45f) : new Color(0, 0, 0, 0);
+        r.Style.BorderWidthLeft = row.Best ? Math.Max(2, (int)(2 * _scale)) : 0;
+        r.Style.BorderWidthRight = 0;
+        r.Style.BorderWidthTop = 0;
+        r.Style.BorderWidthBottom = 0;
+        float barH = (row.Best ? 7f : 5f) * _scale;
         float w = row.Pending ? 0f : (float)Math.Clamp(row.Prob, 0, 1) * BarWidth * _scale;
-        r.Fill.Size = new Vector2(Math.Max(w, (!row.Pending && row.Prob > 0) ? 2 * _scale : 0), 10 * _scale);
+        r.Fill.Position = new Vector2(0, (7f * _scale - barH) * 0.5f);
+        r.Fill.Size = new Vector2(Math.Max(w, (!row.Pending && row.Prob > 0) ? 2 * _scale : 0), barH);
         r.Fill.Color = row.Best ? (Entry.IsBetaVersion ? BarBestBeta : BarBest) : BarFill;
         r.Pct.Text = row.Pending ? "…" : row.Banned ? "—" : (row.Prob * 100).ToString(row.Prob >= 0.995 ? "0" : row.Prob >= 0.1 ? "0.0" : "0.00") + "%";
-        r.Pct.AddThemeColorOverride("font_color", row.Pending ? Muted : row.Best ? accent : Cream);
+        r.Pct.AddThemeColorOverride("font_color", row.Pending ? Muted : row.Best ? accent : altText);
         r.Delta.Visible = Detailed;
         r.Delta.Text = row.Pending ? "…" : row.Banned ? "ban" : "Δ" + row.DeltaLogit.ToString("0.00");
     }

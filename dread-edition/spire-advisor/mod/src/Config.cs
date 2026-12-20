@@ -63,9 +63,10 @@ public sealed class Config
     [JsonPropertyName("server_python")] public string ServerPython { get; set; } = "";
     [JsonPropertyName("language")] public string Language { get; set; } = "auto";
     [JsonPropertyName("scan_interval_ms")] public int ScanIntervalMs { get; set; } = 100;
-    [JsonPropertyName("top_n")] public int TopN { get; set; } = 8;
+    [JsonPropertyName("top_n")] public int TopN { get; set; } = 4;
     [JsonPropertyName("top_p")] public float TopP { get; set; } = 1.0f;
-    [JsonPropertyName("show_combat_extra_rows")] public bool ShowCombatExtraRows { get; set; } = true;
+    [JsonPropertyName("show_combat_extra_rows")] public bool ShowCombatExtraRows { get; set; } = false;
+    [JsonPropertyName("ui_style_version")] public int UiStyleVersion { get; set; } = 2;
 
     // ---- Hotkeys (Godot Key enum names) ----
     [JsonPropertyName("highlight_key")] public string HighlightKey { get; set; } = "F6";
@@ -80,7 +81,8 @@ public sealed class Config
 
     // ---- In-Game Highlight & Single-Step Assist ----
     [JsonPropertyName("highlight_enabled")] public bool HighlightEnabled { get; set; } = true;
-    [JsonPropertyName("highlight_top_k")] public int HighlightTopK { get; set; } = 3;
+    [JsonPropertyName("highlight_top_k")] public int HighlightTopK { get; set; } = 1;
+    [JsonPropertyName("show_map_route")] public bool ShowMapRoute { get; set; } = true;
     [JsonPropertyName("assist_click_enabled")] public bool AssistClickEnabled { get; set; } = true;
 
     // ---- Watchable Auto-Play & Combat-Only Autobattle ----
@@ -289,10 +291,12 @@ public sealed class Config
         TopN = d.TopN;
         TopP = d.TopP;
         ShowCombatExtraRows = d.ShowCombatExtraRows;
+        UiStyleVersion = d.UiStyleVersion;
         HudCollapsed = d.HudCollapsed;
         ScanIntervalMs = d.ScanIntervalMs;
         HighlightEnabled = d.HighlightEnabled;
         HighlightTopK = d.HighlightTopK;
+        ShowMapRoute = d.ShowMapRoute;
         AssistClickEnabled = d.AssistClickEnabled;
         ShowTopbarWinrate = d.ShowTopbarWinrate;
         AutoplayCombatOnly = d.AutoplayCombatOnly;
@@ -330,7 +334,31 @@ public sealed class Config
             c.Save(path);
             return c;
         }
-        Config loaded = JsonSerializer.Deserialize<Config>(File.ReadAllText(path)) ?? throw new InvalidDataException("empty config " + path);
+        string raw = File.ReadAllText(path);
+        Config loaded = JsonSerializer.Deserialize<Config>(raw) ?? throw new InvalidDataException("empty config " + path);
+        bool hadStyleVersion = raw.Contains("\"ui_style_version\"", StringComparison.OrdinalIgnoreCase);
+        if (!hadStyleVersion || loaded.UiStyleVersion < 2)
+        {
+            // One-time migration from pre-v2.0.3 verbose defaults (3 colored highlight boxes, 8 HUD rows)
+            // to the streamlined clean outline UI while preserving any custom user overrides.
+            if (loaded.HighlightTopK == 3)
+            {
+                loaded.HighlightTopK = 1;
+            }
+            if (loaded.TopN == 8)
+            {
+                loaded.TopN = 4;
+            }
+            if (!hadStyleVersion && loaded.ShowCombatExtraRows)
+            {
+                loaded.ShowCombatExtraRows = false;
+            }
+            loaded.ShowMapRoute = true;
+            loaded.UiStyleVersion = 2;
+            loaded.ClampTimings();
+            try { loaded.Save(path); } catch { }
+            return loaded;
+        }
         loaded.ClampTimings();
         return loaded;
     }

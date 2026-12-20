@@ -53,6 +53,7 @@ from spire.tokenize import (
     history_width,
 )
 from spire.vocab import Catalog, Vocab, make_synthetic_catalog, make_synthetic_vocab
+from map_route import project_map_route
 from ux_guard import UXGuard, UXGuardDecision
 
 log = logging.getLogger("advisor_infer")
@@ -2499,6 +2500,40 @@ class AdvisorEngine:
                         })
                     actions.sort(key=lambda item: (item["banned"], -item["prob"], -item["logit"], item["row"]))
 
+                projected_path: list[dict[str, Any]] = []
+                if int(frame.gvals[G.KIND]) == int(Kind.MAP) and actions:
+                    best_row = int(actions[0]["row"])
+                    def _score_map_fork(fork_frame: Frame) -> np.ndarray | None:
+                        try:
+                            enc_fork = m.tok.encode_batch([fork_frame], sort=True)
+                            if hist is not None:
+                                h_fork = hist.fork()
+                                enc_fork.history[0] = h_fork.observe(fork_frame)
+                            fork_batch = m.tok.collate_encoded(enc_fork, 0, 1)
+                            m.raw_score_box[0] = None
+                            with torch.inference_mode(), torch.autocast(
+                                m.device.type, dtype=torch.bfloat16, enabled=_bf16_autocast_enabled(m.device)
+                            ):
+                                fork_out = m.net(batch_to(fork_batch, m.device, non_blocking=False))
+                            m.raw_score_box[0] = None
+                            return fork_out["logits"][0, : fork_frame.n_actions].float().cpu().numpy()
+                        except Exception as e:
+                            m.raw_score_box[0] = None
+                            log.warning("map route lookahead skipped (%s: %s)", type(e).__name__, e)
+                            return None
+
+                    try:
+                        projected_path = project_map_route(
+                            frame,
+                            best_row,
+                            vocab=m.vocab,
+                            score_fn=_score_map_fork,
+                            max_budget_ms=600.0,
+                        )
+                    except Exception as e:
+                        log.warning("map route projection failed (%s: %s)", type(e).__name__, e)
+                        projected_path = []
+
                 resp: dict[str, Any] = {
                     "ok": True,
                     "id": req_id,
@@ -2510,6 +2545,7 @@ class AdvisorEngine:
                     "entropy_norm": entropy_norm,
                     "n_actions": n_act,
                     "actions": actions,
+                    "projected_path": projected_path,
                     "status": {
                         "cycle_banned": bool(cyc_status.banned),
                         "banned_rows": list(active_bans),

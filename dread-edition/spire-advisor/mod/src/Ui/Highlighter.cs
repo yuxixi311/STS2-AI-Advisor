@@ -422,13 +422,34 @@ public static class UiLocator
     }
 }
 
+/// <summary>One hop of the projected Act route on <see cref="NMapScreen"/>.</summary>
+public readonly struct MapRouteStop
+{
+    public readonly int Col;
+    public readonly int Row;
+    public readonly int Hop;
+    public readonly int? Hp;
+
+    public MapRouteStop(int col, int row, int hop, int? hp)
+    {
+        Col = col;
+        Row = row;
+        Hop = hop;
+        Hp = hp;
+    }
+}
+
 /// <summary>
-/// Frames on the game's own UI: the recommended action pulses in gold with a badge "推荐 62%", the next ones get a small
-/// badge with their probability; a card's target is framed too. Drawn on a CanvasLayer of the mod (just under the HUD),
-/// mouse-transparent, positions read from the game nodes every frame (map scrolling, hand animations).
+/// Clean, crisp outline frames on the game's own UI + projected Act map route overlay:
+///   - The recommended #1 action gets a crisp hollow line border (ZERO frosted fill, ZERO blurry shadow glow)
+///     plus a compact badge ("★ 92%").
+///   - Any optional runner-up marks (#2/#3, off by default) are faint badge-only tags — never competing colored boxes.
+///   - On the Act map, draws the full SpireNet-projected route line to the Boss directly behind map icons.
 /// </summary>
 public sealed class Highlighter
 {
+    private const int RouteNumberedHops = 3;
+
     private sealed class Mark
     {
         public Panel Frame = null!;
@@ -441,14 +462,24 @@ public sealed class Highlighter
         public bool BadgeOnly;
     }
 
+    private sealed class RouteLabelAnchor
+    {
+        public Label Label = null!;
+        public Control Point = null!;
+        public float DY;
+    }
+
     private readonly CanvasLayer _layer;
     private readonly List<Mark> _marks = new List<Mark>();
     private readonly List<UiTarget> _tmp = new List<UiTarget>(4);
+    private readonly List<Control> _routePoints = new List<Control>(20);
+    private readonly List<RouteLabelAnchor> _routeLabels = new List<RouteLabelAnchor>(6);
+    private Line2D? _routeLine;
     private readonly float _scale;
     private int _used;
-    private double _t;
 
     public bool Enabled = true;
+    public bool ShowMapRoute = true;
 
     public Highlighter(Node parent, float scale)
     {
@@ -496,21 +527,227 @@ public sealed class Highlighter
             _marks[i].Badge.Visible = false;
         }
         _used = 0;
+        ClearMapRoute();
+    }
+
+    public void ClearMapRoute()
+    {
+        for (int i = 0; i < _routeLabels.Count; i++)
+        {
+            if (GodotObject.IsInstanceValid(_routeLabels[i].Label))
+            {
+                _routeLabels[i].Label.GetParent()?.RemoveChild(_routeLabels[i].Label);
+                _routeLabels[i].Label.QueueFree();
+            }
+        }
+        _routeLabels.Clear();
+        _routePoints.Clear();
+        if (_routeLine != null)
+        {
+            if (GodotObject.IsInstanceValid(_routeLine))
+            {
+                _routeLine.GetParent()?.RemoveChild(_routeLine);
+                _routeLine.QueueFree();
+            }
+            _routeLine = null;
+        }
+    }
+
+    /// <summary>
+    /// Draws the projected full-act route polyline directly inside <see cref="NMapScreen"/> behind map icons
+    /// (so it scrolls natively with the map and passes underneath the top bar), plus concise hop numbers (1..3)
+    /// and projected arrival HP at the end stop.
+    /// </summary>
+    public void SetMapRoute(IReadOnlyList<MapRouteStop>? stops)
+    {
+        ClearMapRoute();
+        if (!Enabled || !ShowMapRoute || stops == null || stops.Count < 2)
+        {
+            return;
+        }
+        NMapScreen? map = NMapScreen.Instance;
+        if (map == null || !GodotObject.IsInstanceValid(map) || !map.IsOpen || !map.IsVisibleInTree())
+        {
+            return;
+        }
+        Dictionary<(int col, int row), NMapPoint> byCoord = new Dictionary<(int, int), NMapPoint>();
+        foreach (NMapPoint mp in Assist.FindAll<NMapPoint>(map))
+        {
+            if (GodotObject.IsInstanceValid(mp) && mp.Point != null)
+            {
+                byCoord[(mp.Point.coord.col, mp.Point.coord.row)] = mp;
+            }
+        }
+        if (byCoord.Count == 0)
+        {
+            return;
+        }
+        Color routeGold = new Color(1.0f, 0.86f, 0.34f, 0.90f);
+        MapRouteStop? lastDrawn = null;
+        NMapPoint? lastPoint = null;
+        for (int i = 0; i < stops.Count; i++)
+        {
+            MapRouteStop s = stops[i];
+            if (!byCoord.TryGetValue((s.Col, s.Row), out NMapPoint? pt))
+            {
+                continue;
+            }
+            _routePoints.Add(pt);
+            lastDrawn = s;
+            lastPoint = pt;
+            if (s.Hop > 0 && s.Hop <= RouteNumberedHops)
+            {
+                AddRouteLabel(pt, s.Hop.ToString(), routeGold, dy: 30f * _scale);
+            }
+        }
+        if (_routePoints.Count < 2)
+        {
+            ClearMapRoute();
+            return;
+        }
+        if (lastDrawn.HasValue && lastDrawn.Value.Hp.HasValue && lastDrawn.Value.Hop > RouteNumberedHops && lastPoint != null)
+        {
+            AddRouteLabel(lastPoint, lastDrawn.Value.Hp.Value + " HP", routeGold, dy: 30f * _scale);
+        }
+
+        Line2D line = new Line2D
+        {
+            Name = "SpireAdvisorMapRoute",
+            Width = 4.5f * _scale,
+            DefaultColor = new Color(1.0f, 0.85f, 0.30f, 0.62f),
+            JointMode = Line2D.LineJointMode.Round,
+            BeginCapMode = Line2D.LineCapMode.Round,
+            EndCapMode = Line2D.LineCapMode.Round,
+            Antialiased = true,
+        };
+        Node? host = _routePoints[0].GetParent();
+        if (host is CanvasItem && GodotObject.IsInstanceValid(host))
+        {
+            host.AddChild(line);
+            Callable.From(() =>
+            {
+                if (GodotObject.IsInstanceValid(line) && line.GetParent() == host)
+                {
+                    host.MoveChild(line, 0);
+                }
+            }).CallDeferred();
+        }
+        else
+        {
+            _layer.AddChild(line);
+        }
+        _routeLine = line;
+        UpdateMapRoute();
+    }
+
+    private void AddRouteLabel(Control point, string text, Color color, float dy)
+    {
+        Label lbl = new Label
+        {
+            Name = "SpireAdvisorRouteStop",
+            Text = text,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        Font? font = Hud.BoldFont ?? Hud.BodyFont;
+        if (font != null)
+        {
+            lbl.AddThemeFontOverride("font", font);
+        }
+        lbl.AddThemeFontSizeOverride("font_size", Math.Max(11, (int)(13 * _scale)));
+        lbl.AddThemeColorOverride("font_color", color);
+        lbl.AddThemeColorOverride("font_outline_color", new Color(0f, 0f, 0f, 0.92f));
+        lbl.AddThemeConstantOverride("outline_size", Math.Max(2, (int)(4 * _scale)));
+        _layer.AddChild(lbl);
+        _routeLabels.Add(new RouteLabelAnchor { Label = lbl, Point = point, DY = dy });
+    }
+
+    private void UpdateMapRoute()
+    {
+        NMapScreen? map = NMapScreen.Instance;
+        bool mapVisible = Enabled && ShowMapRoute
+            && map != null && GodotObject.IsInstanceValid(map) && map.IsOpen && map.IsVisibleInTree();
+        if (_routeLine != null && GodotObject.IsInstanceValid(_routeLine))
+        {
+            if (!mapVisible || _routePoints.Count < 2)
+            {
+                _routeLine.Visible = false;
+            }
+            else
+            {
+                bool inMap = _routeLine.GetParent() is CanvasItem;
+                Transform2D toLocal = inMap ? _routeLine.GetGlobalTransform().AffineInverse() : Transform2D.Identity;
+                List<Vector2> pts = new List<Vector2>(_routePoints.Count);
+                for (int i = 0; i < _routePoints.Count; i++)
+                {
+                    Control pt = _routePoints[i];
+                    if (!GodotObject.IsInstanceValid(pt) || !pt.IsInsideTree() || !pt.IsVisibleInTree())
+                    {
+                        continue;
+                    }
+                    Vector2 c = inMap
+                        ? toLocal * (pt.GetGlobalTransform() * (pt.Size * 0.5f))
+                        : pt.GetGlobalTransformWithCanvas() * (pt.Size * 0.5f);
+                    pts.Add(c);
+                }
+                _routeLine.Visible = pts.Count >= 2;
+                if (pts.Count >= 2)
+                {
+                    _routeLine.Points = pts.ToArray();
+                }
+            }
+        }
+        float topBarCutoff = 62f * _scale;
+        for (int i = 0; i < _routeLabels.Count; i++)
+        {
+            RouteLabelAnchor a = _routeLabels[i];
+            if (!GodotObject.IsInstanceValid(a.Label))
+            {
+                continue;
+            }
+            bool alive = mapVisible && GodotObject.IsInstanceValid(a.Point) && a.Point.IsInsideTree() && a.Point.IsVisibleInTree();
+            if (!alive)
+            {
+                a.Label.Visible = false;
+                continue;
+            }
+            Vector2 centre = a.Point.GetGlobalTransformWithCanvas() * (a.Point.Size * 0.5f);
+            a.Label.ResetSize();
+            Vector2 sz = a.Label.Size;
+            Vector2 pos = new Vector2(centre.X - sz.X * 0.5f, centre.Y + a.DY - sz.Y * 0.5f);
+            a.Label.Position = pos;
+            a.Label.Visible = pos.Y >= topBarCutoff;
+        }
     }
 
     /// <summary>Marks the actions of <paramref name="ranked"/> (row index, probability, already merged by label) on the game UI.</summary>
     public void Set(DecisionKind kind, IReadOnlyList<LegalAction> actions, CardSelectKind selKind, IReadOnlyCollection<CardModel> picked, CardSelectBuilder? selection,
         IReadOnlyList<(int row, double prob)> ranked, bool auto)
     {
-        Clear();
+        // Clear marks only (keep active map route line intact when refreshing node rects on the same map screen).
+        for (int i = 0; i < _used; i++)
+        {
+            _marks[i].Node = null;
+            _marks[i].GroupNodes = null;
+            _marks[i].Frame.Visible = false;
+            _marks[i].Badge.Visible = false;
+        }
+        _used = 0;
         if (!Enabled)
         {
+            ClearMapRoute();
             return;
         }
         bool zh = Labels.Chinese;
         HashSet<Control> taken = new HashSet<Control>();
         for (int rank = 0; rank < ranked.Count; rank++)
         {
+            // Never clutter the screen with negligible tail alternatives (< 8%).
+            if (rank > 0 && ranked[rank].prob < 0.08)
+            {
+                continue;
+            }
             LegalAction act = actions[ranked[rank].row];
             UiLocator.Find(kind, act, selKind, picked, selection, _tmp);
             foreach (UiTarget t in _tmp)
@@ -524,8 +761,9 @@ public sealed class Highlighter
                     continue; // a better-ranked action already marks this node (e.g. the merchant for every purchase)
                 }
                 Mark m = Next();
-                // overlapping hand cards: only the recommended one gets a frame, the others just their badge
-                m.BadgeOnly = rank > 0 && act.Verb == Verb.PlayCard && t.Role == 0;
+                // Clean uncluttered UI: ONLY the #1 best option (plus its target / tool switch) gets an outline box.
+                // Optional #2/#3 runner-ups are ALWAYS faint badge-only labels — zero competing colored boxes.
+                m.BadgeOnly = rank > 0;
                 m.Node = t.Node;
                 m.GroupNodes = t.GroupNodes;
                 m.Rank = rank;
@@ -535,23 +773,40 @@ public sealed class Highlighter
                 m.Badge.Text = t.Role == 1
                     ? (zh ? "目标" : "target")
                     : t.Role == 2
-                        ? (string.IsNullOrEmpty(tag) ? (zh ? "切换工具" : "switch tool") : tag)
+                        ? (string.IsNullOrEmpty(tag) ? (zh ? "切工具" : "tool") : tag)
                         : rank == 0
-                            ? (auto ? (zh ? "自动 " : "auto ") : (zh ? "推荐 " : "best ")) + tag + pct
-                            : (rank + 1) + "  " + tag + pct;
-                Color baseColor = t.CustomColor ?? (rank == 0 ? Hud.Gold : new Color(0.55f, 0.80f, 0.86f));
-                Color borderColor = t.Role == 1 ? new Color(0.92f, 0.43f, 0.35f) : baseColor;
+                            ? (auto ? (zh ? "自动 " : "auto ") : "★ ") + tag + pct
+                            : $"#{rank + 1} {tag}{pct}";
+
+                Color bestColor = t.CustomColor ?? Hud.Gold;
+                Color borderColor = t.Role == 1 ? new Color(0.92f, 0.43f, 0.35f) : bestColor;
                 m.Style.BorderColor = borderColor;
-                m.Style.BgColor = (rank == 0 && t.Role != 1) ? new Color(borderColor, t.GroupNodes != null ? 0.15f : 0.10f) : new Color(0, 0, 0, 0);
-                m.Style.ShadowSize = rank == 0 ? (int)(10 * _scale) : 0;
-                m.Style.SetBorderWidthAll(Math.Max(1, (int)((rank == 0 ? (t.GroupNodes != null ? 4 : 3) : 2) * _scale)));
-                m.Badge.AddThemeColorOverride("font_color", rank == 0 && t.Role != 1 ? new Color(0.08f, 0.07f, 0.05f) : Hud.Cream);
+                // Crisp hollow outline ONLY — zero frosted/tinted fill and zero blurry shadow halo.
+                m.Style.BgColor = new Color(0, 0, 0, 0);
+                m.Style.ShadowSize = 0;
+                int borderPx = t.Role == 1 ? 2 : (t.GroupNodes != null ? 3 : 2);
+                m.Style.SetBorderWidthAll(Math.Max(2, (int)Math.Round(borderPx * _scale)));
+
                 StyleBoxFlat badgeBox = (StyleBoxFlat)m.Badge.GetThemeStylebox("normal");
-                badgeBox.BgColor = t.Role == 1
-                    ? new Color(0.55f, 0.18f, 0.14f, 0.92f)
-                    : rank == 0
-                        ? new Color(borderColor, 0.95f)
-                        : new Color(0.08f, 0.10f, 0.13f, 0.88f);
+                if (rank == 0)
+                {
+                    m.Badge.AddThemeFontSizeOverride("font_size", Math.Max(11, (int)(13 * _scale)));
+                    m.Badge.AddThemeColorOverride("font_color", t.Role == 1 ? Hud.Cream : bestColor);
+                    badgeBox.BgColor = t.Role == 1
+                        ? new Color(0.45f, 0.14f, 0.12f, 0.85f)
+                        : new Color(0.06f, 0.07f, 0.09f, 0.84f);
+                    badgeBox.BorderColor = new Color(borderColor, 0.85f);
+                    badgeBox.SetBorderWidthAll(Math.Max(1, (int)(1 * _scale)));
+                }
+                else
+                {
+                    // Faint, low-contrast runner-up tag so #2/#3 stay whisper-quiet.
+                    m.Badge.AddThemeFontSizeOverride("font_size", Math.Max(10, (int)(11 * _scale)));
+                    m.Badge.AddThemeColorOverride("font_color", new Color(0.86f, 0.86f, 0.88f, 0.56f));
+                    badgeBox.BgColor = new Color(0.06f, 0.07f, 0.09f, 0.46f);
+                    badgeBox.BorderColor = new Color(0, 0, 0, 0);
+                    badgeBox.SetBorderWidthAll(0);
+                }
             }
         }
         // the recommended action's frame and badge are drawn last, i.e. on top of neighbouring marks (small crystal cells)
@@ -571,18 +826,18 @@ public sealed class Highlighter
         if (_used == _marks.Count)
         {
             Mark m = new Mark();
-            m.Style = new StyleBoxFlat { BgColor = new Color(0, 0, 0, 0), ShadowColor = new Color(Hud.Gold, 0.35f), ShadowSize = (int)(8 * _scale) };
-            m.Style.SetCornerRadiusAll((int)(10 * _scale));
+            m.Style = new StyleBoxFlat { BgColor = new Color(0, 0, 0, 0), ShadowSize = 0 };
+            m.Style.SetCornerRadiusAll((int)(5 * _scale));
             m.Frame = new Panel { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
             m.Frame.AddThemeStyleboxOverride("panel", m.Style);
             _layer.AddChild(m.Frame);
             m.Badge = new Label { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
             StyleBoxFlat bb = new StyleBoxFlat();
-            bb.SetCornerRadiusAll((int)(6 * _scale));
-            bb.ContentMarginLeft = bb.ContentMarginRight = 6 * _scale;
+            bb.SetCornerRadiusAll((int)(4 * _scale));
+            bb.ContentMarginLeft = bb.ContentMarginRight = 5 * _scale;
             bb.ContentMarginTop = bb.ContentMarginBottom = 1 * _scale;
             m.Badge.AddThemeStyleboxOverride("normal", bb);
-            m.Badge.AddThemeFontSizeOverride("font_size", (int)(15 * _scale));
+            m.Badge.AddThemeFontSizeOverride("font_size", Math.Max(11, (int)(13 * _scale)));
             Font? font = Hud.BoldFont ?? Hud.BodyFont;
             if (font != null)
             {
@@ -594,11 +849,11 @@ public sealed class Highlighter
         return _marks[_used++];
     }
 
-    /// <summary>Every frame: follow the nodes (they move), pulse the recommended one, hide what is not on screen.</summary>
+    /// <summary>Every frame: follow the nodes (they move), update the projected map route, hide what is not on screen.</summary>
     public void Update(double delta)
     {
-        _t += delta;
-        float pulse = 0.65f + 0.35f * (float)Math.Sin(_t * 5.0);
+        _ = delta;
+        UpdateMapRoute();
         for (int i = 0; i < _used; i++)
         {
             Mark m = _marks[i];
@@ -637,12 +892,12 @@ public sealed class Highlighter
                 continue;
             }
             // wide rows (event options, rewards, rest buttons) are stacked: the frame stays inside the row, the badge sits
-            // inside its right end; compact things (cards, map nodes, enemies) get a margin and the badge above them
+            // inside its right end; compact things (cards, map nodes, enemies) get a small margin and the badge above them
             bool wide = r.Size.X > 2.5f * r.Size.Y;
-            float pad = wide ? 0 : 6 * _scale;
+            float pad = wide ? 0 : 4 * _scale;
             m.Frame.Position = r.Position - new Vector2(pad, pad);
             m.Frame.Size = r.Size + new Vector2(2 * pad, 2 * pad);
-            m.Frame.Modulate = new Color(1, 1, 1, m.Rank == 0 ? pulse : 0.8f);
+            m.Frame.Modulate = new Color(1, 1, 1, 0.94f);
             m.Frame.Visible = !m.BadgeOnly;
             m.Badge.ResetSize();
             Vector2 bs = m.Badge.Size;
@@ -650,7 +905,7 @@ public sealed class Highlighter
             Vector2 pos;
             if (wide)
             {
-                pos = new Vector2(r.End.X - bs.X - 12 * _scale, r.Position.Y + (r.Size.Y - bs.Y) * 0.5f);
+                pos = new Vector2(r.End.X - bs.X - 10 * _scale, r.Position.Y + (r.Size.Y - bs.Y) * 0.5f);
             }
             else
             {

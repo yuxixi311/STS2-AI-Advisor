@@ -277,6 +277,26 @@ public sealed class SettingsPanel : IDisposable
             v => { _cfg.ShowCombatExtraRows = v; NotifyChanged(immediateSave: true); },
             expand: false);
 
+        HFlowContainer hlRow = new HFlowContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        hlRow.AddThemeConstantOverride("h_separation", (int)(6 * _scale));
+        hlRow.AddThemeConstantOverride("v_separation", (int)(4 * _scale));
+        body.AddChild(hlRow);
+
+        Label hlLabel = MakeLabel(hlRow, zh ? "画面高亮:" : "On-Screen Marks:", 12, Hud.Muted);
+        hlLabel.CustomMinimumSize = new Vector2(72 * _scale, 0);
+        AddChoicePill(hlRow, zh ? "仅最佳(简洁)" : "Best Only",
+            () => _cfg.HighlightTopK == 1,
+            () => { _cfg.HighlightTopK = 1; NotifyChanged(immediateSave: true); });
+        AddChoicePill(hlRow, zh ? "前2(次选淡显)" : "Top-2 (Faint)",
+            () => _cfg.HighlightTopK == 2,
+            () => { _cfg.HighlightTopK = 2; NotifyChanged(immediateSave: true); });
+        AddChoicePill(hlRow, zh ? "前3(次选淡显)" : "Top-3 (Faint)",
+            () => _cfg.HighlightTopK >= 3,
+            () => { _cfg.HighlightTopK = 3; NotifyChanged(immediateSave: true); });
+        AddChoicePill(hlRow, zh ? "关闭框选" : "Off",
+            () => _cfg.HighlightTopK == 0,
+            () => { _cfg.HighlightTopK = 0; NotifyChanged(immediateSave: true); });
+
         // ---- Section 1: Model Selection (Auto / Manual) ----
         _modelAutoActiveStyle = MakeStyle(new Color(Hud.Good, 0.20f), new Color(Hud.Good, 0.82f), 6, 8, 4);
         _modelManualActiveStyle = MakeStyle(new Color(accent, 0.22f), new Color(accent, 0.90f), 6, 8, 4);
@@ -339,6 +359,11 @@ public sealed class SettingsPanel : IDisposable
         AddTogglePill(toggleFlow, zh ? $"画面高亮 ({cfg.HighlightKey})" : $"Highlights ({cfg.HighlightKey})",
             () => _cfg.HighlightEnabled,
             v => { _cfg.HighlightEnabled = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
+        AddTogglePill(toggleFlow, zh ? "显示地图规划路线" : "Show Projected Map Route",
+            () => _cfg.ShowMapRoute,
+            v => { _cfg.ShowMapRoute = v; NotifyChanged(immediateSave: true); },
             expand: false);
 
         AddTogglePill(toggleFlow, zh ? $"单步辅助 ({cfg.AssistKey})" : $"Assist ({cfg.AssistKey})",
