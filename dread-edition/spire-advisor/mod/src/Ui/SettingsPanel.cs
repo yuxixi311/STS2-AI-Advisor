@@ -351,6 +351,16 @@ public sealed class SettingsPanel : IDisposable
             v => { _cfg.CoopEnabled = v; NotifyChanged(immediateSave: true); },
             expand: false);
 
+        AddTogglePill(toggleFlow, zh ? "联机等队友易伤/虚弱/叠甲" : "Co-op Wait for Ally Setup",
+            () => _cfg.CoopWaitForAlly,
+            v => { _cfg.CoopWaitForAlly = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
+        AddTogglePill(toggleFlow, zh ? "联机队友斩杀/血线预警" : "Co-op Ally Danger Alerts",
+            () => _cfg.CoopShowAllyDanger,
+            v => { _cfg.CoopShowAllyDanger = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
         AddTogglePill(toggleFlow, zh ? "战斗特效防泄漏保护" : "Combat VFX Cap Guard",
             () => _cfg.VfxCapEnabled,
             v => { _cfg.VfxCapEnabled = v; NotifyChanged(immediateSave: true); },

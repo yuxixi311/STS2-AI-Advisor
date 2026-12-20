@@ -136,6 +136,65 @@ internal static class ConvenienceTests
         Assert(ps.Contains("$gamePid = 12345") && ps.Contains("SpireAdvisor.config.json") && ps.Contains("steam://rungameid/2868840"),
             "BuildWindowsApplyScript waits for PID, preserves config, and relaunches via Steam");
 
+        // 6. Co-op ally setup-card detection (Vulnerable / Weak / Ally-Block), deadlock guard & wait budget
+        var allyWithBash = new CoopAllyHandSnapshot("IRONCLAD", "铁甲战士", IsAlive: true, EndedTurn: false, Energy: 2,
+            new[] { new CoopCardBrief("BASH", "痛击", Cost: 2, CostsX: false) });
+        var allyLowEnergy = new CoopAllyHandSnapshot("IRONCLAD", "铁甲战士", IsAlive: true, EndedTurn: false, Energy: 1,
+            new[] { new CoopCardBrief("BASH", "痛击", Cost: 2, CostsX: false) });
+        var allyEnded = new CoopAllyHandSnapshot("IRONCLAD", "铁甲战士", IsAlive: true, EndedTurn: true, Energy: 3,
+            new[] { new CoopCardBrief("BASH", "痛击", Cost: 2, CostsX: false) });
+        var allyWeakAndIntercept = new CoopAllyHandSnapshot("SILENT", "静默猎手", IsAlive: true, EndedTurn: false, Energy: 2,
+            new[] { new CoopCardBrief("LEG_SWEEP", "扫腿", Cost: 2, CostsX: false), new CoopCardBrief("INTERCEPT", "拦截", Cost: 1, CostsX: false) });
+
+        CoopAllyWaitHint? wVuln = CoopCoordinationRules.EvaluateAllyWait(
+            ourCardIsAttack: true, ourCardBlocks: false, ourCardId: "STRIKE_SILENT",
+            allAliveEnemiesVulnerable: false, allAliveEnemiesWeak: false, new[] { allyWithBash });
+        Assert(wVuln != null && wVuln.Kind == CoopWaitKind.VulnerableBeforeAttack && wVuln.CardId == "BASH" && wVuln.MaxMs == 2500,
+            "Co-op wait: holds our Attack when active teammate can afford BASH (Vulnerable)");
+        Assert(CoopCoordinationRules.FormatWaitBanner(wVuln!, zh: true).Contains("铁甲战士") && CoopCoordinationRules.FormatWaitBanner(wVuln!, zh: true).Contains("痛击"),
+            "Co-op wait banner formats Chinese teammate & card name");
+
+        Assert(CoopCoordinationRules.EvaluateAllyWait(true, false, "STRIKE", allAliveEnemiesVulnerable: true, allAliveEnemiesWeak: false, new[] { allyWithBash }) == null,
+            "Co-op wait: does NOT hold when all alive enemies are already Vulnerable");
+        Assert(CoopCoordinationRules.EvaluateAllyWait(true, false, "BASH", allAliveEnemiesVulnerable: false, allAliveEnemiesWeak: false, new[] { allyWithBash }) == null,
+            "Co-op wait: deadlock guard does NOT hold our own Vulnerable card");
+        Assert(CoopCoordinationRules.EvaluateAllyWait(true, false, "STRIKE", false, false, new[] { allyLowEnergy }) == null,
+            "Co-op wait: ignores teammate Vulnerable card they cannot afford");
+        Assert(CoopCoordinationRules.EvaluateAllyWait(true, false, "STRIKE", false, false, new[] { allyEnded }) == null,
+            "Co-op wait: ignores teammate who already ended turn");
+
+        CoopAllyWaitHint? wWeak = CoopCoordinationRules.EvaluateAllyWait(
+            ourCardIsAttack: false, ourCardBlocks: true, ourCardId: "DEFEND",
+            allAliveEnemiesVulnerable: false, allAliveEnemiesWeak: false, new[] { allyWeakAndIntercept });
+        Assert(wWeak != null && wWeak.Kind == CoopWaitKind.WeakBeforeBlock && wWeak.CardId == "LEG_SWEEP",
+            "Co-op wait: holds our Block when active teammate can afford Weak");
+
+        CoopAllyWaitHint? wIntercept = CoopCoordinationRules.EvaluateAllyWait(
+            ourCardIsAttack: false, ourCardBlocks: true, ourCardId: "DEFEND",
+            allAliveEnemiesVulnerable: false, allAliveEnemiesWeak: true, new[] { allyWeakAndIntercept });
+        Assert(wIntercept != null && wIntercept.Kind == CoopWaitKind.AllyBlockBeforeBlock && wIntercept.CardId == "INTERCEPT",
+            "Co-op wait: holds our Block when active teammate can afford INTERCEPT (even if enemy already Weak)");
+
+        var budget = new CoopWaitBudget();
+        Assert(budget.TryAllocate(1, 2500) == 2500 && budget.TryAllocate(1, 2500) == 2500 && budget.TryAllocate(1, 2500) == 1000 && budget.TryAllocate(1, 2500) == 0,
+            "CoopWaitBudget caps per-round hold at 6000 ms");
+        Assert(budget.TryAllocate(2, 2500) == 2500, "CoopWaitBudget resets cleanly on next round");
+
+        // 7. Co-op teammate lethal/heavy danger summary
+        var summary = CoopCoordinationRules.EvaluateTeamSummary(new[]
+        {
+            new CoopAllyVitalSnapshot("SILENT", "静默猎手", IsAlive: true, EndedTurn: false, Hp: 18, MaxHp: 70, Block: 5, IncomingDamage: 25),
+            new CoopAllyVitalSnapshot("IRONCLAD", "铁甲战士", IsAlive: true, EndedTurn: true, Hp: 60, MaxHp: 80, Block: 20, IncomingDamage: 25),
+        }, zh: true);
+        Assert(summary.HasLethalDanger && summary.LivingAllies == 2 && summary.ActiveAllies == 1 && summary.DangerAlerts.Count == 1,
+            "EvaluateTeamSummary flags lethal ally danger & accurate active/living counts");
+
+        // 8. TravelGuard 120s stuck-flag timeout
+        var tg = new TravelGuard();
+        Assert(tg.Suppress(true, 3, 1000) && tg.Suppress(true, 3, 120_999) && !tg.JustGaveUp, "TravelGuard suppresses normal travel < 120s");
+        Assert(!tg.Suppress(true, 3, 121_000) && tg.JustGaveUp, "TravelGuard releases stuck travel >= 120s");
+        Assert(tg.Suppress(true, 4, 125_000) && !tg.JustGaveUp, "TravelGuard re-arms cleanly on next map move");
+
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
     }

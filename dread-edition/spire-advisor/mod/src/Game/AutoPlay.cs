@@ -41,6 +41,7 @@ public sealed class AutoPlay
 {
     public bool Enabled { get; set; }
     public bool CombatOnly { get; set; }
+    public bool CoopWaitForAlly { get; set; } = true;
     public bool AutoRestart { get; set; }
     public string RestartGameMode { get; set; } = "AUTO";
     public string Character { get; set; } = "AUTO";
@@ -73,6 +74,7 @@ public sealed class AutoPlay
     private double _lastFtueDismissMs = -10000;
     private double _lastAncientAdvanceMs = -10000;
     private double _lastTickMs;
+    private readonly CoopWaitBudget _allyWaitBudget = new CoopWaitBudget();
 
     private double _gameOverSeenMs = -1;
     private double _menuSeenMs = -1;
@@ -109,6 +111,7 @@ public sealed class AutoPlay
     public void ApplyConfig(Config cfg)
     {
         CombatOnly = cfg.AutoplayCombatOnly;
+        CoopWaitForAlly = cfg.CoopWaitForAlly;
         bool prevAutoRestart = AutoRestart;
         AutoRestart = cfg.AutoplayAutoRestart;
         if (!prevAutoRestart && AutoRestart)
@@ -149,6 +152,7 @@ public sealed class AutoPlay
         _lastAttemptCountedFailure = false;
         _consecutiveFailures = 0;
         _failTrackSig = 0;
+        _allyWaitBudget.Reset();
     }
 
     private void TripCircuitBreaker(string reasonZh, string reasonEn)
@@ -459,6 +463,16 @@ public sealed class AutoPlay
             int delay = d.Kind == DecisionKind.Shop && NeedsShopInventoryOpen(d.Actions[targetRow].Verb)
                 ? Math.Clamp(MacroMs / 3, 250, 550)
                 : ComputeDelayMs(d, targetRow, scan);
+            if (d.Kind == DecisionKind.Combat && CoopWaitForAlly && loop.CurrentCoopWait is { } waitHint)
+            {
+                int round = d.Context is CombatContext cc && cc.State != null ? cc.State.RoundNumber : 0;
+                int holdMs = _allyWaitBudget.TryAllocate(round, waitHint.MaxMs);
+                if (holdMs > 0)
+                {
+                    delay += holdMs;
+                    Log.Info($"autoplay co-op wait +{holdMs}ms for {waitHint.DisplayName}'s {waitHint.CardName} ({waitHint.Kind})");
+                }
+            }
             _pendingSig = sig;
             _executeAtMs = nowMs + delay;
             _plannedLabel = Labels.Of(d, targetRow);

@@ -111,6 +111,12 @@ public sealed class AdvisorLoop : IDisposable
     /// <summary>The current ASK decision with its reply, for assist / auto-play (null otherwise).</summary>
     public Decision? AskDecision { get; private set; }
 
+    /// <summary>Live co-op setup-card hold hint (e.g. teammate holds affordable Vulnerable before our attack).</summary>
+    public CoopAllyWaitHint? CurrentCoopWait { get; private set; }
+
+    /// <summary>Live co-op teammate status &amp; lethal/heavy danger summary.</summary>
+    public CoopTeamSummary? CurrentCoopSummary { get; private set; }
+
     public JsonObject? AskReply => _shownState == ScanState.Ask && _shownSerial == _serial ? _reply : null;
 
     public ScanResult? LastScan { get; private set; }
@@ -950,6 +956,25 @@ public sealed class AdvisorLoop : IDisposable
                     : $"ℹ Dread run with pinned [Standard] model ({fileNote}) — press {_cfg.SettingsKey} to restore Auto";
             }
         }
+        // Co-op teammate lethal/heavy danger alerts & setup-card coordination hints
+        List<string>? coopLines = null;
+        if (_cfg.CoopShowAllyDanger && CurrentCoopSummary != null && CurrentCoopSummary.DangerAlerts.Count > 0)
+        {
+            coopLines = new List<string>(CurrentCoopSummary.DangerAlerts);
+            if (CurrentCoopSummary.HasLethalDanger)
+            {
+                severe = true;
+            }
+        }
+        if (_cfg.CoopWaitForAlly && CurrentCoopWait != null)
+        {
+            coopLines ??= new List<string>(1);
+            coopLines.Add(CoopCoordinationRules.FormatWaitBanner(CurrentCoopWait, zh));
+        }
+        if (coopLines != null && coopLines.Count > 0)
+        {
+            return string.Join("\n", coopLines);
+        }
         return null;
     }
 
@@ -1098,6 +1123,8 @@ public sealed class AdvisorLoop : IDisposable
     private void ResetRunState()
     {
         AskDecision = null;
+        CurrentCoopWait = null;
+        CurrentCoopSummary = null;
         _lastHash = 0;
         _shownSerial = -1;
         _reply = null;
@@ -1175,7 +1202,8 @@ public sealed class AdvisorLoop : IDisposable
             bool preserveStanding = CoopContext.ShouldPreserveStandingInCoop(
                 isCoop,
                 hasStandingAdvice: _shownState == ScanState.Ask && _reply != null,
-                busyElapsedMs: nowMs - _coopBusySinceMs);
+                busyElapsedMs: nowMs - _coopBusySinceMs,
+                playerCount: busyRun?.Players.Count ?? 2);
             if (!preserveStanding)
             {
                 _marks.Clear();
@@ -1851,7 +1879,43 @@ public sealed class AdvisorLoop : IDisposable
             : $"entropy {Num(reply["entropy"]):0.00} (norm {Num(reply["entropy_norm"]):0.00}) · {acts.Count} legal · step {_step} · encode {_encodeMs:0.0} ms")
             + modelFooter;
         _hud.SetRows(rows, extra, "", footer);
+        RefreshCoopCombatCoordination(reply, acts);
+        UpdateMismatchWarning();
         MarkOnGameUi(merged);
+    }
+
+    private void RefreshCoopCombatCoordination(JsonObject reply, JsonArray acts)
+    {
+        CurrentCoopWait = null;
+        CurrentCoopSummary = null;
+        if (_shownKind != DecisionKind.Combat || !_cfg.CoopEnabled)
+        {
+            return;
+        }
+        try
+        {
+            RunState? run = RunManager.Instance?.DebugOnlyGetState();
+            Player? me = CoopContext.ResolveLocalPlayer(run, out _);
+            MegaCrit.Sts2.Core.Combat.CombatState? cs = MegaCrit.Sts2.Core.Combat.CombatManager.Instance?.DebugOnlyGetState();
+            if (run == null || me == null || cs == null || !CoopContext.IsMultiplayer(run))
+            {
+                return;
+            }
+            LegalAction? topAct = null;
+            if (acts.Count > 0 && acts[0]?["row"] is JsonValue rv && rv.TryGetValue(out int topRow)
+                && topRow >= 0 && topRow < _shownActions.Count)
+            {
+                topAct = _shownActions[topRow];
+            }
+            CoopContext.InspectCoopCombat(run, me, cs, topAct, Labels.Chinese, out CoopAllyWaitHint? waitHint, out CoopTeamSummary? summary);
+            CurrentCoopWait = _cfg.CoopWaitForAlly ? waitHint : null;
+            CurrentCoopSummary = summary;
+            if (summary != null && !string.IsNullOrEmpty(summary.StatusLine))
+            {
+                _hud.SetContext(Labels.Kind(_shownKind) + _contextLine + " · " + summary.StatusLine);
+            }
+        }
+        catch { }
     }
 
     private long _lastMarked = -1;
@@ -1935,6 +1999,9 @@ public sealed class AdvisorLoop : IDisposable
         "selection screen opening" => "选择界面打开中",
         "reviving" => "复活中",
         "game over" => "对局结束",
+        "waiting for teammates' map vote" => "等待队友地图投票",
+        "waiting for teammates' event vote" => "等待队友事件投票",
+        "waiting for teammates' relic vote" => "等待队友宝箱投票",
         _ => note,
     };
 }

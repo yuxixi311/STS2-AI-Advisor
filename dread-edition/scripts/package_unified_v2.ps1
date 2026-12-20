@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.20.1",
+    [string]$BuildId = "2026.12.20.2",
     [string]$ModelVersion = "v2-std6+dread1-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -57,11 +57,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.0"
+        version       = "2.0.1"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.0：全 6 角色标准 A0-A10（91.83% 均胜率）+ 恐惧 A10 双模自动切换（fp16 无损压缩）、2-4人联机协同、游戏倍速与自动降回 1x、仅战斗自动打 (Shift+F10)、水晶球 3x3 金框 / 1x1 青框、Steam Deck L3 手柄快捷键、Win/SteamOS 游戏内一键更新。"
-        summary_en    = "Unified v2.0.0: Standard A0-A10 (91.83% avg) + Dread A10 dual-mode fp16 weights, 2-4P Co-op multiplayer, GameSpeed with auto-1x reset, Combat-Only Autobattle (Shift+F10), Crystal Sphere 3x3 Gold vs 1x1 Cyan frames, Steam Deck L3 chords, and Win/SteamOS one-click updater."
+        summary_zh    = "统一新底模 v2.0.1：完整补齐多人联机队友配合体验（监测队友手牌易伤/虚弱/帮叠甲并让自动打智能等待、队友斩杀/重伤血线预警、地图/事件/宝箱已投票防重按守卫、120s 防切房卡死守卫），覆盖标准 A0-A10 + 恐惧 A10 双模 fp16 与全套便利化功能。"
+        summary_en    = "Unified v2.0.1: full co-op coordination suite (ally Vulnerable/Weak/Ally-Block setup wait during Auto-Play, teammate lethal/heavy danger alerts, map/event/treasure already-voted guards, 120s TravelGuard) plus Standard+Dread dual-mode fp16 and full convenience features."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{

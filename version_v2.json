@@ -1,20 +1,20 @@
 {
-    "build":  "2026.12.20.1",
-    "version":  "2.0.0",
+    "build":  "2026.12.20.2",
+    "version":  "2.0.1",
     "model_version":  "v2-std6+dread1-fp16",
     "game_version":  "v0.115.0",
-    "summary_zh":  "统一新底模 v2.0.0：全 6 角色标准 A0-A10（91.83% 均胜率）+ 恐惧 A10 双模自动切换（fp16 无损压缩）、2-4人联机协同、游戏倍速与自动降回 1x、仅战斗自动打 (Shift+F10)、水晶球 3x3 金框 / 1x1 青框、Steam Deck L3 手柄快捷键、Win/SteamOS 游戏内一键更新。",
-    "summary_en":  "Unified v2.0.0: Standard A0-A10 (91.83% avg) + Dread A10 dual-mode fp16 weights, 2-4P Co-op multiplayer, GameSpeed with auto-1x reset, Combat-Only Autobattle (Shift+F10), Crystal Sphere 3x3 Gold vs 1x1 Cyan frames, Steam Deck L3 chords, and Win/SteamOS one-click updater.",
+    "summary_zh":  "统一新底模 v2.0.1：完整补齐多人联机队友配合体验（监测队友手牌易伤/虚弱/帮叠甲并让自动打智能等待、队友斩杀/重伤血线预警、地图/事件/宝箱已投票防重按守卫、120s 防切房卡死守卫），覆盖标准 A0-A10 + 恐惧 A10 双模 fp16 与全套便利化功能。",
+    "summary_en":  "Unified v2.0.1: full co-op coordination suite (ally Vulnerable/Weak/Ally-Block setup wait during Auto-Play, teammate lethal/heavy danger alerts, map/event/treasure already-voted guards, 120s TravelGuard) plus Standard+Dread dual-mode fp16 and full convenience features.",
     "release_url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v2.0.0-unified",
     "assets":  {
                    "mod_only":  {
                                     "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-ModOnly.zip",
-                                    "sha256":  "dad9725713e733e67b398e22b5abf1a22c7d6adeea65fe81d8c2427f836d20f0",
+                                    "sha256":  "36d2a7aadfab5a3d814d780d3bd3f4dd6152852f3de61bbc0af9571e661e2278",
                                     "size_mb":  2
                                 },
                    "full_fp16":  {
                                      "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-fp16-Full.zip",
-                                     "sha256":  "265cba953deff7d13e9e247416ebafd7ec96adc826a69b1bb94c3ea2af46854c",
+                                     "sha256":  "da2d544062191bb6b918c3c0b326126ae8430b1da6528eb7e9f70483ca95bbb9",
                                      "size_mb":  305
                                  }
                }

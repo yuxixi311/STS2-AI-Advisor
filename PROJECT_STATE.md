@@ -3,7 +3,7 @@
 - **Project:** STS2-AI-Advisor (*Slay the Spire 2* `v0.115.0+` Unified AI Advisor & Auto-Play Mod)
 - **Repository:** `yuxixi311/STS2-AI-Advisor`
 - **Unified Base (v2.0.0+):** MIT `YuuLuo/spirenet` (`SpireNet v2.2` + `SpireAdvisor`) — supersedes legacy pure-Rust `tfriedel/spire-mentor` (`DEC-13`)
-- **Current Release:** **`v2.0.0-unified`** / **build `2026.12.20.1`** (`model_version: v2-std6+dread1-fp16`, `game_version: v0.115.0`)
+- **Current Release:** **`v2.0.0-unified`** / **v2.0.1 build `2026.12.20.2`** (`model_version: v2-std6+dread1-fp16`, `game_version: v0.115.0`)
 - **Active Branch:** `dread-mode` (`version_v2.json` live auto-update manifest)
 
 ## Verified Dual-Mode `fp16` Active Weights (8 models = `304.0 MiB` Full zip, `0/360` Top-1 flips)

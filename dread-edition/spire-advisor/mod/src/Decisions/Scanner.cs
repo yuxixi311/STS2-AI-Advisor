@@ -88,6 +88,7 @@ public sealed class Scanner
     private readonly BundleContext _bundle = new BundleContext();
     private readonly ConfirmContext _confirm = new ConfirmContext();
     private readonly ScanResult _result = new ScanResult();
+    private readonly TravelGuard _travelGuard = new TravelGuard();
     private readonly SpireAdvisor.Advisor.FrameSource _frames;
 
     private CardSelectBuilder? _selection;
@@ -167,6 +168,7 @@ public sealed class Scanner
             Context = new RunContext(run, Counters);
             Episode++;
             _selection = null;
+            _travelGuard.Reset();
             SelectionCapture.PruneForRun(run);
             AsyncActivityTracker.Clear();
             if (!fromHook)
@@ -232,7 +234,15 @@ public sealed class Scanner
             return r;
         }
         r.State = ScanState.Busy;
-        if (rm.IsChangingRooms || (NMapScreen.Instance?.IsTraveling ?? false))
+        bool travelingSuppressed = _travelGuard.Suppress(
+            NMapScreen.Instance?.IsTraveling ?? false,
+            run.VisitedMapCoords.Count,
+            Time.GetTicksMsec());
+        if (_travelGuard.JustGaveUp)
+        {
+            Log.Warn("TravelGuard: NMapScreen.IsTraveling stayed stuck > 120s; resuming scan");
+        }
+        if (rm.IsChangingRooms || travelingSuppressed)
         {
             r.Note = "room change";
             return r;
@@ -382,6 +392,11 @@ public sealed class Scanner
         NMapScreen? map = NMapScreen.Instance;
         if (map != null && map.IsOpen && map.IsTravelEnabled)
         {
+            if (CoopContext.HasVotedOnMap(run, me))
+            {
+                r.Note = "waiting for teammates' map vote";
+                return false;
+            }
             if (!Quiet(rm))
             {
                 r.Note = "busy";
@@ -451,6 +466,11 @@ public sealed class Scanner
         NEventRoom? ev = nrun.EventRoom;
         if (ev != null && run.CurrentRoom is EventRoom)
         {
+            if (CoopContext.HasVotedOnEvent(run, me))
+            {
+                r.Note = "waiting for teammates' event vote";
+                return false;
+            }
             EventModel model = rm.EventSynchronizer.GetEventForPlayer(me);
             if (rm.EventSynchronizer._pendingOptionTasks.Exists(t => !t.IsCompleted))
             {
@@ -535,6 +555,11 @@ public sealed class Scanner
         NTreasureRoom? treasure = nrun.TreasureRoom;
         if (treasure != null && run.CurrentRoom is TreasureRoom troom)
         {
+            if (CoopContext.HasVotedOnTreasure(run, me))
+            {
+                r.Note = "waiting for teammates' relic vote";
+                return false;
+            }
             return TreasureDecision(rm, treasure, troom, localSeat, r);
         }
         r.Note = "no decision";

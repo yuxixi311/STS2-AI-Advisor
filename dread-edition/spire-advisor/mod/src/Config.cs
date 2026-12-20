@@ -91,6 +91,8 @@ public sealed class Config
 
     // ---- Unified v2 Convenience & Co-op Multiplayer ----
     [JsonPropertyName("coop_enabled")] public bool CoopEnabled { get; set; } = true;
+    [JsonPropertyName("coop_wait_for_ally")] public bool CoopWaitForAlly { get; set; } = true;
+    [JsonPropertyName("coop_show_ally_danger")] public bool CoopShowAllyDanger { get; set; } = true;
     [JsonPropertyName("auto_check_updates")] public bool AutoCheckUpdates { get; set; } = true;
     [JsonPropertyName("gamepad_chords_enabled")] public bool GamepadChordsEnabled { get; set; } = true;
     [JsonPropertyName("vfx_cap_enabled")] public bool VfxCapEnabled { get; set; } = true;
@@ -297,6 +299,8 @@ public sealed class Config
         AutoplayResetSpeed1x = d.AutoplayResetSpeed1x;
         AutoplayAutoRestart = d.AutoplayAutoRestart;
         CoopEnabled = d.CoopEnabled;
+        CoopWaitForAlly = d.CoopWaitForAlly;
+        CoopShowAllyDanger = d.CoopShowAllyDanger;
         AutoCheckUpdates = d.AutoCheckUpdates;
         GamepadChordsEnabled = d.GamepadChordsEnabled;
         VfxCapEnabled = d.VfxCapEnabled;
