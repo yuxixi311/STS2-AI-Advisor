@@ -50,20 +50,29 @@ internal static class ConvenienceTests
         Assert(def.AutoplayResetSpeed1x, "Config default: AutoplayResetSpeed1x == true");
         Assert(!def.AutoplayEnabled && !def.AutoplayCombatOnly, "Config default: AutoPlay & CombatOnly OFF");
         Assert(def.VfxCapEnabled && def.GamepadChordsEnabled && def.AutoCheckUpdates, "Config default: VfxCap/Gamepad/AutoCheckUpdates ON");
-        Assert(def.HighlightTopK == 1 && def.TopN == 4 && !def.ShowCombatExtraRows && def.ShowMapRoute && def.UiStyleVersion == 2,
-            "Config default: streamlined clean UI (HighlightTopK=1, TopN=4, ShowMapRoute=true)");
+        Assert(def.HighlightTopK == 1 && def.TopN == 4 && !def.ShowCombatExtraRows && def.ShowMapRoute && def.ScanIntervalMs == 50 && def.UiStyleVersion == 3,
+            "Config default: streamlined clean UI + fast 50ms scan (HighlightTopK=1, TopN=4, ScanIntervalMs=50, UiStyleVersion=3)");
 
         string tmpLegacyCfg = Path.Combine(Path.GetTempPath(), $"sa_legacy_{Guid.NewGuid():N}.json");
         try
         {
-            File.WriteAllText(tmpLegacyCfg, "{\"highlight_top_k\": 3, \"top_n\": 8, \"show_combat_extra_rows\": true}");
+            File.WriteAllText(tmpLegacyCfg, "{\"highlight_top_k\": 3, \"top_n\": 8, \"show_combat_extra_rows\": true, \"scan_interval_ms\": 100}");
             Config migrated = Config.Load(tmpLegacyCfg);
-            Assert(migrated.HighlightTopK == 1 && migrated.TopN == 4 && !migrated.ShowCombatExtraRows && migrated.ShowMapRoute && migrated.UiStyleVersion == 2,
-                "Config.Load migrates untouched v2.0.0-v2.0.2 verbose UI defaults to clean outline UI");
+            Assert(migrated.HighlightTopK == 1 && migrated.TopN == 4 && !migrated.ShowCombatExtraRows && migrated.ShowMapRoute && migrated.ScanIntervalMs == 50 && migrated.UiStyleVersion == 3,
+                "Config.Load migrates untouched verbose UI & 100ms scan defaults to clean outline UI + 50ms scan");
             migrated.HighlightTopK = 2;
+            migrated.ScanIntervalMs = 150;
             migrated.Save(tmpLegacyCfg);
             Config reloadedCustom = Config.Load(tmpLegacyCfg);
-            Assert(reloadedCustom.HighlightTopK == 2, "Config.Load preserves custom user HighlightTopK after migration");
+            Assert(reloadedCustom.HighlightTopK == 2 && reloadedCustom.ScanIntervalMs == 150, "Config.Load preserves custom user HighlightTopK and ScanIntervalMs after migration");
+
+            File.WriteAllText(tmpLegacyCfg, "{\"ui_style_version\": 2, \"scan_interval_ms\": 100}");
+            Config migratedV2 = Config.Load(tmpLegacyCfg);
+            Assert(migratedV2.ScanIntervalMs == 50 && migratedV2.UiStyleVersion == 3, "Config.Load migrates v2.0.3 scan_interval_ms 100 -> 50");
+
+            File.WriteAllText(tmpLegacyCfg, "{\"ui_style_version\": 2, \"scan_interval_ms\": 180}");
+            Config keptCustomV2 = Config.Load(tmpLegacyCfg);
+            Assert(keptCustomV2.ScanIntervalMs == 180 && keptCustomV2.UiStyleVersion == 3, "Config.Load preserves non-default custom scan_interval_ms across v2 -> v3 migration");
         }
         finally
         {
@@ -226,6 +235,32 @@ internal static class ConvenienceTests
             "IsTransientCoopBusyNote clears highlights immediately on ReadyToEndTurn / Dead / EnemySide / vote waits");
         Assert(CoopCoordinationRules.BusyGraceMsForPlayers(2) == 350.0 && CoopCoordinationRules.BusyGraceMsForPlayers(4) == 450.0,
             "Adaptive co-op anti-flicker grace: 350ms (2P) / 450ms (3-4P)");
+
+        // 10. Steam Deck / controller hover-focus hygiene guard & progressive client reconnect backoff
+        Assert(!UiHygieneRules.ShouldRunHoverHygiene(inRun: false, isGameOver: false, combatOnly: false, inCombat: false, usingControllerNav: false, modalOrCapstoneOpen: false),
+            "UiHygieneRules: NEVER runs on Main Menu (prevents Steam Deck clicking & unselectable menu)");
+        Assert(!UiHygieneRules.ShouldRunHoverHygiene(inRun: true, isGameOver: true, combatOnly: false, inCombat: false, usingControllerNav: false, modalOrCapstoneOpen: false),
+            "UiHygieneRules: NEVER runs on Game Over screen");
+        Assert(!UiHygieneRules.ShouldRunHoverHygiene(inRun: true, isGameOver: false, combatOnly: false, inCombat: true, usingControllerNav: true, modalOrCapstoneOpen: false),
+            "UiHygieneRules: NEVER runs when Steam Deck / controller directional navigation is active");
+        Assert(!UiHygieneRules.ShouldRunHoverHygiene(inRun: true, isGameOver: false, combatOnly: false, inCombat: true, usingControllerNav: false, modalOrCapstoneOpen: true),
+            "UiHygieneRules: NEVER runs while Pause/Settings/Modal/Capstone overlay is open");
+        Assert(!UiHygieneRules.ShouldRunHoverHygiene(inRun: true, isGameOver: false, combatOnly: true, inCombat: false, usingControllerNav: false, modalOrCapstoneOpen: false),
+            "UiHygieneRules: NEVER runs outside combat during Fight (CombatOnly) mode");
+        Assert(UiHygieneRules.ShouldRunHoverHygiene(inRun: true, isGameOver: false, combatOnly: true, inCombat: true, usingControllerNav: false, modalOrCapstoneOpen: false),
+            "UiHygieneRules: runs in combat during Fight mode with mouse input");
+        Assert(UiHygieneRules.ShouldRunHoverHygiene(inRun: true, isGameOver: false, combatOnly: false, inCombat: false, usingControllerNav: false, modalOrCapstoneOpen: false),
+            "UiHygieneRules: runs during active run in full Auto mode with mouse input");
+        Assert(!UiHygieneRules.ShouldReleaseGuiFocus(requestedReleaseFocus: true, usingControllerNav: true)
+            && UiHygieneRules.ShouldReleaseGuiFocus(requestedReleaseFocus: true, usingControllerNav: false)
+            && !UiHygieneRules.ShouldReleaseGuiFocus(requestedReleaseFocus: false, usingControllerNav: false),
+            "UiHygieneRules.ShouldReleaseGuiFocus blocks GuiReleaseFocus under controller navigation");
+        Assert(UiHygieneRules.NextReconnectBackoffMs(1) == 300
+            && UiHygieneRules.NextReconnectBackoffMs(2) == 600
+            && UiHygieneRules.NextReconnectBackoffMs(3) == 1200
+            && UiHygieneRules.NextReconnectBackoffMs(4) == 2500
+            && UiHygieneRules.NextReconnectBackoffMs(9) == 2500,
+            "UiHygieneRules.NextReconnectBackoffMs steps 300 -> 600 -> 1200 -> 2500ms");
 
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;

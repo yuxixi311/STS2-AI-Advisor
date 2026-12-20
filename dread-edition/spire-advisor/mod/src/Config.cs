@@ -12,7 +12,7 @@ namespace SpireAdvisor;
 public sealed class CustomSpeedPreset
 {
     [JsonPropertyName("name")] public string Name { get; set; } = "";
-    [JsonPropertyName("scan_interval_ms")] public int ScanIntervalMs { get; set; } = 100;
+    [JsonPropertyName("scan_interval_ms")] public int ScanIntervalMs { get; set; } = 50;
     [JsonPropertyName("autoplay_delay_combat_card_ms")] public int AutoplayDelayCombatCardMs { get; set; } = 650;
     [JsonPropertyName("autoplay_delay_combat_end_turn_ms")] public int AutoplayDelayCombatEndTurnMs { get; set; } = 800;
     [JsonPropertyName("autoplay_delay_map_ms")] public int AutoplayDelayMapMs { get; set; } = 1500;
@@ -62,11 +62,11 @@ public sealed class Config
     [JsonPropertyName("server_device")] public string ServerDevice { get; set; } = "auto";
     [JsonPropertyName("server_python")] public string ServerPython { get; set; } = "";
     [JsonPropertyName("language")] public string Language { get; set; } = "auto";
-    [JsonPropertyName("scan_interval_ms")] public int ScanIntervalMs { get; set; } = 100;
+    [JsonPropertyName("scan_interval_ms")] public int ScanIntervalMs { get; set; } = 50;
     [JsonPropertyName("top_n")] public int TopN { get; set; } = 4;
     [JsonPropertyName("top_p")] public float TopP { get; set; } = 1.0f;
     [JsonPropertyName("show_combat_extra_rows")] public bool ShowCombatExtraRows { get; set; } = false;
-    [JsonPropertyName("ui_style_version")] public int UiStyleVersion { get; set; } = 2;
+    [JsonPropertyName("ui_style_version")] public int UiStyleVersion { get; set; } = 3;
 
     // ---- Hotkeys (Godot Key enum names) ----
     [JsonPropertyName("highlight_key")] public string HighlightKey { get; set; } = "F6";
@@ -337,6 +337,7 @@ public sealed class Config
         string raw = File.ReadAllText(path);
         Config loaded = JsonSerializer.Deserialize<Config>(raw) ?? throw new InvalidDataException("empty config " + path);
         bool hadStyleVersion = raw.Contains("\"ui_style_version\"", StringComparison.OrdinalIgnoreCase);
+        bool dirty = false;
         if (!hadStyleVersion || loaded.UiStyleVersion < 2)
         {
             // One-time migration from pre-v2.0.3 verbose defaults (3 colored highlight boxes, 8 HUD rows)
@@ -355,11 +356,23 @@ public sealed class Config
             }
             loaded.ShowMapRoute = true;
             loaded.UiStyleVersion = 2;
-            loaded.ClampTimings();
-            try { loaded.Save(path); } catch { }
-            return loaded;
+            dirty = true;
+        }
+        if (loaded.UiStyleVersion < 3)
+        {
+            // One-time migration to v2.0.4 snappier 50 ms scan interval (preserves custom non-default overrides).
+            if (loaded.ScanIntervalMs == 100)
+            {
+                loaded.ScanIntervalMs = 50;
+            }
+            loaded.UiStyleVersion = 3;
+            dirty = true;
         }
         loaded.ClampTimings();
+        if (dirty)
+        {
+            try { loaded.Save(path); } catch { }
+        }
         return loaded;
     }
 

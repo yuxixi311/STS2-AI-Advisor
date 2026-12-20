@@ -199,14 +199,12 @@ public sealed class AutoPlay
             _pendingSig = 0;
             _menuSeenMs = -1;
             _simpleCardsViewSeenMs = -1;
+            _lastClearedHoverControl = null;
             return;
-        }
-        if (HoverClearMs > 0)
-        {
-            UpdateHoverHygiene(nowMs);
         }
         if (_restarting)
         {
+            _lastClearedHoverControl = null;
             return;
         }
 
@@ -240,6 +238,7 @@ public sealed class AutoPlay
             _pendingSig = 0;
             _menuSeenMs = -1;
             _openedShopInventory = null;
+            _lastClearedHoverControl = null;
             if (!allowAutoRestart || ReferenceEquals(_handledGameOverRun, run))
             {
                 return;
@@ -265,6 +264,7 @@ public sealed class AutoPlay
         {
             _openedShopInventory = null;
             _pendingSig = 0;
+            _lastClearedHoverControl = null;
             NMainMenu? mm = NGame.Instance?.MainMenu;
             bool mainMenuClean = mm != null
                 && GodotObject.IsInstanceValid(mm)
@@ -291,6 +291,23 @@ public sealed class AutoPlay
             return;
         }
         _menuSeenMs = -1;
+
+        bool modalOrCapstoneOpen = NModalContainer.Instance?.OpenModal != null
+            || NCapstoneContainer.Instance?.CurrentCapstoneScreen != null;
+        if (HoverClearMs > 0 && UiHygieneRules.ShouldRunHoverHygiene(
+                inRun: true,
+                isGameOver: false,
+                combatOnly: CombatOnly,
+                inCombat: CombatManager.Instance.IsInProgress,
+                usingControllerNav: Assist.IsUsingControllerNavigation(),
+                modalOrCapstoneOpen: modalOrCapstoneOpen))
+        {
+            UpdateHoverHygiene(nowMs);
+        }
+        else
+        {
+            _lastClearedHoverControl = null;
+        }
 
         if (_openedShopInventory != null && (!TryGetActiveShop(out NMerchantInventory? activeShopInv, out _) || !ReferenceEquals(activeShopInv, _openedShopInventory)))
         {

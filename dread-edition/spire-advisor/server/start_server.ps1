@@ -396,9 +396,19 @@ function Write-DepsSentinel {
 
 function Test-EnvDepsReady {
     param([string]$PyExe, [string]$ReqFile)
-    if (-not (Test-PythonHasDeps -PyExe $PyExe)) { return $false }
     $sentinel = Get-DepsSentinelPath -PyExe $PyExe
+    $envRoot = Split-Path -Parent $sentinel
     $wantHash = Get-RequirementsHash -ReqFile $ReqFile
+    $torchInit = Join-Path $envRoot "Lib\site-packages\torch\__init__.py"
+    # Fast-path: when .deps_ready matches requirements.txt hash and torch is on disk (and caller
+    # did not request full verification), skip spawning a redundant `import torch, numpy` subprocess.
+    if ($env:SPIREADVISOR_VERIFY_DEPS -ne "1" -and (Test-Path -LiteralPath $sentinel) -and (Test-Path -LiteralPath $torchInit)) {
+        try {
+            $gotHash = (Get-Content -LiteralPath $sentinel -Raw -Encoding UTF8).Trim()
+            if ($gotHash -eq $wantHash) { return $true }
+        } catch {}
+    }
+    if (-not (Test-PythonHasDeps -PyExe $PyExe)) { return $false }
     if (Test-Path -LiteralPath $sentinel) {
         try {
             $gotHash = (Get-Content -LiteralPath $sentinel -Raw -Encoding UTF8).Trim()

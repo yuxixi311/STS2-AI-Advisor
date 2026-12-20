@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -832,10 +833,199 @@ public sealed class ManagedServer : IDisposable
         }
     }
 
+    private static string? ComputeFileSha256Hex(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            using FileStream fs = File.OpenRead(path);
+            byte[] hash = SHA256.HashData(fs);
+            return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool HasPosixTorchInstalled(string venvDir)
+    {
+        foreach (string libName in new[] { "lib", "lib64" })
+        {
+            string libDir = Path.Combine(venvDir, libName);
+            if (!Directory.Exists(libDir)) continue;
+            try
+            {
+                foreach (string pyDir in Directory.EnumerateDirectories(libDir, "python*"))
+                {
+                    if (File.Exists(Path.Combine(pyDir, "site-packages", "torch", "__init__.py")))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch { }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Fast-boot lookup: on normal launches (_crashCount == 0 with no explicit custom Python override),
+    /// locates the already-bootstrapped ~/.spireadvisor Python runtime directly so we skip spawning
+    /// PowerShell / /bin/sh and redundant `import torch` verification subprocesses (saves ~3-6s on startup).
+    /// Any crash automatically falls back to start_server.ps1 / start_server.sh with full self-healing.
+    /// </summary>
+    private string? TryFindFastBootPython(string serverDir)
+    {
+        int crashes;
+        lock (_lock)
+        {
+            crashes = _crashCount;
+        }
+        if (crashes > 0) return null;
+        if (!string.IsNullOrWhiteSpace(_cfg.ServerPython)) return null;
+        if (!string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("SPIREADVISOR_PYTHON"))) return null;
+        if (!File.Exists(Path.Combine(serverDir, "advisor_server.py"))) return null;
+
+        try
+        {
+            string userProfile = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(userProfile)) return null;
+
+            if (OperatingSystem.IsWindows())
+            {
+                string home = System.Environment.GetEnvironmentVariable("SPIREADVISOR_HOME") ?? "";
+                if (string.IsNullOrWhiteSpace(home))
+                {
+                    home = Path.Combine(userProfile, ".spireadvisor");
+                }
+                string? wantHash = ComputeFileSha256Hex(Path.Combine(serverDir, "requirements.txt"));
+
+                static bool IsWinEnvReady(string pyExe, string envRoot, string? reqHash)
+                {
+                    if (!File.Exists(pyExe)) return false;
+                    string sentinel = Path.Combine(envRoot, ".deps_ready");
+                    if (!File.Exists(sentinel)) return false;
+                    if (!File.Exists(Path.Combine(envRoot, "Lib", "site-packages", "torch", "__init__.py"))) return false;
+                    if (!string.IsNullOrEmpty(reqHash))
+                    {
+                        try
+                        {
+                            string got = File.ReadAllText(sentinel, Encoding.UTF8).Trim();
+                            if (!string.Equals(got, reqHash, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return false;
+                            }
+                        }
+                        catch
+                        {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+
+                string portableDir = Path.Combine(home, "py311");
+                string portablePy = Path.Combine(portableDir, "python.exe");
+                if (IsWinEnvReady(portablePy, portableDir, wantHash))
+                {
+                    return portablePy;
+                }
+
+                if (!string.Equals(System.Environment.GetEnvironmentVariable("SPIREADVISOR_FORCE_PORTABLE_PYTHON"), "1", StringComparison.Ordinal))
+                {
+                    string venvDir = System.Environment.GetEnvironmentVariable("SPIREADVISOR_VENV") ?? "";
+                    if (string.IsNullOrWhiteSpace(venvDir))
+                    {
+                        venvDir = Path.Combine(home, "venv");
+                    }
+                    string venvPy = Path.Combine(venvDir, "Scripts", "python.exe");
+                    if (IsWinEnvReady(venvPy, venvDir, wantHash))
+                    {
+                        return venvPy;
+                    }
+                }
+            }
+            else
+            {
+                string venvDir = System.Environment.GetEnvironmentVariable("SPIREADVISOR_VENV") ?? "";
+                if (string.IsNullOrWhiteSpace(venvDir))
+                {
+                    venvDir = Path.Combine(userProfile, ".spireadvisor", "venv");
+                }
+                string venvPy = Path.Combine(venvDir, "bin", "python");
+                string sentinel = Path.Combine(venvDir, ".deps_ready");
+                if (File.Exists(venvPy) && File.Exists(sentinel) && HasPosixTorchInstalled(venvDir))
+                {
+                    return venvPy;
+                }
+            }
+        }
+        catch
+        {
+            return null;
+        }
+        return null;
+    }
+
     private ProcessStartInfo? BuildStartInfo(string serverDir, string effectiveModels, IReadOnlyList<string> extraModelsDirs, string vocabDir, int gamePid, int port)
     {
         string dev = string.IsNullOrWhiteSpace(_cfg.ServerDevice) ? "auto" : _cfg.ServerDevice.Trim();
+        string? fastPy = TryFindFastBootPython(serverDir);
+        if (!string.IsNullOrEmpty(fastPy))
+        {
+            string serverPy = Path.Combine(serverDir, "advisor_server.py");
+            ProcessStartInfo fastPsi = new ProcessStartInfo
+            {
+                FileName = fastPy,
+                WorkingDirectory = serverDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            fastPsi.ArgumentList.Add("-X");
+            fastPsi.ArgumentList.Add("utf8");
+            fastPsi.ArgumentList.Add("-u");
+            fastPsi.ArgumentList.Add("-B");
+            fastPsi.ArgumentList.Add(serverPy);
+            fastPsi.ArgumentList.Add("--models-dir");
+            fastPsi.ArgumentList.Add(effectiveModels);
+            foreach (string extraDir in extraModelsDirs)
+            {
+                fastPsi.ArgumentList.Add("--extra-models-dir");
+                fastPsi.ArgumentList.Add(extraDir);
+            }
+            fastPsi.ArgumentList.Add("--vocab-dir");
+            fastPsi.ArgumentList.Add(vocabDir);
+            fastPsi.ArgumentList.Add("--weights");
+            fastPsi.ArgumentList.Add("ema");
+            fastPsi.ArgumentList.Add("--host");
+            fastPsi.ArgumentList.Add(_cfg.ServerHost);
+            fastPsi.ArgumentList.Add("--port");
+            fastPsi.ArgumentList.Add(port.ToString());
+            fastPsi.ArgumentList.Add("--device");
+            fastPsi.ArgumentList.Add(dev);
+            fastPsi.ArgumentList.Add("--rules-mode");
+            fastPsi.ArgumentList.Add("ckpt");
+            fastPsi.ArgumentList.Add("--parent-pid");
+            fastPsi.ArgumentList.Add(gamePid.ToString());
+            fastPsi.ArgumentList.Add("--log");
+            fastPsi.ArgumentList.Add(ServerLogPath);
+            fastPsi.Environment["PYTHONUTF8"] = "1";
+            fastPsi.Environment["PYTHONUNBUFFERED"] = "1";
+            fastPsi.Environment.Remove("SENTRY_GODOT_LIB_PATH");
+            return fastPsi;
+        }
+
         ProcessStartInfo psi;
+        bool forceVerifyDeps;
+        lock (_lock)
+        {
+            forceVerifyDeps = _crashCount > 0;
+        }
         if (OperatingSystem.IsWindows())
         {
             string scriptPath = Path.Combine(serverDir, "start_server.ps1");
@@ -939,6 +1129,10 @@ public sealed class ManagedServer : IDisposable
 
         psi.Environment["PYTHONUTF8"] = "1";
         psi.Environment["PYTHONUNBUFFERED"] = "1";
+        if (forceVerifyDeps)
+        {
+            psi.Environment["SPIREADVISOR_VERIFY_DEPS"] = "1";
+        }
         psi.Environment.Remove("SENTRY_GODOT_LIB_PATH");
         return psi;
     }
@@ -1109,6 +1303,10 @@ public sealed class ManagedServer : IDisposable
                     ["PYTHONUTF8"] = "1",
                     ["PYTHONUNBUFFERED"] = "1",
                 };
+                if (psi.Environment.TryGetValue("SPIREADVISOR_VERIFY_DEPS", out string? verifyDepsVal) && !string.IsNullOrEmpty(verifyDepsVal))
+                {
+                    envOverrides["SPIREADVISOR_VERIFY_DEPS"] = verifyDepsVal;
+                }
                 string[] envRemove = new[] { "SENTRY_GODOT_LIB_PATH" };
                 try
                 {

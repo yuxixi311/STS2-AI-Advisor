@@ -36,6 +36,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Runs;
+using SpireAdvisor.Convenience;
 using SpireAdvisor.Decisions;
 using SpireHost.Driver;
 
@@ -98,23 +99,43 @@ public static class Assist
     }
 
     /// <summary>
+    /// True when the player is currently navigating UI via controller/gamepad directional focus
+    /// (e.g. Steam Deck Game Mode or Xbox/PS controller). Releasing Godot GUI focus in this mode
+    /// makes STS2's NControllerManager immediately snap focus back, causing rapid clicking audio
+    /// and unselectable menus.
+    /// </summary>
+    public static bool IsUsingControllerNavigation()
+    {
+        try
+        {
+            NControllerManager? cm = NControllerManager.Instance;
+            return cm != null && GodotObject.IsInstanceValid(cm) && cm.IsUsingDirectionalNavigation;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Clears lingering hover explanation tooltips (NHoverTipSet) and stale Godot UI focus caused by
     /// programmatic clicks or a stationary mouse parked over an icon/card/relic/button during auto-play.
-    /// Never moves the user's OS cursor.
+    /// Never moves the user's OS cursor, and never steals directional controller focus on Steam Deck / gamepad.
     /// </summary>
     public static Control? DismissStuckHoverTips(bool releaseFocus = true, bool unhoverParkedControl = false, Control? previouslyCleared = null)
     {
         Control? cleared = previouslyCleared;
         try
         {
+            bool usingController = IsUsingControllerNavigation();
             Viewport? vp = NGame.Instance?.GetViewport();
             if (vp != null)
             {
-                if (releaseFocus && vp.GuiGetFocusOwner() != null)
+                if (UiHygieneRules.ShouldReleaseGuiFocus(releaseFocus, usingController) && vp.GuiGetFocusOwner() != null)
                 {
                     vp.GuiReleaseFocus();
                 }
-                if (unhoverParkedControl)
+                if (unhoverParkedControl && !usingController)
                 {
                     Control? hovered = vp.GuiGetHoveredControl();
                     if (hovered != null && GodotObject.IsInstanceValid(hovered) && !ReferenceEquals(hovered, previouslyCleared))
@@ -136,6 +157,10 @@ public static class Assist
                     {
                         cleared = null;
                     }
+                }
+                else if (usingController)
+                {
+                    cleared = null;
                 }
             }
             Node? tipContainer = NGame.Instance?.HoverTipsContainer;

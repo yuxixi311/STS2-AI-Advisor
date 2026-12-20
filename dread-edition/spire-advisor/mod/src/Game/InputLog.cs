@@ -97,6 +97,9 @@ public static class InputLog
         {
             Events.Add(new InputEvent { Verb = verb, Source = source, Target = target, Index = index });
         }
+        // Trigger an immediate next-frame scan so UI highlights & recommendations update without
+        // waiting for the full ScanIntervalMs timer after local player inputs.
+        Entry.Loop?.RequestImmediateScan();
     }
 
     private static void PreEnqueue(GameAction action)

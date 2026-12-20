@@ -17,6 +17,7 @@ import time
 import types
 import typing
 import zipfile
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping, Sequence
@@ -131,8 +132,93 @@ _DREAD_TEXT_RE = re.compile(r"(?<![a-z])dread(?![a-z])|恐惧")
 _CKPT_CHAR_CACHE: dict[tuple[str, int, int], str | None] = {}
 _CKPT_DREAD_CACHE: dict[tuple[str, int, int], bool] = {}
 _CKPT_META_PROBE_CACHE: dict[tuple[str, int, int], tuple[str | None, bool]] = {}
+_VOCAB_OBJ_CACHE: dict[tuple[str, int, int], Vocab] = {}
+_CATALOG_OBJ_CACHE: dict[tuple[str, int, int, int], Catalog] = {}
+_REMOVAL_META_CACHE: dict[tuple[str, int, int], tuple[Any, int]] = {}
+_REMOVAL_RULE_CACHE: dict[tuple[str, int, int, int], RemovalRule] = {}
+_CPU_THREADS_CONFIGURED = False
+_CPU_THREADS_LOCK = threading.Lock()
 _FAILED_CKPT_COOLDOWN_S = 30.0
 _MAX_PKL_PROBE_BYTES = 4 * 1024 * 1024
+
+
+def _configure_cpu_threads_once(device: torch.device) -> None:
+    """Cap PyTorch CPU intra-op threads for optimal batch=1 transformer latency without starving STS2/Godot."""
+    global _CPU_THREADS_CONFIGURED
+    if device.type != "cpu" or _CPU_THREADS_CONFIGURED:
+        return
+    with _CPU_THREADS_LOCK:
+        if _CPU_THREADS_CONFIGURED:
+            return
+        _CPU_THREADS_CONFIGURED = True
+        env_raw = os.environ.get("SPIREADVISOR_CPU_THREADS", "").strip()
+        target: int | None = None
+        if env_raw:
+            try:
+                v = int(env_raw)
+                if v > 0:
+                    target = v
+            except ValueError:
+                pass
+        if target is None:
+            cores = os.cpu_count() or 4
+            target = min(4, max(2, cores // 2))
+        try:
+            cur = torch.get_num_threads()
+            if cur != target:
+                torch.set_num_threads(target)
+                log.info("configured CPU inference threads: %d -> %d", cur, target)
+        except Exception:
+            pass
+
+
+def _torch_load_weights(ckpt_path: Path) -> Any:
+    """Load checkpoint tensors using mmap=True when supported (2-3x faster cold load)."""
+    try:
+        return torch.load(ckpt_path, map_location="cpu", weights_only=True, mmap=True)
+    except TypeError:
+        return torch.load(ckpt_path, map_location="cpu", weights_only=True)
+
+
+def _load_vocab_cached(path: Path) -> Vocab:
+    sig = _file_stat_sig(path)
+    if sig is not None:
+        key = _path_cache_key(path, sig)
+        cached = _VOCAB_OBJ_CACHE.get(key)
+        if cached is not None:
+            return cached
+        v = Vocab.load(path)
+        _VOCAB_OBJ_CACHE[key] = v
+        return v
+    return Vocab.load(path)
+
+
+def _load_catalog_cached(path: Path, vocab: Vocab) -> Catalog:
+    sig = _file_stat_sig(path)
+    if sig is not None:
+        pk = _path_cache_key(path, sig)
+        key = (pk[0], pk[1], pk[2], int(vocab.hash))
+        cached = _CATALOG_OBJ_CACHE.get(key)
+        if cached is not None:
+            return cached
+        c = Catalog.load(path, vocab)
+        _CATALOG_OBJ_CACHE[key] = c
+        return c
+    return Catalog.load(path, vocab)
+
+
+def _load_removal_rule_cached(vocab: Vocab, path: Path) -> RemovalRule:
+    sig = _file_stat_sig(path)
+    if sig is not None:
+        pk = _path_cache_key(path, sig)
+        key = (pk[0], pk[1], pk[2], int(vocab.hash))
+        cached = _REMOVAL_RULE_CACHE.get(key)
+        if cached is not None:
+            return cached
+        r = load_rule(vocab, path)
+        _REMOVAL_RULE_CACHE[key] = r
+        return r
+    return load_rule(vocab, path)
 
 
 def _natural_sort_key(path: Path) -> tuple[Any, ...]:
@@ -735,7 +821,7 @@ def resolve_vocab_and_catalog(
             p = d / "vocab.json"
             if not p.is_file():
                 continue
-            v = Vocab.load(p)
+            v = _load_vocab_cached(p)
             searched.append(f"{p} ({hex32(v.hash)})")
             if v.hash == want_vhash:
                 vocab = v
@@ -773,7 +859,7 @@ def resolve_vocab_and_catalog(
             if not p.is_file():
                 continue
             try:
-                c = Catalog.load(p, vocab)
+                c = _load_catalog_cached(p, vocab)
             except Exception as e:
                 searched_c.append(f"{p} (incompatible: {e})")
                 continue
@@ -825,9 +911,19 @@ def resolve_removal_ratings(
         if key in seen:
             continue
         seen.add(key)
-        table = json.loads(p.read_text(encoding="utf-8"))
-        vh = int(table.get("vocab_hash", 0))
-        ver = table.get("version")
+        sig = _file_stat_sig(p)
+        meta: tuple[Any, int] | None = None
+        if sig is not None:
+            mk = _path_cache_key(p, sig)
+            meta = _REMOVAL_META_CACHE.get(mk)
+            if meta is None:
+                table = json.loads(p.read_text(encoding="utf-8"))
+                meta = (table.get("version"), int(table.get("vocab_hash", 0)))
+                _REMOVAL_META_CACHE[mk] = meta
+        else:
+            table = json.loads(p.read_text(encoding="utf-8"))
+            meta = (table.get("version"), int(table.get("vocab_hash", 0)))
+        ver, vh = meta
         checked.append(f"{p} (v={ver}, hash={hex32(vh)})")
         if ver == REMOVAL_TABLE_VERSION and vh == vocab.hash:
             return p.resolve()
@@ -1219,7 +1315,8 @@ def load_model(
             f"Download pre-trained weights from {WEIGHTS_DOWNLOAD_URL} and place the .pt file in models/."
         )
 
-    ck = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    _configure_cpu_threads_once(device)
+    ck = _torch_load_weights(ckpt_path)
     if not isinstance(ck, Mapping):
         raise ValueError(f"{ckpt_path}: expected a checkpoint mapping, got {type(ck).__name__}")
     extra = ck.get("extra")
@@ -1310,7 +1407,7 @@ def load_model(
     net = net.to(device).eval().requires_grad_(False)
 
     raw_score_box = attach_score_hook(net)
-    removal = load_rule(vocab, removal_path) if removal_path is not None else None
+    removal = _load_removal_rule_cached(vocab, removal_path) if removal_path is not None else None
 
     cfg_dict = ck.get("config")
     if isinstance(cfg_dict, Mapping) and "floors_scale" in cfg_dict:
@@ -1330,6 +1427,12 @@ def load_model(
     ckpt_reset_flags: int | None = None
     if isinstance(raw_ckpt_rf, int) and not isinstance(raw_ckpt_rf, bool) and raw_ckpt_rf > 0:
         ckpt_reset_flags = int(raw_ckpt_rf) & ~int(ResetFlag.HIDDEN)
+
+    extra_copy = dict(extra)
+    counters_version = int(counters["version"])
+    counters_samples = int(counters.get("samples_seen", 0))
+    # Release mmap-backed checkpoint dict immediately so Windows never holds a lingering file lock.
+    del state_dict, ck
 
     accepted = (
         COMPATIBLE_VOCAB_HASHES
@@ -1354,10 +1457,10 @@ def load_model(
         removal=removal,
         tok=tok,
         net=net,
-        version=int(counters["version"]),
-        samples_seen=int(counters.get("samples_seen", 0)),
+        version=counters_version,
+        samples_seen=counters_samples,
         floors_scale=floors_scale,
-        extra=dict(extra),
+        extra=extra_copy,
         accepted_vocab_hashes=accepted,
         raw_score_box=raw_score_box,
         ckpt_reset_flags=ckpt_reset_flags,
@@ -1427,11 +1530,15 @@ class AdvisorEngine:
         extra_models_dirs: Sequence[Path] = (),
         allow_auto_switch: bool | None = None,
         selection_mode: Literal["auto", "manual"] | None = None,
+        last_model_path: Path | None = None,
     ) -> None:
         self.lock = threading.RLock()
         self.device_spec = device
         self.device = resolve_device(device)
         self.vocab_dir = vocab_dir
+        self._last_model_path: Path | None = Path(last_model_path) if last_model_path is not None else None
+        self._model_cache: OrderedDict[tuple[str, int, int, str, str, str], LoadedModel] = OrderedDict()
+        self._map_route_cache: OrderedDict[tuple[Any, ...], list[dict[str, Any]]] = OrderedDict()
         self.models_dir: Path | None = resolve_models_dir(models_dir) if models_dir is not None else None
         self.extra_models_dirs: tuple[Path, ...] = tuple(Path(d) for d in extra_models_dirs if d is not None)
         self.allow_auto_switch = bool(allow_auto_switch if allow_auto_switch is not None else auto_switch_models)
@@ -1466,6 +1573,8 @@ class AdvisorEngine:
         self.model = self._load_model_with_auto_fallback(
             ckpt, weights=weights, rules_mode=rules_mode
         )
+        self._cache_put_model(self.model)
+        self._persist_last_model(self.model.ckpt_path)
         self.selected_model: str = "auto" if self.selection_mode == "auto" else self.model.ckpt_path.name
         init_parent = self.model.ckpt_path.resolve().parent
         search_resolved = [d.resolve() for d in self._search_dirs()]
@@ -1506,6 +1615,9 @@ class AdvisorEngine:
         inst.device_spec = str(model.device)
         inst.device = model.device
         inst.vocab_dir = None
+        inst._last_model_path = None
+        inst._model_cache = OrderedDict()
+        inst._map_route_cache = OrderedDict()
         inst.models_dir = Path(models_dir).resolve() if models_dir is not None else None
         inst.extra_models_dirs = tuple(Path(d).resolve() for d in extra_models_dirs if d is not None)
         inst.allow_auto_switch = bool(allow_auto_switch)
@@ -2049,20 +2161,93 @@ class AdvisorEngine:
                 return loaded
             raise
 
+    def _model_cache_key(
+        self,
+        ckpt_path: Path,
+        *,
+        device: torch.device,
+        weights: str,
+        rules_mode: str,
+    ) -> tuple[str, int, int, str, str, str] | None:
+        sig = _file_stat_sig(ckpt_path)
+        if sig is None:
+            return None
+        pk = _path_cache_key(ckpt_path, sig)
+        return (pk[0], pk[1], pk[2], str(device), str(weights), str(rules_mode))
+
+    def _cache_put_model(self, model: LoadedModel) -> None:
+        max_entries = 2 if model.device.type == "cpu" else 1
+        key = self._model_cache_key(
+            model.ckpt_path,
+            device=model.device,
+            weights=model.weights,
+            rules_mode=model.requested_rules_mode,
+        )
+        if key is None:
+            return
+        self._model_cache[key] = model
+        self._model_cache.move_to_end(key)
+        while len(self._model_cache) > max_entries:
+            self._model_cache.popitem(last=False)
+
+    def _cache_get_model(
+        self,
+        ckpt_path: Path,
+        *,
+        device: torch.device,
+        weights: str,
+        rules_mode: str,
+    ) -> LoadedModel | None:
+        key = self._model_cache_key(
+            ckpt_path, device=device, weights=weights, rules_mode=rules_mode
+        )
+        if key is None:
+            return None
+        hit = self._model_cache.get(key)
+        if hit is not None:
+            self._model_cache.move_to_end(key)
+            hit.raw_score_box[0] = None
+        return hit
+
+    def _persist_last_model(self, ckpt_path: Path) -> None:
+        p = self._last_model_path
+        if p is None:
+            return
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(p.suffix + ".tmp")
+            tmp.write_text(ckpt_path.name + "\n", encoding="utf-8")
+            tmp.replace(p)
+        except OSError:
+            pass
+
     def reload_model(
         self,
         ckpt: str | Path,
         *,
         weights: Literal["ema", "online"] = "ema",
         rules_mode: str | None = None,
+        use_cache: bool = True,
     ) -> dict[str, Any]:
         with self.lock:
             target_res, matched_id = self._resolve_allowed_ckpt(ckpt, allow_stem=False, refresh=False)
             mode = self.model.requested_rules_mode if rules_mode is None else rules_mode
-            new_model = self._load_model_with_auto_fallback(
-                target_res, weights=weights, rules_mode=mode
-            )
+            new_model: LoadedModel | None = None
+            if use_cache:
+                new_model = self._cache_get_model(
+                    target_res, device=self.device, weights=weights, rules_mode=mode
+                )
+            if new_model is None:
+                if self.device.type != "cpu":
+                    self._model_cache.clear()
+                new_model = self._load_model_with_auto_fallback(
+                    target_res, weights=weights, rules_mode=mode
+                )
+                self._cache_put_model(new_model)
+            else:
+                log.info("instant cached model switch -> %s (%s)", new_model.ckpt_path.name, new_model.device)
             self.model = new_model
+            self._persist_last_model(new_model.ckpt_path)
             if self.selection_mode == "manual":
                 self.selected_model = matched_id
             self.ux_guard = UXGuard(self.model.vocab, schema_mod, catalog=self.model.catalog)
@@ -2503,36 +2688,66 @@ class AdvisorEngine:
                 projected_path: list[dict[str, Any]] = []
                 if int(frame.gvals[G.KIND]) == int(Kind.MAP) and actions:
                     best_row = int(actions[0]["row"])
-                    def _score_map_fork(fork_frame: Frame) -> np.ndarray | None:
-                        try:
-                            enc_fork = m.tok.encode_batch([fork_frame], sort=True)
-                            if hist is not None:
-                                h_fork = hist.fork()
-                                enc_fork.history[0] = h_fork.observe(fork_frame)
-                            fork_batch = m.tok.collate_encoded(enc_fork, 0, 1)
-                            m.raw_score_box[0] = None
-                            with torch.inference_mode(), torch.autocast(
-                                m.device.type, dtype=torch.bfloat16, enabled=_bf16_autocast_enabled(m.device)
-                            ):
-                                fork_out = m.net(batch_to(fork_batch, m.device, non_blocking=False))
-                            m.raw_score_box[0] = None
-                            return fork_out["logits"][0, : fork_frame.n_actions].float().cpu().numpy()
-                        except Exception as e:
-                            m.raw_score_box[0] = None
-                            log.warning("map route lookahead skipped (%s: %s)", type(e).__name__, e)
-                            return None
+                    seats_tbl = frame.tables[int(Table.SEATS)]
+                    act_seat = int(frame.gvals[G.ACTING_SEAT])
+                    if act_seat < 0 or act_seat >= len(seats_tbl):
+                        act_seat = 0
+                    cur_hp = int(seats_tbl[act_seat, int(SeatCol.HP)]) if len(seats_tbl) > 0 else 0
+                    cur_gold = int(seats_tbl[act_seat, int(SeatCol.GOLD)]) if len(seats_tbl) > 0 else 0
+                    route_cache_key = (
+                        m.ckpt_path.name,
+                        int(frame.episode_id),
+                        int(frame.gvals[G.ACT_INDEX]),
+                        int(frame.gvals[G.ACT_FLOOR]),
+                        int(frame.gvals[G.CUR_ROW]),
+                        int(frame.gvals[G.CUR_COL]),
+                        best_row,
+                        cur_hp,
+                        cur_gold,
+                        len(frame.tables[int(Table.CARDS)]),
+                        len(frame.tables[int(Table.MAP_NODES)]),
+                        len(frame.tables[int(Table.MAP_EDGES)]),
+                    )
+                    cached_route = self._map_route_cache.get(route_cache_key)
+                    if cached_route is not None:
+                        self._map_route_cache.move_to_end(route_cache_key)
+                        projected_path = cached_route
+                    else:
+                        def _score_map_fork(fork_frame: Frame) -> np.ndarray | None:
+                            try:
+                                enc_fork = m.tok.encode_batch([fork_frame], sort=True)
+                                if hist is not None:
+                                    h_fork = hist.fork()
+                                    enc_fork.history[0] = h_fork.observe(fork_frame)
+                                fork_batch = m.tok.collate_encoded(enc_fork, 0, 1)
+                                m.raw_score_box[0] = None
+                                with torch.inference_mode(), torch.autocast(
+                                    m.device.type, dtype=torch.bfloat16, enabled=_bf16_autocast_enabled(m.device)
+                                ):
+                                    fork_out = m.net(batch_to(fork_batch, m.device, non_blocking=False))
+                                m.raw_score_box[0] = None
+                                return fork_out["logits"][0, : fork_frame.n_actions].float().cpu().numpy()
+                            except Exception as e:
+                                m.raw_score_box[0] = None
+                                log.warning("map route lookahead skipped (%s: %s)", type(e).__name__, e)
+                                return None
 
-                    try:
-                        projected_path = project_map_route(
-                            frame,
-                            best_row,
-                            vocab=m.vocab,
-                            score_fn=_score_map_fork,
-                            max_budget_ms=600.0,
-                        )
-                    except Exception as e:
-                        log.warning("map route projection failed (%s: %s)", type(e).__name__, e)
-                        projected_path = []
+                        try:
+                            route_budget_ms = 260.0 if m.device.type == "cpu" else 400.0
+                            projected_path = project_map_route(
+                                frame,
+                                best_row,
+                                vocab=m.vocab,
+                                score_fn=_score_map_fork,
+                                max_budget_ms=route_budget_ms,
+                            )
+                            self._map_route_cache[route_cache_key] = projected_path
+                            self._map_route_cache.move_to_end(route_cache_key)
+                            while len(self._map_route_cache) > 16:
+                                self._map_route_cache.popitem(last=False)
+                        except Exception as e:
+                            log.warning("map route projection failed (%s: %s)", type(e).__name__, e)
+                            projected_path = []
 
                 resp: dict[str, Any] = {
                     "ok": True,
@@ -2642,6 +2857,7 @@ class AdvisorEngine:
                 header["ckpt"],
                 weights=header.get("weights", "ema"),
                 rules_mode=header.get("rules_mode"),
+                use_cache=False,
             )
         if op == "reset":
             if frame_bytes:

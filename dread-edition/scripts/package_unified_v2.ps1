@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.20.4",
+    [string]$BuildId = "2026.12.20.5",
     [string]$ModelVersion = "v2-std6+dread1-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -57,11 +57,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.3"
+        version       = "2.0.4"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.3：简洁清爽 UI 全面优化（去除高亮框雾面填充与模糊光晕，改回简洁空心线条框；默认仅框选最佳推荐、次选改淡显不抢镜、精简 HUD 列表；新增由 SpireNet 神经网络驱动的整幕地图规划路线连线与预计到达血量），保留全套联机加固与双模 fp16。"
-        summary_en    = "Unified v2.0.3: streamlined UI polish (crisp hollow outline boxes with zero frosted fill/glow, best-only screen frame by default with faint muted runner-ups, sleeker HUD list, and SpireNet neural projected Act map route overlay with arrival HP) plus full co-op hardening and dual-mode fp16."
+        summary_zh    = "统一新底模 v2.0.4：彻底修复 Steam Deck / 手柄在开启自动模式退出主菜单后持续发出「卡拉卡拉」异响且无法选择界面的焦点冲突 Bug（主菜单/结算/暂停/手柄导航期间禁用自动释焦）；同时大幅提速启动加载与对局响应（跳过冗余 Shell 与重复 Torch 检测、mmap 加速权重加载、CPU 线程优化与双模型缓存、预载上次角色、50ms 扫描 + 渐进重连 + 地图路线缓存）。"
+        summary_en    = "Unified v2.0.4: fixed Steam Deck / controller rapid clicking sound & unselectable main menu when AutoPlay stays enabled after exiting a run (never releases GUI focus outside active runs or under directional controller nav); major startup & in-game speedups (direct Python fast-boot skipping redundant torch probes, mmap checkpoint load, CPU thread tuning + 2-model LRU cache, last-character preload, 50ms scan + instant input rescan + progressive reconnect + map route cache)."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{

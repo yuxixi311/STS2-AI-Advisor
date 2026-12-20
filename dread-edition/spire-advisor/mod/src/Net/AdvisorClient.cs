@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
+using SpireAdvisor.Convenience;
 
 namespace SpireAdvisor.Net;
 
@@ -40,6 +41,7 @@ public sealed class AdvisorClient : IDisposable
     private readonly Queue<(long Serial, JsonObject Reply)> _controlReplies = new Queue<(long, JsonObject)>();
     private volatile JsonObject? _hello;
     private int _connectGeneration;
+    private int _reconnectFailures;
     private volatile bool _stop;
     private int _disposed;
 
@@ -104,6 +106,7 @@ public sealed class AdvisorClient : IDisposable
     public void WakeReconnect()
     {
         if (_stop) return;
+        Interlocked.Exchange(ref _reconnectFailures, 0);
         try { _reconnectWake.Set(); } catch (ObjectDisposedException) { }
     }
 
@@ -190,6 +193,7 @@ public sealed class AdvisorClient : IDisposable
                     Hello = hello;
                     Status = "";
                     Connected = true;
+                    Interlocked.Exchange(ref _reconnectFailures, 0);
                     Interlocked.Increment(ref _connectGeneration);
 
                     while (!_stop)
@@ -249,7 +253,8 @@ public sealed class AdvisorClient : IDisposable
                 Connected = false;
                 if (_stop) break;
                 Status = e is OperationCanceledException ? "connection timed out" : e.Message;
-                WaitBackoff(3000);
+                int fails = Interlocked.Increment(ref _reconnectFailures);
+                WaitBackoff(UiHygieneRules.NextReconnectBackoffMs(fails));
             }
             catch (Exception e)
             {
@@ -257,7 +262,8 @@ public sealed class AdvisorClient : IDisposable
                 if (_stop) break;
                 Log.Error("advisor client unexpected error: " + e);
                 Status = e.Message;
-                WaitBackoff(3000);
+                int fails = Interlocked.Increment(ref _reconnectFailures);
+                WaitBackoff(UiHygieneRules.NextReconnectBackoffMs(fails));
             }
         }
         Connected = false;

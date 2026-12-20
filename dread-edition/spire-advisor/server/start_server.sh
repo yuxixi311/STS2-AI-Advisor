@@ -602,53 +602,70 @@ if [ -n "$EXPLICIT_PYTHON" ]; then
 fi
 
 if [ -z "$RUN_PYTHON" ]; then
-    acquire_bootstrap_lock
-
-    if [ -e "$VENV_DIR/bin/python" ] || [ -d "$VENV_DIR" ]; then
-        if ! venv_healthy; then
-            echo "Existing venv at $VENV_DIR is broken or missing ssl/pip; recreating..." >&2
-            rm -rf -- "$VENV_DIR"
-        fi
+    # Fast-path: when the venv was already verified (.deps_ready + torch present) and caller did
+    # not ask for full repair verification, skip spawning 2 extra Python probe subprocesses
+    # (`venv_healthy` + `venv_has_deps` importing torch) — saves ~3-6s on Steam Deck / Linux.
+    FAST_VENV_READY=0
+    if [ "${SPIREADVISOR_VERIFY_DEPS:-0}" != "1" ] && [ -x "$VENV_DIR/bin/python" ] && [ -f "$VENV_DIR/.deps_ready" ]; then
+        for _torch_init in "$VENV_DIR"/lib/python*/site-packages/torch/__init__.py "$VENV_DIR"/lib64/python*/site-packages/torch/__init__.py; do
+            if [ -f "$_torch_init" ]; then
+                FAST_VENV_READY=1
+                break
+            fi
+        done
     fi
 
-    if [ ! -x "$VENV_DIR/bin/python" ]; then
-        VENV_READY=0
-        if PY3=$(find_python3); then
-            if create_venv_with_python "$PY3" && install_reqs; then
-                VENV_READY=1
-            else
+    if [ "$FAST_VENV_READY" = "1" ]; then
+        RUN_PYTHON="$VENV_DIR/bin/python"
+    else
+        acquire_bootstrap_lock
+
+        if [ -e "$VENV_DIR/bin/python" ] || [ -d "$VENV_DIR" ]; then
+            if ! venv_healthy; then
+                echo "Existing venv at $VENV_DIR is broken or missing ssl/pip; recreating..." >&2
                 rm -rf -- "$VENV_DIR"
             fi
         fi
-        if [ "$VENV_READY" = "0" ] && [ -z "$EXPLICIT_PYTHON" ]; then
-            if PY3=$(install_portable_python); then
+
+        if [ ! -x "$VENV_DIR/bin/python" ]; then
+            VENV_READY=0
+            if PY3=$(find_python3); then
                 if create_venv_with_python "$PY3" && install_reqs; then
                     VENV_READY=1
                 else
                     rm -rf -- "$VENV_DIR"
                 fi
-            else
-                echo "[SA_STAGE] NO_PYTHON"
-                echo "Error: Python 3.10-3.13 is required and portable Python setup failed." >&2
-                exit 2
+            fi
+            if [ "$VENV_READY" = "0" ] && [ -z "$EXPLICIT_PYTHON" ]; then
+                if PY3=$(install_portable_python); then
+                    if create_venv_with_python "$PY3" && install_reqs; then
+                        VENV_READY=1
+                    else
+                        rm -rf -- "$VENV_DIR"
+                    fi
+                else
+                    echo "[SA_STAGE] NO_PYTHON"
+                    echo "Error: Python 3.10-3.13 is required and portable Python setup failed." >&2
+                    exit 2
+                fi
+            fi
+            if [ "$VENV_READY" = "0" ]; then
+                echo "[SA_STAGE] INSTALL_FAILED"
+                echo "Error: failed to create Python venv or install torch/numpy." >&2
+                exit 1
+            fi
+        elif ! venv_has_deps; then
+            echo "Existing venv at $VENV_DIR is missing or has corrupted torch/numpy; repairing requirements..." >&2
+            if ! install_reqs; then
+                echo "[SA_STAGE] INSTALL_FAILED"
+                echo "Error: failed to install torch/numpy into $VENV_DIR." >&2
+                exit 1
             fi
         fi
-        if [ "$VENV_READY" = "0" ]; then
-            echo "[SA_STAGE] INSTALL_FAILED"
-            echo "Error: failed to create Python venv or install torch/numpy." >&2
-            exit 1
-        fi
-    elif ! venv_has_deps; then
-        echo "Existing venv at $VENV_DIR is missing or has corrupted torch/numpy; repairing requirements..." >&2
-        if ! install_reqs; then
-            echo "[SA_STAGE] INSTALL_FAILED"
-            echo "Error: failed to install torch/numpy into $VENV_DIR." >&2
-            exit 1
-        fi
-    fi
 
-    RUN_PYTHON="$VENV_DIR/bin/python"
-    release_bootstrap_lock
+        RUN_PYTHON="$VENV_DIR/bin/python"
+        release_bootstrap_lock
+    fi
 fi
 
 echo "[SA_STAGE] STARTING_SERVER"

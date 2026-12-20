@@ -296,11 +296,31 @@ def main(argv: list[str] | None = None) -> int:
     allow_auto_switch = (not explicit_pin) and (not args.no_auto_switch)
     selection_mode = "auto" if allow_auto_switch else "manual"
 
+    last_model_file = (
+        Path(args.log).resolve().parent / "last_model.txt"
+        if args.log
+        else Path.home() / ".spireadvisor" / "last_model.txt"
+    )
+
     candidates: list[Path]
     if args.ckpt is not None:
         candidates = [args.ckpt] if args.ckpt.is_file() else []
     else:
         candidates = candidate_ckpts(models_dir, args.model, extra_models_dirs=extra_models_dirs)
+        # Prefer the player's last active checkpoint first under auto mode to eliminate Floor-1 reload stalls.
+        if not explicit_pin and candidates and last_model_file.is_file():
+            try:
+                last_name = last_model_file.read_text(encoding="utf-8").strip()
+                if last_name:
+                    hit_idx = next(
+                        (i for i, p in enumerate(candidates) if p.name.lower() == last_name.lower()),
+                        -1,
+                    )
+                    if hit_idx > 0:
+                        candidates.insert(0, candidates.pop(hit_idx))
+                        log.info("preloading last played checkpoint: %s", candidates[0].name)
+            except OSError:
+                pass
 
     if not candidates:
         log.error(
@@ -334,6 +354,7 @@ def main(argv: list[str] | None = None) -> int:
                 extra_models_dirs=extra_models_dirs,
                 allow_auto_switch=allow_auto_switch,
                 selection_mode=selection_mode,
+                last_model_path=last_model_file,
             )
             break
         except Exception as e:
