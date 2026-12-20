@@ -420,6 +420,7 @@ public sealed class AdvisorLoop : IDisposable
             }
             double now = _clock.Elapsed.TotalMilliseconds;
             Keys();
+            _gamepadChords.Tick();
             CheckReconnect();
             PollControlReplies();
             PollReply();

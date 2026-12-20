@@ -308,6 +308,16 @@ internal static class ConvenienceTests
         Assert(sheared.IsValid && !sheared.IsOriented && !sheared.HasTilt,
             "HighlightGeometry: non-orthogonal sheared quad safely falls back to AABB");
 
+        // 12. GamepadChordTracker rising-edge & modifier-release semantics
+        var chords = new GamepadChordTracker();
+        Assert(!chords.RisingChord(2, modifierHeld: false, buttonDown: true), "GamepadChordTracker: ignores button without L3 modifier");
+        Assert(chords.RisingChord(2, modifierHeld: true, buttonDown: true), "GamepadChordTracker: fires once on rising edge when L3 + button pressed");
+        Assert(!chords.RisingChord(2, modifierHeld: true, buttonDown: true), "GamepadChordTracker: does not repeat while held");
+        Assert(!chords.RisingChord(2, modifierHeld: true, buttonDown: false), "GamepadChordTracker: resets button latch on release");
+        Assert(chords.RisingChord(2, modifierHeld: true, buttonDown: true), "GamepadChordTracker: fires again on second tap while L3 still held");
+        chords.Reset();
+        Assert(chords.RisingChord(2, modifierHeld: true, buttonDown: true), "GamepadChordTracker: Reset() cleanly clears latches on L3 release");
+
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
     }

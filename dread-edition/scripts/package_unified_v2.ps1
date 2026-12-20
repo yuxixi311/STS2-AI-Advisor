@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.20.6",
+    [string]$BuildId = "2026.12.20.7",
     [string]$ModelVersion = "v2-std6+dread1-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -57,11 +57,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.5"
+        version       = "2.0.6"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.5：底部手牌扇形高亮框现已精准贴合每张牌的实时旋转角度与圆角轮廓（不再使用垂直大长方形），并升级为无雾面双层高对比亮金框（4px 亮金实线 + 锐利黑描边 + 轻柔亮度呼吸），标签沿倾斜牌顶边居中对齐，醒目且不挡牌面；保留 v2.0.4 全套提速与 Steam Deck 主菜单焦点修复。"
-        summary_en    = "Unified v2.0.5: hand card highlight frames now track each fanned card's exact live rotation angle and rounded corners (replacing upright AABB boxes) with a crisper, more visible hollow double-contrast vivid gold outline (4px bright gold + sharp dark contrast rim + subtle pulse, zero fog/fill) and top-edge-aligned badge; includes all v2.0.4 speedups and Steam Deck focus fixes."
+        summary_zh    = "统一新底模 v2.0.6：彻底修复 Steam Deck / Steam Input 模式下 L3 手柄组合键无法生效的问题（原生接入 STS2 SteamControllerInputStrategy + Godot Controller InputMap + 原始手柄三层检测、60Hz 逐帧捕获不漏按；同时支持 L3+十字键 与更顺手的 L3+右摇杆 方向、新增 L3+RT 切详情，并在按住 L3 时屏蔽游戏原热键防误触结束回合/开地图）；保留 v2.0.5 扇形亮金框、v2.0.4 提速与主菜单焦点修复。"
+        summary_en    = "Unified v2.0.6: fixed Steam Deck / Steam Input L3 gamepad chords not firing (reads STS2 SteamControllerInputStrategy + Godot Controller InputMap + raw joypad simultaneously at 60 Hz, supports both L3+D-Pad and L3+Right-Stick directions, adds L3+RT for details, and shields overlapping game hotkeys via NHotkeyManager while L3 is held); includes v2.0.5 tilted hand-fan gold frames and v2.0.4 speedups."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{
