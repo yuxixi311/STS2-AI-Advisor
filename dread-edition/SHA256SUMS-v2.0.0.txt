@@ -1,0 +1,10 @@
+dad9725713e733e67b398e22b5abf1a22c7d6adeea65fe81d8c2427f836d20f0  STS2-AI-Advisor-v2.0.0-ModOnly.zip
+265cba953deff7d13e9e247416ebafd7ec96adc826a69b1bb94c3ea2af46854c  STS2-AI-Advisor-v2.0.0-fp16-Full.zip
+57694e3042544f6123eafb25a009dcd7fc8e26609894985386ab6d72426ccfa7  models/DEFECT-std-v22-s48d12-fp16-ema.pt
+50176f21620885e4d580052bfd6cc98f74e44e6f6ed28d9c1ada9631386f111b  models/IRONCLAD-std-v22-s49r4-fp16-ema.pt
+de013f002ef7c9c82613cd6b84c7425f297b5d2a5c8db2ea1259206acc5ff707  models/REGENT-std-v22-s58r4-fp16-ema.pt
+9cd667392542e0b800af4cac03a8781f46061e49de929efad56f9f5924795211  models/SILENT-std-v22-s59r4-fp16-ema.pt
+72df4b52a484670a2652a8d7b73af0b0ef67ad610d16bda724cef96a3fce02f8  models/FOOL-std-v22-s44fr4-fp16-ema.pt
+4cb69798dc2202a213cfcf67c00feb4ca33d2d2971ac2967fc684f8f29edcd44  models/NECROBINDER-std-v22-s50r4-fp16-ema.pt
+f1744086483b63c21641465ef7bcd7a9162b8b77ffa63ce4f1dbe3c95d498fd6  models/FOOL-dread-v1-r2it0035-fp16-ema.pt
+434d9c298929b85764f90b0c3a551e92e5110eb628d3098d6f8bd83c4eea483b  models/NECROBINDER-dread-v1-r3it0042-fp16-ema.pt

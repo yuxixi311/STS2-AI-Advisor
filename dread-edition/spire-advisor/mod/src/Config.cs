@@ -74,15 +74,26 @@ public sealed class Config
     [JsonPropertyName("assist_key")] public string AssistKey { get; set; } = "F9";
     [JsonPropertyName("autoplay_key")] public string AutoplayKey { get; set; } = "F10";
     [JsonPropertyName("settings_key")] public string SettingsKey { get; set; } = "F11";
+    [JsonPropertyName("speed_down_key")] public string SpeedDownKey { get; set; } = "BracketLeft";
+    [JsonPropertyName("speed_up_key")] public string SpeedUpKey { get; set; } = "BracketRight";
+    [JsonPropertyName("speed_reset_key")] public string SpeedResetKey { get; set; } = "Backspace";
 
     // ---- In-Game Highlight & Single-Step Assist ----
     [JsonPropertyName("highlight_enabled")] public bool HighlightEnabled { get; set; } = true;
     [JsonPropertyName("highlight_top_k")] public int HighlightTopK { get; set; } = 3;
-    [JsonPropertyName("assist_click_enabled")] public bool AssistClickEnabled { get; set; } = false;
+    [JsonPropertyName("assist_click_enabled")] public bool AssistClickEnabled { get; set; } = true;
 
-    // ---- Watchable Auto-Play (ALL OFF by default; press F10 in-game to toggle) ----
+    // ---- Watchable Auto-Play & Combat-Only Autobattle ----
     [JsonPropertyName("autoplay_enabled")] public bool AutoplayEnabled { get; set; } = false;
+    [JsonPropertyName("autoplay_combat_only")] public bool AutoplayCombatOnly { get; set; } = false;
+    [JsonPropertyName("autoplay_reset_speed_1x")] public bool AutoplayResetSpeed1x { get; set; } = true;
     [JsonPropertyName("autoplay_auto_restart")] public bool AutoplayAutoRestart { get; set; } = false;
+
+    // ---- Unified v2 Convenience & Co-op Multiplayer ----
+    [JsonPropertyName("coop_enabled")] public bool CoopEnabled { get; set; } = true;
+    [JsonPropertyName("auto_check_updates")] public bool AutoCheckUpdates { get; set; } = true;
+    [JsonPropertyName("gamepad_chords_enabled")] public bool GamepadChordsEnabled { get; set; } = true;
+    [JsonPropertyName("vfx_cap_enabled")] public bool VfxCapEnabled { get; set; } = true;
     [JsonPropertyName("autoplay_game_mode")] public string AutoplayGameMode { get; set; } = "AUTO";
     [JsonPropertyName("autoplay_character")] public string AutoplayCharacter { get; set; } = "AUTO";
     [JsonPropertyName("autoplay_ascension")] public int AutoplayAscension { get; set; } = -1;
@@ -282,7 +293,13 @@ public sealed class Config
         HighlightTopK = d.HighlightTopK;
         AssistClickEnabled = d.AssistClickEnabled;
         ShowTopbarWinrate = d.ShowTopbarWinrate;
+        AutoplayCombatOnly = d.AutoplayCombatOnly;
+        AutoplayResetSpeed1x = d.AutoplayResetSpeed1x;
         AutoplayAutoRestart = d.AutoplayAutoRestart;
+        CoopEnabled = d.CoopEnabled;
+        AutoCheckUpdates = d.AutoCheckUpdates;
+        GamepadChordsEnabled = d.GamepadChordsEnabled;
+        VfxCapEnabled = d.VfxCapEnabled;
         AutoplayGameMode = d.AutoplayGameMode;
         AutoplayCharacter = d.AutoplayCharacter;
         AutoplayAscension = d.AutoplayAscension;

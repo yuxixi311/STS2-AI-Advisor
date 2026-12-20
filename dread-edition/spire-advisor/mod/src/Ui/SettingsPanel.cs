@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Godot;
 using MegaCrit.Sts2.Core.ControllerInput;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using SpireAdvisor.Convenience;
 using SpireAdvisor.Decisions;
 using SpireAdvisor.Net;
 
@@ -47,6 +48,8 @@ public sealed class SettingsPanel : IDisposable
     private readonly PanelContainer _panel;
     private readonly ScrollContainer _scroll;
     private readonly Label _statusLabel;
+    private readonly Label _updaterLabel;
+    private readonly Label _speedLabel;
     private readonly Label _modelInfoLabel;
     private readonly Label _modelWarnLabel;
     private readonly Label _modelEmptyLabel;
@@ -323,6 +326,16 @@ public sealed class SettingsPanel : IDisposable
             v => { _setAutoplayEnabled(v); Changed?.Invoke(); },
             expand: false);
 
+        AddTogglePill(toggleFlow, zh ? $"仅战斗自动打 (Shift+{cfg.AutoplayKey})" : $"Combat-Only (Shift+{cfg.AutoplayKey})",
+            () => _cfg.AutoplayCombatOnly,
+            v => { _cfg.AutoplayCombatOnly = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
+        AddTogglePill(toggleFlow, zh ? "自动打时关闭倍速 (1x)" : "Reset Speed to 1x on Auto-Play",
+            () => _cfg.AutoplayResetSpeed1x,
+            v => { _cfg.AutoplayResetSpeed1x = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
         AddTogglePill(toggleFlow, zh ? $"画面高亮 ({cfg.HighlightKey})" : $"Highlights ({cfg.HighlightKey})",
             () => _cfg.HighlightEnabled,
             v => { _cfg.HighlightEnabled = v; NotifyChanged(immediateSave: true); },
@@ -331,6 +344,26 @@ public sealed class SettingsPanel : IDisposable
         AddTogglePill(toggleFlow, zh ? $"单步辅助 ({cfg.AssistKey})" : $"Assist ({cfg.AssistKey})",
             () => _cfg.AssistClickEnabled,
             v => { _cfg.AssistClickEnabled = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
+        AddTogglePill(toggleFlow, zh ? "多人联机协同 (2-4P)" : "Co-op Multiplayer (2-4P)",
+            () => _cfg.CoopEnabled,
+            v => { _cfg.CoopEnabled = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
+        AddTogglePill(toggleFlow, zh ? "战斗特效防泄漏保护" : "Combat VFX Cap Guard",
+            () => _cfg.VfxCapEnabled,
+            v => { _cfg.VfxCapEnabled = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
+        AddTogglePill(toggleFlow, zh ? "手柄 / Steam Deck L3 快捷键" : "Gamepad / Deck L3 Chords",
+            () => _cfg.GamepadChordsEnabled,
+            v => { _cfg.GamepadChordsEnabled = v; NotifyChanged(immediateSave: true); },
+            expand: false);
+
+        AddTogglePill(toggleFlow, zh ? "启动自动检查更新" : "Auto-Check Updates",
+            () => _cfg.AutoCheckUpdates,
+            v => { _cfg.AutoCheckUpdates = v; NotifyChanged(immediateSave: true); },
             expand: false);
 
         AddTogglePill(toggleFlow, zh ? "结算后自动开新局" : "Auto-Restart After Run",
@@ -347,6 +380,39 @@ public sealed class SettingsPanel : IDisposable
             () => _cfg.ShowTopbarWinrate,
             v => { _cfg.ShowTopbarWinrate = v; NotifyChanged(immediateSave: true); },
             expand: false);
+
+        // ---- Game Speed & One-Click Self-Updater Controls ----
+        HFlowContainer convRow = new HFlowContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        convRow.AddThemeConstantOverride("h_separation", (int)(6 * _scale));
+        convRow.AddThemeConstantOverride("v_separation", (int)(6 * _scale));
+        body.AddChild(convRow);
+
+        _speedLabel = MakeLabel(convRow, "", 12, accent, bold: true);
+        Button spDown = MakeButton(convRow, "«", 12, new Color(1f, 1f, 1f, 0.06f), new Color(accentDim, 0.60f), Hud.Cream);
+        spDown.Pressed += () => { GameSpeed.Step(-1); RefreshFromConfig(); };
+        Button sp1x = MakeButton(convRow, zh ? "关闭倍速 (1x)" : "Reset 1x", 12, new Color(Hud.Mid, 0.16f), new Color(Hud.Mid, 0.72f), Hud.Mid);
+        sp1x.Pressed += () => { GameSpeed.ResetTo1x(); RefreshFromConfig(); };
+        Button spUp = MakeButton(convRow, "»", 12, new Color(1f, 1f, 1f, 0.06f), new Color(accentDim, 0.60f), Hud.Cream);
+        spUp.Pressed += () => { GameSpeed.Step(1); RefreshFromConfig(); };
+
+        Button checkUpdBtn = MakeButton(convRow, zh ? "⬆ 检查 / 一键更新" : "⬆ Check / Update", 12, new Color(Hud.Good, 0.16f), new Color(Hud.Good, 0.72f), Hud.Good);
+        checkUpdBtn.Pressed += () =>
+        {
+            if (SelfUpdater.Instance.HasUpdateAvailable)
+            {
+                SelfUpdater.Instance.OpenModal();
+            }
+            else
+            {
+                SelfUpdater.Instance.CheckInBackground(manual: true);
+            }
+        };
+        _updaterLabel = MakeLabel(convRow, "", 12, Hud.Muted);
+        _refreshers.Add(() =>
+        {
+            _speedLabel.Text = (zh ? "当前倍速: " : "Speed: ") + SpeedSteps.Label(GameSpeed.Desired);
+            _updaterLabel.Text = SelfUpdater.Instance.ShortStatus;
+        });
 
         if (_server != null)
         {

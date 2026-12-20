@@ -47,7 +47,7 @@ public enum ManagedServerState
 /// </summary>
 public sealed class ManagedServer : IDisposable
 {
-    public const string WeightsReleaseUrl = "https://github.com/YuuLuo/spirenet/releases";
+    public const string WeightsReleaseUrl = "https://github.com/yuxixi311/STS2-AI-Advisor/releases";
     public const string PythonDownloadUrl = "https://www.python.org/downloads/";
 
     private const int JobObjectExtendedLimitInformation = 9;

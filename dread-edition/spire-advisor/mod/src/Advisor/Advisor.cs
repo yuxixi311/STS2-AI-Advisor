@@ -5,8 +5,10 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Godot;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
+using SpireAdvisor.Convenience;
 using SpireAdvisor.Decisions;
 using SpireAdvisor.Game;
 using SpireAdvisor.Net;
@@ -35,8 +37,15 @@ public sealed class AdvisorLoop : IDisposable
     private Highlighter _marks = null!;
     private bool _pendingUiRebuild;
     private readonly AutoPlay _autoPlay;
+    private readonly VfxCap _vfxCap;
+    private readonly GamepadChords _gamepadChords;
+    private readonly Action<double> _onSpeedChanged;
+    private readonly Action _onUpdaterChanged;
     private readonly Key _highlightKey, _toggleKey, _detailKey, _assistKey, _autoplayKey, _settingsKey;
+    private readonly Key _speedDownKey, _speedUpKey, _speedResetKey;
     private bool _highlightDown, _toggleDown, _detailDown, _assistDown, _autoplayDown, _settingsDown;
+    private bool _speedDownDown, _speedUpDown, _speedResetDown;
+    private double _coopBusySinceMs = -1.0;
     private int _seenConnectGen = -1;
     private string _liveModelName = "";
     private string _liveModelFile = "";
@@ -142,7 +151,37 @@ public sealed class AdvisorLoop : IDisposable
         _assistKey = ParseKeyOrDefault(cfg.AssistKey, Key.F9);
         _autoplayKey = ParseKeyOrDefault(cfg.AutoplayKey, Key.F10);
         _settingsKey = ParseKeyOrDefault(cfg.SettingsKey, Key.F11);
+        _speedDownKey = ParseKeyOrDefault(cfg.SpeedDownKey, Key.Bracketleft);
+        _speedUpKey = ParseKeyOrDefault(cfg.SpeedUpKey, Key.Bracketright);
+        _speedResetKey = ParseKeyOrDefault(cfg.SpeedResetKey, Key.Backspace);
         _topBarWinRate = new TopBarWinRate(cfg.ShowTopbarWinrate);
+        _vfxCap = new VfxCap(root, cfg.VfxCapEnabled);
+        _gamepadChords = new GamepadChords(
+            root,
+            cfg.GamepadChordsEnabled,
+            onAssistOnce: () => { if (_cfg.AssistClickEnabled) AssistTop(); },
+            onToggleAutoplay: () => SetAutoPlayMode(!(_autoPlay.Enabled && !_autoPlay.CombatOnly), combatOnly: false, source: "gamepad"),
+            onToggleAutobattle: () => SetAutoPlayMode(!(_autoPlay.Enabled && _autoPlay.CombatOnly), combatOnly: true, source: "gamepad"),
+            onToggleHud: () => { _hud.Toggle(); Render(); },
+            onToggleDetails: () => { _hud.ToggleDetail(); Render(); },
+            onSpeedDown: () => GameSpeed.Step(-1),
+            onSpeedUp: () => GameSpeed.Step(1),
+            onSpeedReset: () => GameSpeed.ResetTo1x(),
+            onToggleFold: () => _hud.SetCollapsed(!_hud.Collapsed, notify: true),
+            onToggleSettings: () => _settings.Toggle());
+        _onSpeedChanged = scale =>
+        {
+            _hud?.SetSpeedState(scale);
+            _settings?.RefreshFromConfig();
+            UpdateHeaderModel();
+        };
+        _onUpdaterChanged = () =>
+        {
+            _hud?.SetUpdateBanner(SelfUpdater.Instance.HasUpdateAvailable ? SelfUpdater.Instance.ShortStatus : null);
+            _settings?.RefreshFromConfig();
+        };
+        GameSpeed.Changed += _onSpeedChanged;
+        SelfUpdater.Instance.StateChanged += _onUpdaterChanged;
         _autoPlay.OnAutoPaused = msg =>
         {
             _autoPlayWarning = msg;
@@ -177,29 +216,18 @@ public sealed class AdvisorLoop : IDisposable
             _configPath,
             _cfg.HudScale,
             () => _autoPlay.Enabled,
-            en =>
-            {
-                if (_autoPlay.Enabled != en)
-                {
-                    _autoPlay.Enabled = en;
-                    _autoPlay.ResetPending();
-                    _autoPlayWarning = "";
-                    _autoPlayMismatchPaused = en && IsSevereCharacterMismatch();
-                    RefreshBackgroundGuard();
-                    Log.Info("settings auto-play -> " + (en ? "ON" : "OFF") + (_autoPlayMismatchPaused ? " (paused: mismatch)" : ""));
-                    UpdateHeaderModel();
-                    UpdateMismatchWarning();
-                    ConnectionStatus(null);
-                }
-            },
+            en => SetAutoPlayMode(en, _cfg.AutoplayCombatOnly, source: "settings"),
             _server,
             initialPosition: settingsPos);
         _settings.Changed = () =>
         {
             _autoPlay.ApplyConfig(_cfg);
+            _vfxCap.Enabled = _cfg.VfxCapEnabled;
+            _gamepadChords.Enabled = _cfg.GamepadChordsEnabled;
             _marks.Enabled = _cfg.HighlightEnabled;
             _topBarWinRate.Enabled = _cfg.ShowTopbarWinrate;
-            _topBarWinRate.Sync(IsInSoloRun());
+            _topBarWinRate.Sync(IsInActiveRun());
+            _hud.SetAutoplayButtons(_autoPlay.Enabled, _autoPlay.CombatOnly);
             _lastMarked = -1;
             RefreshBackgroundGuard();
             Render();
@@ -214,6 +242,15 @@ public sealed class AdvisorLoop : IDisposable
         _settings.RefreshModelsRequested = () => RequestListModels(refresh: true);
         _hud.OpenSettings = () => _settings.Toggle();
         _hud.DetailToggled = () => Render();
+        _hud.SpeedDownClicked = () => GameSpeed.Step(-1);
+        _hud.SpeedUpClicked = () => GameSpeed.Step(1);
+        _hud.SpeedResetClicked = () => GameSpeed.ResetTo1x();
+        _hud.AutobattleToggleClicked = () => SetAutoPlayMode(!(_autoPlay.Enabled && _autoPlay.CombatOnly), combatOnly: true, source: "hud");
+        _hud.AutoplayToggleClicked = () => SetAutoPlayMode(!(_autoPlay.Enabled && !_autoPlay.CombatOnly), combatOnly: false, source: "hud");
+        _hud.UpdateBannerClicked = () => SelfUpdater.Instance.OpenModal();
+        _hud.SetSpeedState(GameSpeed.Desired);
+        _hud.SetAutoplayButtons(_autoPlay.Enabled, _autoPlay.CombatOnly);
+        _hud.SetUpdateBanner(SelfUpdater.Instance.HasUpdateAvailable ? SelfUpdater.Instance.ShortStatus : null);
         _hud.CollapsedChanged = collapsed =>
         {
             _cfg.HudCollapsed = collapsed;
@@ -261,14 +298,14 @@ public sealed class AdvisorLoop : IDisposable
             _contextLine = ContextLine(AskDecision, LastScan);
         }
         _lastMarked = -1;
-        _topBarWinRate.Sync(IsInSoloRun());
+        _topBarWinRate.Sync(IsInActiveRun());
         UpdateHeaderModel();
         UpdateMismatchWarning();
         if (_shownState is ScanState.NoRun or ScanState.Multiplayer)
         {
             if (_shownState == ScanState.Multiplayer)
             {
-                _hud.SetStatus(Labels.Chinese ? "多人对局：暂不支持" : "multiplayer run: not supported");
+                _hud.SetStatus(Labels.Chinese ? "多人联机协同已关闭（可在设置 F11 中开启）" : "co-op advisor disabled (enable in F11 Settings)");
             }
             else if (!_client.Connected)
             {
@@ -290,6 +327,10 @@ public sealed class AdvisorLoop : IDisposable
 
     public void Dispose()
     {
+        GameSpeed.Changed -= _onSpeedChanged;
+        SelfUpdater.Instance.StateChanged -= _onUpdaterChanged;
+        try { _gamepadChords.Dispose(); } catch { }
+        try { _vfxCap.Dispose(); } catch { }
         try { _settings.Dispose(); } catch { }
         try { _hud.Dispose(); } catch { }
         try { _marks.Dispose(); } catch { }
@@ -297,7 +338,41 @@ public sealed class AdvisorLoop : IDisposable
         try { _client.Dispose(); } catch { }
     }
 
-    private bool IsInSoloRun()
+    private void SetAutoPlayMode(bool enabled, bool combatOnly, string source)
+    {
+        bool changed = _autoPlay.Enabled != enabled || _autoPlay.CombatOnly != combatOnly;
+        _autoPlay.Enabled = enabled;
+        _autoPlay.CombatOnly = combatOnly;
+        if (_cfg.AutoplayCombatOnly != combatOnly)
+        {
+            _cfg.AutoplayCombatOnly = combatOnly;
+            try { _cfg.Save(_configPath); } catch { }
+        }
+        _autoPlay.ResetPending();
+        _autoPlayWarning = "";
+        if (enabled && _cfg.AutoplayResetSpeed1x && GameSpeed.IsSpeedupActive)
+        {
+            GameSpeed.ResetTo1x(showVfx: true);
+            _autoPlayWarning = Labels.Chinese
+                ? "ℹ 已自动关闭倍速并恢复 1x（防止高速连点错位，可在 F11 设置关闭此项）"
+                : "ℹ Speed auto-reset to 1x for reliable Auto-Play (toggle in F11 Settings)";
+        }
+        _autoPlayMismatchPaused = enabled && IsSevereCharacterMismatch();
+        RefreshBackgroundGuard();
+        if (changed)
+        {
+            string modeName = !enabled ? "OFF" : (combatOnly ? "COMBAT-ONLY" : "FULL");
+            Log.Info($"{source} auto-play -> {modeName}" + (_autoPlayMismatchPaused ? " (paused: mismatch)" : ""));
+        }
+        _hud.SetAutoplayButtons(_autoPlay.Enabled, _autoPlay.CombatOnly);
+        _settings.RefreshFromConfig();
+        UpdateHeaderModel();
+        UpdateMismatchWarning();
+        ConnectionStatus(null);
+        Render();
+    }
+
+    private bool IsInActiveRun()
     {
         RunManager? rm = RunManager.Instance;
         if (rm == null || !rm.IsInProgress)
@@ -305,7 +380,7 @@ public sealed class AdvisorLoop : IDisposable
             return false;
         }
         RunState? state = rm.DebugOnlyGetState();
-        return state != null && state.Players.Count == 1;
+        return state != null && state.Players.Count >= 1 && (state.Players.Count == 1 || _cfg.CoopEnabled);
     }
 
     private void RefreshBackgroundGuard()
@@ -345,7 +420,7 @@ public sealed class AdvisorLoop : IDisposable
                 _runPwin = null;
                 _topBarWinRate.SetWinRate(null);
             }
-            _topBarWinRate.Sync(IsInSoloRun());
+            _topBarWinRate.Sync(IsInActiveRun());
             if (now >= _nextScan)
             {
                 _nextScan = now + _cfg.ScanIntervalMs;
@@ -496,9 +571,10 @@ public sealed class AdvisorLoop : IDisposable
         try
         {
             RunState? run = RunManager.Instance?.DebugOnlyGetState();
-            if (run != null && run.Players.Count == 1 && run.Players[0]?.Character?.Id != null)
+            Player? me = CoopContext.ResolveLocalPlayer(run, out _);
+            if (run != null && me?.Character?.Id != null)
             {
-                return Labels.NormalizeCharacterId(run.Players[0].Character.Id.Entry);
+                return Labels.NormalizeCharacterId(me.Character.Id.Entry);
             }
         }
         catch { }
@@ -519,7 +595,7 @@ public sealed class AdvisorLoop : IDisposable
                 return GameMode.None;
             }
             RunState? run = rm.DebugOnlyGetState();
-            if (run != null && run.Players.Count == 1)
+            if (run != null && run.Players.Count >= 1 && (run.Players.Count == 1 || _cfg.CoopEnabled))
             {
                 return run.GameMode;
             }
@@ -935,6 +1011,10 @@ public sealed class AdvisorLoop : IDisposable
         bool a = Input.IsKeyPressed(_assistKey);
         bool ap = Input.IsKeyPressed(_autoplayKey);
         bool st = Input.IsKeyPressed(_settingsKey);
+        bool sd = Input.IsKeyPressed(_speedDownKey);
+        bool su = Input.IsKeyPressed(_speedUpKey);
+        bool sr = Input.IsKeyPressed(_speedResetKey);
+        bool shiftHeld = Input.IsKeyPressed(Key.Shift);
 
         if (h && !_highlightDown)
         {
@@ -961,19 +1041,26 @@ public sealed class AdvisorLoop : IDisposable
         }
         if (ap && !_autoplayDown)
         {
-            _autoPlay.Enabled = !_autoPlay.Enabled;
-            _autoPlay.ResetPending();
-            _autoPlayWarning = "";
-            _autoPlayMismatchPaused = _autoPlay.Enabled && IsSevereCharacterMismatch();
-            RefreshBackgroundGuard();
-            Log.Info("hotkey auto-play -> " + (_autoPlay.Enabled ? "ON" : "OFF") + (_autoPlayMismatchPaused ? " (paused: mismatch)" : ""));
-            _settings.RefreshFromConfig();
-            ConnectionStatus(null);
-            Render();
+            if (shiftHeld)
+            {
+                bool nextCombatOnly = !(_autoPlay.Enabled && _autoPlay.CombatOnly);
+                SetAutoPlayMode(nextCombatOnly, combatOnly: true, source: "hotkey-shift");
+            }
+            else
+            {
+                bool nextFull = !(_autoPlay.Enabled && !_autoPlay.CombatOnly);
+                SetAutoPlayMode(nextFull, combatOnly: false, source: "hotkey");
+            }
         }
         if (st && !_settingsDown)
         {
             _settings.Toggle();
+        }
+        if (!_settings.Visible)
+        {
+            if (sd && !_speedDownDown) GameSpeed.Step(-1);
+            if (su && !_speedUpDown) GameSpeed.Step(1);
+            if (sr && !_speedResetDown && GameSpeed.IsSpeedupActive) GameSpeed.ResetTo1x();
         }
 
         _highlightDown = h;
@@ -982,6 +1069,9 @@ public sealed class AdvisorLoop : IDisposable
         _assistDown = a;
         _autoplayDown = ap;
         _settingsDown = st;
+        _speedDownDown = sd;
+        _speedUpDown = su;
+        _speedResetDown = sr;
     }
 
     /// <summary>Applies the recommended action of the current decision (only when assist_click_enabled is true).</summary>
@@ -1047,11 +1137,12 @@ public sealed class AdvisorLoop : IDisposable
         LastScan = r;
         if (r.State is ScanState.NoRun or ScanState.Multiplayer)
         {
+            _coopBusySinceMs = -1.0;
             ResetRunState();
             _shownState = r.State;
             if (r.State == ScanState.Multiplayer)
             {
-                _hud.SetStatus(Labels.Chinese ? "多人对局：暂不支持" : "multiplayer run: not supported");
+                _hud.SetStatus(Labels.Chinese ? "多人联机协同已关闭（可在设置 F11 中开启）" : "co-op advisor disabled (enable in F11 Settings)");
                 _hud.SetQuickActions(null);
             }
             else if (!_client.Connected)
@@ -1075,12 +1166,26 @@ public sealed class AdvisorLoop : IDisposable
         if (r.State == ScanState.Busy)
         {
             AskDecision = null;
-            _marks.Clear();
-            _lastMarked = -1;
+            RunState? busyRun = RunManager.Instance?.DebugOnlyGetState();
+            bool isCoop = CoopContext.IsMultiplayer(busyRun);
+            if (_coopBusySinceMs < 0.0)
+            {
+                _coopBusySinceMs = nowMs;
+            }
+            bool preserveStanding = CoopContext.ShouldPreserveStandingInCoop(
+                isCoop,
+                hasStandingAdvice: _shownState == ScanState.Ask && _reply != null,
+                busyElapsedMs: nowMs - _coopBusySinceMs);
+            if (!preserveStanding)
+            {
+                _marks.Clear();
+                _lastMarked = -1;
+            }
             ConnectionStatus(Labels.Chinese ? "等待中 · " + BusyText(r.Note) : "waiting · " + r.Note);
             UpdateMismatchWarning();
             return;
         }
+        _coopBusySinceMs = -1.0;
         Decision d = r.Decision;
         int episode = _scanner.Episode;
         if (episode != _lastEpisode)
@@ -1594,7 +1699,20 @@ public sealed class AdvisorLoop : IDisposable
             ? ""
             : _autoPlayMismatchPaused
                 ? (Labels.Chinese ? " · 自动暂停(不匹配)" : " · AUTO PAUSED")
-                : (Labels.Chinese ? " · 自动运行" : " · AUTO");
+                : _autoPlay.CombatOnly
+                    ? (Labels.Chinese ? " · 仅战自动" : " · FIGHT AUTO")
+                    : (Labels.Chinese ? " · 自动运行" : " · AUTO");
+        string coopTag = "";
+        try
+        {
+            RunState? run = RunManager.Instance?.DebugOnlyGetState();
+            if (CoopContext.IsMultiplayer(run))
+            {
+                CoopContext.ResolveLocalPlayer(run, out int seatIdx);
+                coopTag = Labels.Chinese ? $" · [联机 {run!.Players.Count}P·座位{seatIdx + 1}]" : $" · [Co-op {run!.Players.Count}P·P{seatIdx + 1}]";
+            }
+        }
+        catch { }
         string proto = _client.Connected ? CurrentProtocolTag() : "";
         string portNote = _server != null && _cfg.AutoManageServer && _server.EffectivePort != _cfg.ServerPort
             ? $" · :{_server.EffectivePort}"
@@ -1603,13 +1721,11 @@ public sealed class AdvisorLoop : IDisposable
         {
             string formatted = Labels.FormatModelVersion(modelLabel, modelVer, proto);
             string fullTooltip = Labels.FormatModelVersion(string.IsNullOrEmpty(_liveModelFile) ? modelLabel : _liveModelFile, modelVer, proto);
-            _hud.SetModel(modePrefix + formatted + autoBadge + portNote, fullTooltip);
+            _hud.SetModel(modePrefix + formatted + coopTag + autoBadge + portNote, fullTooltip);
         }
-        else if (_autoPlay.Enabled)
+        else if (_autoPlay.Enabled || !string.IsNullOrEmpty(coopTag))
         {
-            string txt = _autoPlayMismatchPaused
-                ? (Labels.Chinese ? "自动暂停(不匹配)" : "AUTO PAUSED")
-                : (Labels.Chinese ? "自动运行" : "AUTO");
+            string txt = (coopTag + autoBadge).TrimStart(' ', '·');
             _hud.SetModel(txt + portNote, txt + portNote);
         }
         else
@@ -1791,7 +1907,8 @@ public sealed class AdvisorLoop : IDisposable
         string floor = run == null ? "" : (zh ? $" · 第{run.CurrentActIndex + 1}幕 {run.TotalFloor}层" : $" · act {run.CurrentActIndex + 1} floor {run.TotalFloor}");
         if (d.Context is CombatContext cc && cc.State != null)
         {
-            var pcs = run?.Players[0].PlayerCombatState;
+            Player? acting = run != null && d.ActingSeat >= 0 && d.ActingSeat < run.Players.Count ? run.Players[d.ActingSeat] : run?.Players[0];
+            var pcs = acting?.PlayerCombatState;
             return floor + (zh ? $" · 回合 {cc.State.RoundNumber}" : $" · turn {cc.State.RoundNumber}") + (pcs != null ? (zh ? $" · 能量 {pcs.Energy}" : $" · energy {pcs.Energy}") : "");
         }
         if (d.Context is CardSelectContext sc)

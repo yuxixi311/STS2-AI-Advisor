@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Models;
 using SpireAdvisor.Game;
 using SpireHost.Driver;
@@ -204,9 +205,28 @@ public sealed class FrameSource
             Encoder.Options.KnownDrawPositions = false;
             d.Episode?.DrawKnowledge.Clear();
         }
-        using (PreviewCloneGuard.Enter(d))
+        int nSeats = d.Episode?.Run?.Players.Count ?? 1;
+        if (nSeats > 1)
         {
-            Encoder.EncodeDecision(d, episodeId, stepId, autoSteps);
+            Encoder.Options.ViewMode = 1; // SEAT view: never reads remote private hands/draw piles or alters other seats
+            Encoder.Options.ViewSeat = Math.Clamp(d.ActingSeat, 0, nSeats - 1);
+        }
+        else
+        {
+            Encoder.Options.ViewMode = 0;
+            Encoder.Options.ViewSeat = -1;
+        }
+        ulong? savedNetId = LocalContext.NetId;
+        try
+        {
+            using (PreviewCloneGuard.Enter(d))
+            {
+                Encoder.EncodeDecision(d, episodeId, stepId, autoSteps);
+            }
+        }
+        finally
+        {
+            LocalContext.NetId = savedNetId;
         }
         return Encoder.Payload.ToArray();
     }

@@ -9,6 +9,7 @@ using MegaCrit.Sts2.Core.Localization.Fonts;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Nodes;
 using SpireAdvisor.Advisor;
+using SpireAdvisor.Convenience;
 using SpireAdvisor.Decisions;
 using SpireAdvisor.Game;
 using SpireAdvisor.Net;
@@ -25,7 +26,7 @@ namespace SpireAdvisor;
 [ModInitializer("Init")]
 public static class Entry
 {
-    public const string Version = "1.9.0";
+    public const string Version = "2.0.0";
 
     public static bool IsBetaVersion =>
         Version.Contains("beta", StringComparison.OrdinalIgnoreCase)
@@ -83,6 +84,7 @@ public static class Entry
             TryInstallPatch("DrawKnowledgeTracker", () => DrawKnowledgeTracker.Install(h));
             TryInstallPatch("InputLog", () => InputLog.Install(h));
             TryInstallPatch("BackgroundGuard", () => BackgroundGuard.Install(h));
+            TryInstallPatch("GameSpeed", () => GameSpeed.Install(h));
             string drawStatus = DrawKnowledgeTracker.IsFullyInstalled
                 ? $"{DrawKnowledgeTracker.PatchCount} draw knowledge"
                 : $"0/{DrawKnowledgeTracker.ExpectedPatchCount} draw knowledge (DISABLED - KnownDrawPositions masked off)";
@@ -164,7 +166,11 @@ public static class Entry
             Loop.Assist = Assist.Apply;
             tree.Root.TreeExiting += Shutdown;
             tree.Connect(SceneTree.SignalName.ProcessFrame, Callable.From(Loop.OnFrame));
-            Log.Info("advisor started");
+            if (Config.AutoCheckUpdates)
+            {
+                SelfUpdater.Instance.CheckInBackground(manual: false);
+            }
+            Log.Info($"advisor v{Version} started (coop={Config.CoopEnabled}, assist={Config.AssistClickEnabled}, vfxCap={Config.VfxCapEnabled}, gamepad={Config.GamepadChordsEnabled})");
         }
         catch (Exception e)
         {

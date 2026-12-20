@@ -36,8 +36,17 @@ public struct UiTarget
 {
     public Control Node;
 
-    /// <summary>0 = what you click (card, button, map node), 1 = the target of a card / potion.</summary>
+    /// <summary>0 = what you click (card, button, map node), 1 = the target of a card / potion, 2 = auxiliary tool switch.</summary>
     public int Role;
+
+    /// <summary>Optional multi-node footprint (e.g. Crystal Sphere 3x3 Big tool bounding box across neighbor cells).</summary>
+    public Control[]? GroupNodes;
+
+    /// <summary>Optional custom frame &amp; badge highlight color (e.g. Cyan for Crystal 1x1 Small vs Gold for 3x3 Big).</summary>
+    public Color? CustomColor;
+
+    /// <summary>Optional badge prefix/label override (e.g. "3x3" or "1x1" for Crystal Sphere).</summary>
+    public string? BadgeTag;
 }
 
 /// <summary>
@@ -176,11 +185,55 @@ public static class UiLocator
             case DecisionKind.Crystal when topValid && top is NCrystalSphereScreen cs:
             {
                 CrystalSphereCell cell = (CrystalSphereCell)a.Source.Object!;
-                Add(into, Assist.FindAll<NCrystalSphereCell>(cs).FirstOrDefault(c => GodotObject.IsInstanceValid(c) && ReferenceEquals(c.Entity, cell)), 0);
                 CrystalSphereMinigame.CrystalSphereToolType tool = (CrystalSphereMinigame.CrystalSphereToolType)a.Aux;
+                bool isBig = tool == CrystalSphereMinigame.CrystalSphereToolType.Big;
+                List<NCrystalSphereCell> allCells = Assist.FindAll<NCrystalSphereCell>(cs);
+                NCrystalSphereCell? center = allCells.FirstOrDefault(c => GodotObject.IsInstanceValid(c) && ReferenceEquals(c.Entity, cell));
+                if (center != null)
+                {
+                    Control[]? group = null;
+                    if (isBig)
+                    {
+                        List<Control> footprint = new List<Control>(9);
+                        for (int i = 0; i < allCells.Count; i++)
+                        {
+                            NCrystalSphereCell nc = allCells[i];
+                            if (GodotObject.IsInstanceValid(nc) && nc.Entity != null
+                                && Math.Abs(nc.Entity.X - cell.X) <= 1
+                                && Math.Abs(nc.Entity.Y - cell.Y) <= 1)
+                            {
+                                footprint.Add(nc);
+                            }
+                        }
+                        if (footprint.Count > 1)
+                        {
+                            group = footprint.ToArray();
+                        }
+                    }
+                    bool zh = Labels.Chinese;
+                    into.Add(new UiTarget
+                    {
+                        Node = center,
+                        Role = 0,
+                        GroupNodes = group,
+                        CustomColor = isBig ? Hud.Gold : new Color(0.28f, 0.88f, 0.96f),
+                        BadgeTag = isBig ? (zh ? "3×3大框 " : "3x3 ") : (zh ? "1×1小框 " : "1x1 "),
+                    });
+                }
                 if (cs._entity.CrystalSphereTool != tool)
                 {
-                    Add(into, tool == CrystalSphereMinigame.CrystalSphereToolType.Big ? cs._bigDivinationButton : cs._smallDivinationButton, 0);
+                    Control? toolBtn = isBig ? cs._bigDivinationButton : cs._smallDivinationButton;
+                    if (toolBtn != null && GodotObject.IsInstanceValid(toolBtn))
+                    {
+                        bool zh = Labels.Chinese;
+                        into.Add(new UiTarget
+                        {
+                            Node = toolBtn,
+                            Role = 2,
+                            CustomColor = isBig ? Hud.Gold : new Color(0.28f, 0.88f, 0.96f),
+                            BadgeTag = isBig ? (zh ? "切3×3大框" : "Use 3x3") : (zh ? "切1×1小框" : "Use 1x1"),
+                        });
+                    }
                 }
                 return;
             }
@@ -382,6 +435,7 @@ public sealed class Highlighter
         public StyleBoxFlat Style = null!;
         public Label Badge = null!;
         public Control? Node;
+        public Control[]? GroupNodes;
         public int Rank;
         public int Role;
         public bool BadgeOnly;
@@ -437,6 +491,7 @@ public sealed class Highlighter
         for (int i = 0; i < _used; i++)
         {
             _marks[i].Node = null;
+            _marks[i].GroupNodes = null;
             _marks[i].Frame.Visible = false;
             _marks[i].Badge.Visible = false;
         }
@@ -460,9 +515,9 @@ public sealed class Highlighter
             UiLocator.Find(kind, act, selKind, picked, selection, _tmp);
             foreach (UiTarget t in _tmp)
             {
-                if (rank > 0 && t.Role == 1)
+                if (rank > 0 && t.Role != 0)
                 {
-                    continue; // only the recommended card's target is framed
+                    continue; // only the recommended action's target or tool switch is framed
                 }
                 if (!taken.Add(t.Node))
                 {
@@ -472,20 +527,31 @@ public sealed class Highlighter
                 // overlapping hand cards: only the recommended one gets a frame, the others just their badge
                 m.BadgeOnly = rank > 0 && act.Verb == Verb.PlayCard && t.Role == 0;
                 m.Node = t.Node;
+                m.GroupNodes = t.GroupNodes;
                 m.Rank = rank;
                 m.Role = t.Role;
                 string pct = (ranked[rank].prob * 100).ToString(ranked[rank].prob >= 0.995 ? "0" : "0.0") + "%";
+                string tag = t.BadgeTag ?? "";
                 m.Badge.Text = t.Role == 1
                     ? (zh ? "目标" : "target")
-                    : rank == 0 ? (auto ? (zh ? "自动 " : "auto ") : (zh ? "推荐 " : "best ")) + pct : (rank + 1) + "  " + pct;
-                Color c = rank == 0 ? Hud.Gold : new Color(0.55f, 0.80f, 0.86f);
-                m.Style.BorderColor = t.Role == 1 ? new Color(0.92f, 0.43f, 0.35f) : c;
-                m.Style.BgColor = rank == 0 && t.Role == 0 ? new Color(Hud.Gold, 0.10f) : new Color(0, 0, 0, 0);
+                    : t.Role == 2
+                        ? (string.IsNullOrEmpty(tag) ? (zh ? "切换工具" : "switch tool") : tag)
+                        : rank == 0
+                            ? (auto ? (zh ? "自动 " : "auto ") : (zh ? "推荐 " : "best ")) + tag + pct
+                            : (rank + 1) + "  " + tag + pct;
+                Color baseColor = t.CustomColor ?? (rank == 0 ? Hud.Gold : new Color(0.55f, 0.80f, 0.86f));
+                Color borderColor = t.Role == 1 ? new Color(0.92f, 0.43f, 0.35f) : baseColor;
+                m.Style.BorderColor = borderColor;
+                m.Style.BgColor = (rank == 0 && t.Role != 1) ? new Color(borderColor, t.GroupNodes != null ? 0.15f : 0.10f) : new Color(0, 0, 0, 0);
                 m.Style.ShadowSize = rank == 0 ? (int)(10 * _scale) : 0;
-                m.Style.SetBorderWidthAll(Math.Max(1, (int)((rank == 0 ? 3 : 2) * _scale)));
-                m.Badge.AddThemeColorOverride("font_color", rank == 0 && t.Role == 0 ? new Color(0.08f, 0.07f, 0.05f) : Hud.Cream);
+                m.Style.SetBorderWidthAll(Math.Max(1, (int)((rank == 0 ? (t.GroupNodes != null ? 4 : 3) : 2) * _scale)));
+                m.Badge.AddThemeColorOverride("font_color", rank == 0 && t.Role != 1 ? new Color(0.08f, 0.07f, 0.05f) : Hud.Cream);
                 StyleBoxFlat badgeBox = (StyleBoxFlat)m.Badge.GetThemeStylebox("normal");
-                badgeBox.BgColor = t.Role == 1 ? new Color(0.55f, 0.18f, 0.14f, 0.92f) : rank == 0 ? new Color(Hud.Gold, 0.95f) : new Color(0.08f, 0.10f, 0.13f, 0.88f);
+                badgeBox.BgColor = t.Role == 1
+                    ? new Color(0.55f, 0.18f, 0.14f, 0.92f)
+                    : rank == 0
+                        ? new Color(borderColor, 0.95f)
+                        : new Color(0.08f, 0.10f, 0.13f, 0.88f);
             }
         }
         // the recommended action's frame and badge are drawn last, i.e. on top of neighbouring marks (small crystal cells)
@@ -544,6 +610,26 @@ public sealed class Highlighter
                 continue;
             }
             Rect2 r = ScreenRect(n);
+            if (m.GroupNodes != null && m.GroupNodes.Length > 0)
+            {
+                Rect2? union = r.Size.X >= 4 && r.Size.Y >= 4 ? r : (Rect2?)null;
+                for (int g = 0; g < m.GroupNodes.Length; g++)
+                {
+                    Control gn = m.GroupNodes[g];
+                    if (gn != null && GodotObject.IsInstanceValid(gn) && gn.IsVisibleInTree())
+                    {
+                        Rect2 gr = ScreenRect(gn);
+                        if (gr.Size.X >= 4 && gr.Size.Y >= 4)
+                        {
+                            union = union.HasValue ? union.Value.Merge(gr) : gr;
+                        }
+                    }
+                }
+                if (union.HasValue)
+                {
+                    r = union.Value;
+                }
+            }
             if (r.Size.X < 4 || r.Size.Y < 4)
             {
                 m.Frame.Visible = false;

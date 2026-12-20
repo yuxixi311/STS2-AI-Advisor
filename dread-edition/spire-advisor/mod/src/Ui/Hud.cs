@@ -67,8 +67,17 @@ public sealed class Hud : IDisposable
     private readonly Button _detailBtn;
     private readonly Button _collapseBtn;
     private readonly Button _settingsBtn;
+    private readonly Button _speedDownBtn;
+    private readonly Button _speedResetBtn;
+    private readonly Button _speedUpBtn;
+    private readonly Button _autobattleBtn;
+    private readonly Button _autoplayBtn;
+    private readonly Button _updateBtn;
     private readonly StyleBoxFlat _headerBtnNormal;
     private readonly StyleBoxFlat _headerBtnActive;
+    private readonly StyleBoxFlat _speedWarnStyle;
+    private readonly StyleBoxFlat _autoActiveStyle;
+    private readonly StyleBoxFlat _updateBadgeStyle;
     private readonly Label _win;
     private readonly Label _value;
     private readonly Label _hp;
@@ -116,6 +125,14 @@ public sealed class Hud : IDisposable
     /// <summary>Called when the user collapses or expands the HUD mini-pill.</summary>
     public Action<bool>? CollapsedChanged;
 
+    /// <summary>Quick convenience toolbar callbacks (speed control, combat-only autobattle, auto-play, one-click updater).</summary>
+    public Action? SpeedDownClicked;
+    public Action? SpeedUpClicked;
+    public Action? SpeedResetClicked;
+    public Action? AutobattleToggleClicked;
+    public Action? AutoplayToggleClicked;
+    public Action? UpdateBannerClicked;
+
     private sealed class RowNodes
     {
         public PanelContainer Root = null!;
@@ -157,6 +174,9 @@ public sealed class Hud : IDisposable
 
         _headerBtnNormal = MakeBtnBox(new Color(accent, 0.10f), new Color(accent, 0.50f));
         _headerBtnActive = MakeBtnBox(new Color(accent, 0.28f), new Color(accent, 0.92f));
+        _speedWarnStyle = MakeBtnBox(new Color(Mid, 0.22f), new Color(Mid, 0.92f));
+        _autoActiveStyle = MakeBtnBox(new Color(Good, 0.22f), new Color(Good, 0.92f));
+        _updateBadgeStyle = MakeBtnBox(new Color(Good, 0.24f), new Color(Good, 0.95f));
 
         // ---- Mini-Pill Bar (shown when Collapsed == true; still draggable, clickable to expand) ----
         _miniBar = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = Collapsed };
@@ -204,6 +224,28 @@ public sealed class Hud : IDisposable
         _model = MakeLabel(_expandedRoot, "", 12, Muted);
         _model.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _model.Visible = false;
+
+        // Compact unified convenience toolbar: speed control (- / 1x / +), combat-only autobattle, auto-play, update badge
+        HFlowContainer quickBar = new HFlowContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        quickBar.AddThemeConstantOverride("h_separation", (int)(5 * _scale));
+        quickBar.AddThemeConstantOverride("v_separation", (int)(3 * _scale));
+        _expandedRoot.AddChild(quickBar);
+
+        _speedDownBtn = MakeHeaderButton(quickBar, "«");
+        _speedDownBtn.Pressed += () => SpeedDownClicked?.Invoke();
+        _speedResetBtn = MakeHeaderButton(quickBar, "1x");
+        _speedResetBtn.Pressed += () => SpeedResetClicked?.Invoke();
+        _speedUpBtn = MakeHeaderButton(quickBar, "»");
+        _speedUpBtn.Pressed += () => SpeedUpClicked?.Invoke();
+        _autobattleBtn = MakeHeaderButton(quickBar, "");
+        _autobattleBtn.Pressed += () => AutobattleToggleClicked?.Invoke();
+        _autoplayBtn = MakeHeaderButton(quickBar, "");
+        _autoplayBtn.Pressed += () => AutoplayToggleClicked?.Invoke();
+        _updateBtn = MakeHeaderButton(quickBar, "");
+        _updateBtn.Visible = false;
+        _updateBtn.AddThemeStyleboxOverride("normal", _updateBadgeStyle);
+        _updateBtn.AddThemeColorOverride("font_color", Good);
+        _updateBtn.Pressed += () => UpdateBannerClicked?.Invoke();
 
         HFlowContainer metrics = new HFlowContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         metrics.AddThemeConstantOverride("h_separation", (int)(14 * _scale));
@@ -371,9 +413,51 @@ public sealed class Hud : IDisposable
         _miniExpandBtn.Text = zh ? "展开" : "Show";
         _miniExpandBtn.TooltipText = zh ? "展开 SpireAdvisor 面板" : "Expand SpireAdvisor overlay";
         _miniSettingsBtn.TooltipText = _settingsBtn.TooltipText;
+        _speedDownBtn.TooltipText = zh ? "降低游戏倍速 ([ / L3+L1)" : "Decrease game speed ([ / L3+L1)";
+        _speedUpBtn.TooltipText = zh ? "提高游戏倍速 (] / L3+R1)" : "Increase game speed (] / L3+R1)";
+        _speedResetBtn.TooltipText = zh ? "点击重置回 1x（关闭倍速 · Backspace / L3+Y）" : "Reset game speed to 1x (Backspace / L3+Y)";
         UpdateDetailButtonVisual();
         UpdateMiniWinLabel();
+        SetSpeedState(SpireAdvisor.Convenience.GameSpeed.Desired);
         ResetSize();
+    }
+
+    public void SetSpeedState(double scale)
+    {
+        bool zh = SpireAdvisor.Decisions.Labels.Chinese;
+        string lbl = SpireAdvisor.Convenience.SpeedSteps.Label(scale);
+        bool fast = scale > 1.05;
+        _speedResetBtn.Text = fast ? (zh ? $"{lbl}·关倍速" : $"{lbl}·1x") : lbl;
+        _speedResetBtn.AddThemeStyleboxOverride("normal", fast ? _speedWarnStyle : _headerBtnNormal);
+        _speedResetBtn.AddThemeColorOverride("font_color", fast ? Mid : ThemeAccent);
+    }
+
+    public void SetAutoplayButtons(bool enabled, bool combatOnly)
+    {
+        bool zh = SpireAdvisor.Decisions.Labels.Chinese;
+        bool fullOn = enabled && !combatOnly;
+        bool fightOn = enabled && combatOnly;
+        _autobattleBtn.Text = fightOn ? (zh ? "仅战自动 ●" : "Fight ●") : (zh ? "仅战自动" : "Fight");
+        _autobattleBtn.TooltipText = zh ? "仅战斗自动打 (Shift+F10)：战斗由 AI 代打，选牌/路线/商店/事件自己选" : "Combat-Only Autobattle (Shift+F10): AI plays fights, you make macro choices";
+        _autobattleBtn.AddThemeStyleboxOverride("normal", fightOn ? _autoActiveStyle : _headerBtnNormal);
+        _autobattleBtn.AddThemeColorOverride("font_color", fightOn ? Good : ThemeAccent);
+
+        _autoplayBtn.Text = fullOn ? (zh ? "全自动 ●" : "Auto ●") : (zh ? "全自动" : "Auto");
+        _autoplayBtn.TooltipText = zh ? "全自动爬塔 (F10)：AI 全程代打" : "Full Auto-Play (F10)";
+        _autoplayBtn.AddThemeStyleboxOverride("normal", fullOn ? _autoActiveStyle : _headerBtnNormal);
+        _autoplayBtn.AddThemeColorOverride("font_color", fullOn ? Good : ThemeAccent);
+    }
+
+    public void SetUpdateBanner(string? text)
+    {
+        bool vis = !string.IsNullOrWhiteSpace(text);
+        if (_updateBtn.Visible != vis || _updateBtn.Text != (text ?? ""))
+        {
+            _updateBtn.Visible = vis;
+            _updateBtn.Text = text ?? "";
+            _updateBtn.TooltipText = SpireAdvisor.Decisions.Labels.Chinese ? "点击打开一键更新窗口" : "Click to open one-click updater";
+            ResetSize();
+        }
     }
 
     private void UpdateDetailButtonVisual()

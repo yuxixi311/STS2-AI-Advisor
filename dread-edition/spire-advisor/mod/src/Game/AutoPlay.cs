@@ -3,6 +3,8 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Godot;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Characters;
 using MegaCrit.Sts2.Core.Nodes;
@@ -23,6 +25,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using SpireAdvisor.Advisor;
+using SpireAdvisor.Convenience;
 using SpireAdvisor.Decisions;
 using SpireHost.Driver;
 
@@ -37,6 +40,7 @@ namespace SpireAdvisor.Game;
 public sealed class AutoPlay
 {
     public bool Enabled { get; set; }
+    public bool CombatOnly { get; set; }
     public bool AutoRestart { get; set; }
     public string RestartGameMode { get; set; } = "AUTO";
     public string Character { get; set; } = "AUTO";
@@ -97,12 +101,14 @@ public sealed class AutoPlay
     public AutoPlay(Config cfg)
     {
         Enabled = cfg.AutoplayEnabled;
+        CombatOnly = cfg.AutoplayCombatOnly;
         ApplyConfig(cfg);
     }
 
     /// <summary>Applies live configuration changes (e.g. from the in-game settings panel) immediately.</summary>
     public void ApplyConfig(Config cfg)
     {
+        CombatOnly = cfg.AutoplayCombatOnly;
         bool prevAutoRestart = AutoRestart;
         AutoRestart = cfg.AutoplayAutoRestart;
         if (!prevAutoRestart && AutoRestart)
@@ -161,9 +167,10 @@ public sealed class AutoPlay
         // Always remember the player's actual mode, character, ascension & rotating Dread flag even before F10 Auto-Play
         // is turned on, so Auto-Restart ("AUTO" / -1) seamlessly continues the same mode, character & ascension after game over.
         RunState? observedRun = RunManager.Instance.DebugOnlyGetState();
-        if (observedRun != null && observedRun.Players.Count > 0)
+        Player? observedLocal = CoopContext.ResolveLocalPlayer(observedRun, out _);
+        if (observedRun != null && observedLocal != null)
         {
-            string? entry = observedRun.Players[0].Character?.Id.Entry;
+            string? entry = observedLocal.Character?.Id.Entry;
             if (!string.IsNullOrWhiteSpace(entry))
             {
                 _lastRunCharacter = entry.ToUpperInvariant();
@@ -173,7 +180,7 @@ public sealed class AutoPlay
             {
                 _lastRunGameMode = observedRun.GameMode;
             }
-            _lastRunRotatingDread = observedRun.Players[0].ExtraFields?.IsPlayingRotatingCharacter ?? false;
+            _lastRunRotatingDread = observedLocal.ExtraFields?.IsPlayingRotatingCharacter ?? false;
         }
 
         if (!Enabled)
@@ -223,12 +230,13 @@ public sealed class AutoPlay
             _menuBackoffUntilMs = 0;
         }
 
+        bool allowAutoRestart = AutoRestart && !CombatOnly && !CoopContext.IsMultiplayer(run);
         if (run != null && isRealGameOver)
         {
             _pendingSig = 0;
             _menuSeenMs = -1;
             _openedShopInventory = null;
-            if (!AutoRestart || ReferenceEquals(_handledGameOverRun, run))
+            if (!allowAutoRestart || ReferenceEquals(_handledGameOverRun, run))
             {
                 return;
             }
@@ -259,7 +267,7 @@ public sealed class AutoPlay
                 && mm.IsVisibleInTree()
                 && !(mm.SubmenuStack?.SubmenusOpen ?? false)
                 && NModalContainer.Instance?.OpenModal == null;
-            if (AutoRestart && mainMenuClean && nowMs >= _menuBackoffUntilMs)
+            if (AutoRestart && !CombatOnly && mainMenuClean && nowMs >= _menuBackoffUntilMs)
             {
                 if (_menuSeenMs < 0)
                 {
@@ -315,7 +323,7 @@ public sealed class AutoPlay
         // Auto-dismiss read-only card summary capstones (e.g. Pandora's Box NSimpleCardsViewScreen)
         // after a watchable showcase delay so players see the transformed cards without stalling Auto-Play.
         // Never touches player-opened Pause / Deck / Settings capstones.
-        if (NCapstoneContainer.Instance?.CurrentCapstoneScreen is NSimpleCardsViewScreen cardsView
+        if (!CombatOnly && NCapstoneContainer.Instance?.CurrentCapstoneScreen is NSimpleCardsViewScreen cardsView
             && GodotObject.IsInstanceValid(cardsView))
         {
             _pendingSig = 0;
@@ -360,6 +368,19 @@ public sealed class AutoPlay
         }
 
         Decision d = scan.Decision;
+
+        // Combat-Only Autobattle mode (Shift+F10): AI fights combat turns and in-combat card selects,
+        // while leaving map, card rewards, shops, events, rest sites, and treasures completely to the player.
+        if (CombatOnly)
+        {
+            bool isCombatStep = d.Kind == DecisionKind.Combat
+                || (d.Kind == DecisionKind.CardSelect && CombatManager.Instance.IsInProgress);
+            if (!isCombatStep)
+            {
+                _pendingSig = 0;
+                return;
+            }
+        }
 
         // Ancient dialogue (e.g. Neow) fast advance: click the dialogue hitbox with short ~350ms pacing
         // WITHOUT recording _lastExecSig so multi-line introductions never stall for DoubleClickGuardMs per line.

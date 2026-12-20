@@ -19,6 +19,7 @@ using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Runs;
+using SpireAdvisor.Convenience;
 using SpireAdvisor.Decisions;
 using SpireHost.Driver;
 
@@ -130,9 +131,9 @@ public static class InputLog
             return;
         }
         RunState? run = RunManager.Instance?.DebugOnlyGetState();
-        if (run != null && run.Players.Count == 1)
+        Player? player = CoopContext.ResolveLocalPlayer(run, out _);
+        if (run != null && player != null)
         {
-            Player player = run.Players[0];
             if (entry is MerchantPotionEntry pe
                 && (pe.Model == null || !player.HasOpenPotionSlots || !Hook.ShouldProcurePotion(run, player.Creature.CombatState, pe.Model, player)))
             {
@@ -153,7 +154,8 @@ public static class InputLog
             return;
         }
         RunState? run = RunManager.Instance?.DebugOnlyGetState();
-        if (run != null && run.Players.Count == 1 && !RoomDecisions.IsTakeEffective(reward, run.Players[0], run))
+        Player? player = CoopContext.ResolveLocalPlayer(run, out _);
+        if (run != null && player != null && !RoomDecisions.IsTakeEffective(reward, player, run))
         {
             return;
         }

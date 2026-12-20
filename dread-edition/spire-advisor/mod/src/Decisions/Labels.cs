@@ -154,7 +154,7 @@ public static class Labels
             {
                 var cell = (MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereCell)a.Source.Object!;
                 bool big = a.Aux == (int)MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame.CrystalSphereToolType.Big;
-                return T("占卜 第", "Divine row ") + (cell.Y + 1) + T("行第", " col ") + (cell.X + 1) + T("列", "") + (big ? T("（大）", " (big)") : T("（小）", " (small)"));
+                return T("占卜 第", "Divine row ") + (cell.Y + 1) + T("行第", " col ") + (cell.X + 1) + T("列", "") + (big ? T("（3×3大框）", " (3x3 Big)") : T("（1×1小框）", " (1x1 Small)"));
             }
             case Verb.ChooseOption:
                 return Option(d, a);
@@ -246,6 +246,13 @@ public static class Labels
         Creature c = a.Target.Creature;
         if (c.IsPlayer)
         {
+            var run = d.Episode?.Run;
+            Player? acting = run != null && d.ActingSeat >= 0 && d.ActingSeat < run.Players.Count ? run.Players[d.ActingSeat] : null;
+            if (acting != null && !ReferenceEquals(c, acting.Creature))
+            {
+                string allyName = CharacterName(c.Player?.Character?.Id.Entry);
+                return T(" -> 队友 ", " -> ally ") + allyName;
+            }
             return T(" -> 自己", " -> self");
         }
         string name = c.Name;
