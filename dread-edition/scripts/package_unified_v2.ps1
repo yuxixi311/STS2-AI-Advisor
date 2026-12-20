@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.20.5",
+    [string]$BuildId = "2026.12.20.6",
     [string]$ModelVersion = "v2-std6+dread1-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -57,11 +57,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.4"
+        version       = "2.0.5"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.4：彻底修复 Steam Deck / 手柄在开启自动模式退出主菜单后持续发出「卡拉卡拉」异响且无法选择界面的焦点冲突 Bug（主菜单/结算/暂停/手柄导航期间禁用自动释焦）；同时大幅提速启动加载与对局响应（跳过冗余 Shell 与重复 Torch 检测、mmap 加速权重加载、CPU 线程优化与双模型缓存、预载上次角色、50ms 扫描 + 渐进重连 + 地图路线缓存）。"
-        summary_en    = "Unified v2.0.4: fixed Steam Deck / controller rapid clicking sound & unselectable main menu when AutoPlay stays enabled after exiting a run (never releases GUI focus outside active runs or under directional controller nav); major startup & in-game speedups (direct Python fast-boot skipping redundant torch probes, mmap checkpoint load, CPU thread tuning + 2-model LRU cache, last-character preload, 50ms scan + instant input rescan + progressive reconnect + map route cache)."
+        summary_zh    = "统一新底模 v2.0.5：底部手牌扇形高亮框现已精准贴合每张牌的实时旋转角度与圆角轮廓（不再使用垂直大长方形），并升级为无雾面双层高对比亮金框（4px 亮金实线 + 锐利黑描边 + 轻柔亮度呼吸），标签沿倾斜牌顶边居中对齐，醒目且不挡牌面；保留 v2.0.4 全套提速与 Steam Deck 主菜单焦点修复。"
+        summary_en    = "Unified v2.0.5: hand card highlight frames now track each fanned card's exact live rotation angle and rounded corners (replacing upright AABB boxes) with a crisper, more visible hollow double-contrast vivid gold outline (4px bright gold + sharp dark contrast rim + subtle pulse, zero fog/fill) and top-edge-aligned badge; includes all v2.0.4 speedups and Steam Deck focus fixes."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{

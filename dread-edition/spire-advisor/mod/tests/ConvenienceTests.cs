@@ -262,6 +262,52 @@ internal static class ConvenienceTests
             && UiHygieneRules.NextReconnectBackoffMs(9) == 2500,
             "UiHygieneRules.NextReconnectBackoffMs steps 300 -> 600 -> 1200 -> 2500ms");
 
+        // 11. Rotated hand-fan card highlight geometry (OBB vs AABB + top-edge normal badge placement)
+        OrientedBox2D upright = HighlightGeometry.FromCorners(100, 200, 300, 200, 100, 500, 300, 500);
+        Assert(upright.IsValid && upright.IsOriented && !upright.HasTilt
+            && MathF.Abs(upright.Width - 200f) < 1e-3f && MathF.Abs(upright.Height - 300f) < 1e-3f
+            && MathF.Abs(upright.CenterX - 200f) < 1e-3f && MathF.Abs(upright.CenterY - 350f) < 1e-3f,
+            "HighlightGeometry: upright rect keeps exact size/center with HasTilt=false");
+
+        static OrientedBox2D MakeTiltedCard(float cx, float cy, float w, float h, float deg)
+        {
+            float rad = deg * MathF.PI / 180f;
+            float c = MathF.Cos(rad), s = MathF.Sin(rad);
+            (float X, float Y) Rot(float lx, float ly) => (cx + lx * c - ly * s, cy + lx * s + ly * c);
+            var tl = Rot(-w * 0.5f, -h * 0.5f);
+            var tr = Rot(+w * 0.5f, -h * 0.5f);
+            var bl = Rot(-w * 0.5f, +h * 0.5f);
+            var br = Rot(+w * 0.5f, +h * 0.5f);
+            return HighlightGeometry.FromCorners(tl.X, tl.Y, tr.X, tr.Y, bl.X, bl.Y, br.X, br.Y);
+        }
+
+        OrientedBox2D leftFan = MakeTiltedCard(400f, 900f, 240f, 340f, -14f);
+        Assert(leftFan.IsValid && leftFan.HasTilt
+            && MathF.Abs(leftFan.Width - 240f) < 0.05f && MathF.Abs(leftFan.Height - 340f) < 0.05f
+            && MathF.Abs(leftFan.AngleRad - (-14f * MathF.PI / 180f)) < 1e-4f
+            && leftFan.AabbW > leftFan.Width + 40f,
+            "HighlightGeometry: left-fanned (-14 deg) hand card keeps exact card size & angle without AABB bloat");
+        var leftBadge = HighlightGeometry.PlaceCompactBadge(leftFan, 80f, 24f, 10f, 1920f, 1080f);
+        Assert(leftBadge.X + 40f < leftFan.CenterX - 30f && leftBadge.Y < leftFan.TopMidY,
+            "HighlightGeometry: left-fanned badge anchors above tilted card's actual top-left edge");
+
+        OrientedBox2D rightFan = MakeTiltedCard(1500f, 900f, 240f, 340f, +14f);
+        Assert(rightFan.IsValid && rightFan.HasTilt
+            && MathF.Abs(rightFan.AngleRad - (+14f * MathF.PI / 180f)) < 1e-4f,
+            "HighlightGeometry: right-fanned (+14 deg) hand card preserves +14 deg tilt");
+        var rightBadge = HighlightGeometry.PlaceCompactBadge(rightFan, 80f, 24f, 10f, 1920f, 1080f);
+        Assert(rightBadge.X + 40f > rightFan.CenterX + 30f && rightBadge.Y < rightFan.TopMidY,
+            "HighlightGeometry: right-fanned badge anchors above tilted card's actual top-right edge");
+
+        OrientedBox2D topClip = HighlightGeometry.FromCorners(100, 4, 200, 4, 100, 104, 200, 104);
+        var flippedBadge = HighlightGeometry.PlaceCompactBadge(topClip, 80f, 24f, 10f, 1920f, 1080f);
+        Assert(flippedBadge.Y > topClip.BotMidY,
+            "HighlightGeometry: flips badge cleanly below target when top edge is near screen top");
+
+        OrientedBox2D sheared = HighlightGeometry.FromCorners(100, 100, 300, 100, 180, 300, 380, 300);
+        Assert(sheared.IsValid && !sheared.IsOriented && !sheared.HasTilt,
+            "HighlightGeometry: non-orthogonal sheared quad safely falls back to AABB");
+
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
     }

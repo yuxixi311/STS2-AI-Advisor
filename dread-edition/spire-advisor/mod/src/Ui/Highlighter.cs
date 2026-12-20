@@ -25,6 +25,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Rewards;
+using SpireAdvisor.Convenience;
 using SpireAdvisor.Decisions;
 using SpireAdvisor.Game;
 using SpireHost.Driver;
@@ -47,6 +48,9 @@ public struct UiTarget
 
     /// <summary>Optional badge prefix/label override (e.g. "3x3" or "1x1" for Crystal Sphere).</summary>
     public string? BadgeTag;
+
+    /// <summary>True when targeting a card node (hand fan, card select, card reward) for tailored rounded/rotated framing.</summary>
+    public bool IsCard;
 }
 
 /// <summary>
@@ -64,7 +68,7 @@ public static class UiLocator
         switch (a.Verb)
         {
             case Verb.PlayCard:
-                Add(into, HandHolder(a.Source.Card), 0);
+                Add(into, HandHolder(a.Source.Card), 0, isCard: true);
                 Add(into, CreatureNode(a.Target), 1);
                 return;
             case Verb.UsePotion:
@@ -115,7 +119,7 @@ public static class UiLocator
                 {
                     Add(into, cr._cardRow != null && GodotObject.IsInstanceValid(cr._cardRow)
                         ? Assist.FindAll<NCardHolder>(cr._cardRow).FirstOrDefault(h => GodotObject.IsInstanceValid(h) && !h.IsQueuedForDeletion() && h.CardModel == a.Source.Card)?.Hitbox
-                        : null, 0);
+                        : null, 0, isCard: true);
                 }
                 else
                 {
@@ -269,11 +273,11 @@ public static class UiLocator
                 }
                 if (handMode)
                 {
-                    Add(into, hand?.ActiveHolders.FirstOrDefault(h => GodotObject.IsInstanceValid(h) && h.CardNode?.Model is CardModel cm && instances.Contains(cm))?.Hitbox, 0);
+                    Add(into, hand?.ActiveHolders.FirstOrDefault(h => GodotObject.IsInstanceValid(h) && h.CardNode?.Model is CardModel cm && instances.Contains(cm))?.Hitbox, 0, isCard: true);
                 }
                 else if (top is Node screen && GodotObject.IsInstanceValid(screen))
                 {
-                    Add(into, Assist.FindAll<NCardHolder>(screen).FirstOrDefault(h => GodotObject.IsInstanceValid(h) && h.CardModel != null && instances.Contains(h.CardModel) && h.IsVisibleInTree())?.Hitbox, 0);
+                    Add(into, Assist.FindAll<NCardHolder>(screen).FirstOrDefault(h => GodotObject.IsInstanceValid(h) && h.CardModel != null && instances.Contains(h.CardModel) && h.IsVisibleInTree())?.Hitbox, 0, isCard: true);
                 }
                 return;
             }
@@ -413,11 +417,11 @@ public static class UiLocator
         return -1;
     }
 
-    private static void Add(List<UiTarget> into, Control? node, int role)
+    private static void Add(List<UiTarget> into, Control? node, int role, bool isCard = false)
     {
         if (node != null && GodotObject.IsInstanceValid(node))
         {
-            into.Add(new UiTarget { Node = node, Role = role });
+            into.Add(new UiTarget { Node = node, Role = role, IsCard = isCard });
         }
     }
 }
@@ -449,9 +453,13 @@ public readonly struct MapRouteStop
 public sealed class Highlighter
 {
     private const int RouteNumberedHops = 3;
+    private static readonly Color VividGold = new Color(1.0f, 0.88f, 0.32f, 1.0f);
+    private static readonly Color ContrastRimColor = new Color(0.05f, 0.04f, 0.01f, 0.94f);
 
     private sealed class Mark
     {
+        public Panel OuterFrame = null!;
+        public StyleBoxFlat OuterStyle = null!;
         public Panel Frame = null!;
         public StyleBoxFlat Style = null!;
         public Label Badge = null!;
@@ -460,6 +468,8 @@ public sealed class Highlighter
         public int Rank;
         public int Role;
         public bool BadgeOnly;
+        public bool IsCard;
+        public float OuterExtraPx;
     }
 
     private sealed class RouteLabelAnchor
@@ -477,6 +487,7 @@ public sealed class Highlighter
     private Line2D? _routeLine;
     private readonly float _scale;
     private int _used;
+    private double _pulseTime;
 
     public bool Enabled = true;
     public bool ShowMapRoute = true;
@@ -523,6 +534,7 @@ public sealed class Highlighter
         {
             _marks[i].Node = null;
             _marks[i].GroupNodes = null;
+            _marks[i].OuterFrame.Visible = false;
             _marks[i].Frame.Visible = false;
             _marks[i].Badge.Visible = false;
         }
@@ -730,6 +742,7 @@ public sealed class Highlighter
         {
             _marks[i].Node = null;
             _marks[i].GroupNodes = null;
+            _marks[i].OuterFrame.Visible = false;
             _marks[i].Frame.Visible = false;
             _marks[i].Badge.Visible = false;
         }
@@ -768,6 +781,7 @@ public sealed class Highlighter
                 m.GroupNodes = t.GroupNodes;
                 m.Rank = rank;
                 m.Role = t.Role;
+                m.IsCard = t.IsCard;
                 string pct = (ranked[rank].prob * 100).ToString(ranked[rank].prob >= 0.995 ? "0" : "0.0") + "%";
                 string tag = t.BadgeTag ?? "";
                 m.Badge.Text = t.Role == 1
@@ -778,25 +792,38 @@ public sealed class Highlighter
                             ? (auto ? (zh ? "自动 " : "auto ") : "★ ") + tag + pct
                             : $"#{rank + 1} {tag}{pct}";
 
-                Color bestColor = t.CustomColor ?? Hud.Gold;
-                Color borderColor = t.Role == 1 ? new Color(0.92f, 0.43f, 0.35f) : bestColor;
+                Color bestColor = t.CustomColor ?? VividGold;
+                Color borderColor = t.Role == 1 ? new Color(0.96f, 0.44f, 0.36f, 1.0f) : bestColor;
                 m.Style.BorderColor = borderColor;
                 // Crisp hollow outline ONLY — zero frosted/tinted fill and zero blurry shadow halo.
+                // OuterFrame adds a razor-sharp dark contrast rim around the vivid gold line so tilted cards pop clearly.
                 m.Style.BgColor = new Color(0, 0, 0, 0);
                 m.Style.ShadowSize = 0;
-                int borderPx = t.Role == 1 ? 2 : (t.GroupNodes != null ? 3 : 2);
-                m.Style.SetBorderWidthAll(Math.Max(2, (int)Math.Round(borderPx * _scale)));
+                int borderPx = t.Role == 1 ? 3 : (t.IsCard ? 4 : 3);
+                int borderW = Math.Max(3, (int)Math.Round(borderPx * _scale));
+                int cornerR = Math.Max(4, (int)Math.Round((t.IsCard ? 12 : 6) * _scale));
+                int outerExtra = Math.Max(2, (int)Math.Round(2 * _scale));
+                int innerRim = Math.Max(1, (int)Math.Round(1 * _scale));
+                m.OuterExtraPx = outerExtra;
+                m.Style.SetBorderWidthAll(borderW);
+                m.Style.SetCornerRadiusAll(cornerR);
+
+                m.OuterStyle.BgColor = new Color(0, 0, 0, 0);
+                m.OuterStyle.ShadowSize = 0;
+                m.OuterStyle.BorderColor = ContrastRimColor;
+                m.OuterStyle.SetBorderWidthAll(borderW + outerExtra + innerRim);
+                m.OuterStyle.SetCornerRadiusAll(cornerR + outerExtra);
 
                 StyleBoxFlat badgeBox = (StyleBoxFlat)m.Badge.GetThemeStylebox("normal");
                 if (rank == 0)
                 {
-                    m.Badge.AddThemeFontSizeOverride("font_size", Math.Max(11, (int)(13 * _scale)));
+                    m.Badge.AddThemeFontSizeOverride("font_size", Math.Max(12, (int)(14 * _scale)));
                     m.Badge.AddThemeColorOverride("font_color", t.Role == 1 ? Hud.Cream : bestColor);
                     badgeBox.BgColor = t.Role == 1
-                        ? new Color(0.45f, 0.14f, 0.12f, 0.85f)
-                        : new Color(0.06f, 0.07f, 0.09f, 0.84f);
-                    badgeBox.BorderColor = new Color(borderColor, 0.85f);
-                    badgeBox.SetBorderWidthAll(Math.Max(1, (int)(1 * _scale)));
+                        ? new Color(0.48f, 0.14f, 0.12f, 0.92f)
+                        : new Color(0.05f, 0.06f, 0.09f, 0.92f);
+                    badgeBox.BorderColor = new Color(borderColor, 0.95f);
+                    badgeBox.SetBorderWidthAll(Math.Max(2, (int)Math.Round(1.5f * _scale)));
                 }
                 else
                 {
@@ -814,6 +841,7 @@ public sealed class Highlighter
         {
             if (_marks[i].Rank == 0)
             {
+                _layer.MoveChild(_marks[i].OuterFrame, -1);
                 _layer.MoveChild(_marks[i].Frame, -1);
                 _layer.MoveChild(_marks[i].Badge, -1);
             }
@@ -826,18 +854,24 @@ public sealed class Highlighter
         if (_used == _marks.Count)
         {
             Mark m = new Mark();
+            m.OuterStyle = new StyleBoxFlat { BgColor = new Color(0, 0, 0, 0), ShadowSize = 0, BorderColor = ContrastRimColor };
+            m.OuterStyle.SetCornerRadiusAll((int)(8 * _scale));
+            m.OuterFrame = new Panel { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+            m.OuterFrame.AddThemeStyleboxOverride("panel", m.OuterStyle);
+            _layer.AddChild(m.OuterFrame);
+
             m.Style = new StyleBoxFlat { BgColor = new Color(0, 0, 0, 0), ShadowSize = 0 };
-            m.Style.SetCornerRadiusAll((int)(5 * _scale));
+            m.Style.SetCornerRadiusAll((int)(6 * _scale));
             m.Frame = new Panel { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
             m.Frame.AddThemeStyleboxOverride("panel", m.Style);
             _layer.AddChild(m.Frame);
             m.Badge = new Label { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
             StyleBoxFlat bb = new StyleBoxFlat();
             bb.SetCornerRadiusAll((int)(4 * _scale));
-            bb.ContentMarginLeft = bb.ContentMarginRight = 5 * _scale;
-            bb.ContentMarginTop = bb.ContentMarginBottom = 1 * _scale;
+            bb.ContentMarginLeft = bb.ContentMarginRight = 6 * _scale;
+            bb.ContentMarginTop = bb.ContentMarginBottom = 2 * _scale;
             m.Badge.AddThemeStyleboxOverride("normal", bb);
-            m.Badge.AddThemeFontSizeOverride("font_size", Math.Max(11, (int)(13 * _scale)));
+            m.Badge.AddThemeFontSizeOverride("font_size", Math.Max(12, (int)(14 * _scale)));
             Font? font = Hud.BoldFont ?? Hud.BodyFont;
             if (font != null)
             {
@@ -849,10 +883,14 @@ public sealed class Highlighter
         return _marks[_used++];
     }
 
-    /// <summary>Every frame: follow the nodes (they move), update the projected map route, hide what is not on screen.</summary>
+    /// <summary>Every frame: follow the nodes (including rotated hand-fan cards), update the projected map route, hide off-screen nodes.</summary>
     public void Update(double delta)
     {
-        _ = delta;
+        if (delta > 0 && delta < 0.25)
+        {
+            _pulseTime += delta;
+        }
+        float goldPulse = 0.88f + 0.12f * (0.5f + 0.5f * MathF.Sin((float)_pulseTime * 4.5f));
         UpdateMapRoute();
         for (int i = 0; i < _used; i++)
         {
@@ -860,15 +898,19 @@ public sealed class Highlighter
             Control? n = m.Node;
             if (n == null || !GodotObject.IsInstanceValid(n) || !n.IsVisibleInTree())
             {
+                m.OuterFrame.Visible = false;
                 m.Frame.Visible = false;
                 m.Badge.Visible = false;
                 continue;
             }
-            Rect2 r = ScreenRect(n);
-            if (m.GroupNodes != null && m.GroupNodes.Length > 0)
+            bool useGroup = m.GroupNodes != null && m.GroupNodes.Length > 0;
+            OrientedBox2D box;
+            Rect2 r;
+            if (useGroup)
             {
+                r = ScreenRect(n);
                 Rect2? union = r.Size.X >= 4 && r.Size.Y >= 4 ? r : (Rect2?)null;
-                for (int g = 0; g < m.GroupNodes.Length; g++)
+                for (int g = 0; g < m.GroupNodes!.Length; g++)
                 {
                     Control gn = m.GroupNodes[g];
                     if (gn != null && GodotObject.IsInstanceValid(gn) && gn.IsVisibleInTree())
@@ -884,20 +926,66 @@ public sealed class Highlighter
                 {
                     r = union.Value;
                 }
+                box = HighlightGeometry.FromCorners(
+                    r.Position.X, r.Position.Y,
+                    r.End.X, r.Position.Y,
+                    r.Position.X, r.End.Y,
+                    r.End.X, r.End.Y);
             }
-            if (r.Size.X < 4 || r.Size.Y < 4)
+            else
             {
+                box = ScreenOrientedBox(n);
+                r = new Rect2(box.AabbX, box.AabbY, box.AabbW, box.AabbH);
+            }
+            if (!box.IsValid)
+            {
+                m.OuterFrame.Visible = false;
                 m.Frame.Visible = false;
                 m.Badge.Visible = false;
                 continue;
             }
-            // wide rows (event options, rewards, rest buttons) are stacked: the frame stays inside the row, the badge sits
-            // inside its right end; compact things (cards, map nodes, enemies) get a small margin and the badge above them
-            bool wide = r.Size.X > 2.5f * r.Size.Y;
-            float pad = wide ? 0 : 4 * _scale;
-            m.Frame.Position = r.Position - new Vector2(pad, pad);
-            m.Frame.Size = r.Size + new Vector2(2 * pad, 2 * pad);
-            m.Frame.Modulate = new Color(1, 1, 1, 0.94f);
+
+            // Wide rows (event options, rewards, rest buttons) are stacked: the frame stays inside the row, the badge sits
+            // inside its right end; compact things (cards, map nodes, enemies) get a snug margin and the badge above them.
+            bool wide = !m.IsCard && box.Width > 2.5f * box.Height;
+            float pad = wide ? 0f : (m.IsCard ? 3f * _scale : 4f * _scale);
+            float outerExtra = wide ? Math.Max(1f, MathF.Round(1f * _scale)) : m.OuterExtraPx;
+
+            if (!useGroup && box.HasTilt)
+            {
+                Vector2 fSize = new Vector2(box.Width + 2f * pad, box.Height + 2f * pad);
+                Vector2 fPivot = fSize * 0.5f;
+                Vector2 center = new Vector2(box.CenterX, box.CenterY);
+                m.Frame.Size = fSize;
+                m.Frame.PivotOffset = fPivot;
+                m.Frame.Position = center - fPivot;
+                m.Frame.Rotation = box.AngleRad;
+
+                Vector2 oSize = fSize + new Vector2(2f * outerExtra, 2f * outerExtra);
+                Vector2 oPivot = oSize * 0.5f;
+                m.OuterFrame.Size = oSize;
+                m.OuterFrame.PivotOffset = oPivot;
+                m.OuterFrame.Position = center - oPivot;
+                m.OuterFrame.Rotation = box.AngleRad;
+            }
+            else
+            {
+                Vector2 fPos = new Vector2(r.Position.X - pad, r.Position.Y - pad);
+                Vector2 fSize = new Vector2(r.Size.X + 2f * pad, r.Size.Y + 2f * pad);
+                m.Frame.Rotation = 0f;
+                m.Frame.PivotOffset = Vector2.Zero;
+                m.Frame.Position = fPos;
+                m.Frame.Size = fSize;
+
+                m.OuterFrame.Rotation = 0f;
+                m.OuterFrame.PivotOffset = Vector2.Zero;
+                m.OuterFrame.Position = fPos - new Vector2(outerExtra, outerExtra);
+                m.OuterFrame.Size = fSize + new Vector2(2f * outerExtra, 2f * outerExtra);
+            }
+
+            m.OuterFrame.Modulate = new Color(1, 1, 1, 0.96f);
+            m.Frame.Modulate = new Color(1, 1, 1, m.Rank == 0 ? goldPulse : 0.94f);
+            m.OuterFrame.Visible = !m.BadgeOnly;
             m.Frame.Visible = !m.BadgeOnly;
             m.Badge.ResetSize();
             Vector2 bs = m.Badge.Size;
@@ -906,26 +994,45 @@ public sealed class Highlighter
             if (wide)
             {
                 pos = new Vector2(r.End.X - bs.X - 10 * _scale, r.Position.Y + (r.Size.Y - bs.Y) * 0.5f);
+                if (vp.X > 0) pos.X = Math.Clamp(pos.X, 0, Math.Max(0, vp.X - bs.X));
+                if (vp.Y > 0) pos.Y = Math.Clamp(pos.Y, 0, Math.Max(0, vp.Y - bs.Y));
             }
             else
             {
-                pos = new Vector2(r.Position.X + r.Size.X * 0.5f - bs.X * 0.5f, r.Position.Y - pad - bs.Y - 2 * _scale);
-                if (pos.Y < 0)
-                {
-                    pos.Y = r.End.Y + pad + 2 * _scale;
-                }
-            }
-            if (vp.X > 0)
-            {
-                pos.X = Math.Clamp(pos.X, 0, Math.Max(0, vp.X - bs.X));
-            }
-            if (vp.Y > 0)
-            {
-                pos.Y = Math.Clamp(pos.Y, 0, Math.Max(0, vp.Y - bs.Y));
+                float edgeOffset = pad + outerExtra + 4f * _scale;
+                (float bx, float by) = HighlightGeometry.PlaceCompactBadge(box, bs.X, bs.Y, edgeOffset, vp.X, vp.Y);
+                pos = new Vector2(bx, by);
             }
             m.Badge.Position = pos;
             m.Badge.Visible = true;
         }
+    }
+
+    /// <summary>The node's oriented bounding box in viewport coordinates (preserving hand-fan card rotation &amp; scale).</summary>
+    private static OrientedBox2D ScreenOrientedBox(Control c)
+    {
+        OrientedBox2D own = OwnOrientedBox(c);
+        if (own.IsValid)
+        {
+            return own;
+        }
+        Rect2 r = ScreenRect(c);
+        return HighlightGeometry.FromCorners(
+            r.Position.X, r.Position.Y,
+            r.End.X, r.Position.Y,
+            r.Position.X, r.End.Y,
+            r.End.X, r.End.Y);
+    }
+
+    private static OrientedBox2D OwnOrientedBox(Control c)
+    {
+        Transform2D t = c.GetGlobalTransformWithCanvas();
+        Vector2 s = c.Size;
+        Vector2 tl = t * Vector2.Zero;
+        Vector2 tr = t * new Vector2(s.X, 0);
+        Vector2 bl = t * new Vector2(0, s.Y);
+        Vector2 br = t * s;
+        return HighlightGeometry.FromCorners(tl.X, tl.Y, tr.X, tr.Y, bl.X, bl.Y, br.X, br.Y);
     }
 
     /// <summary>The node's bounding box in viewport coordinates (the space of the mod's CanvasLayer), rotation / scale included.</summary>

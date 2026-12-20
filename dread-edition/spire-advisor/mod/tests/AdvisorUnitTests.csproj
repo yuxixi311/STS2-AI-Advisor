@@ -13,5 +13,6 @@
     <Compile Include="..\src\Convenience\UpdateRules.cs" Link="UpdateRules.cs" />
     <Compile Include="..\src\Convenience\CoopCoordinationRules.cs" Link="CoopCoordinationRules.cs" />
     <Compile Include="..\src\Convenience\UiHygieneRules.cs" Link="UiHygieneRules.cs" />
+    <Compile Include="..\src\Convenience\HighlightGeometry.cs" Link="HighlightGeometry.cs" />
   </ItemGroup>
 </Project>
