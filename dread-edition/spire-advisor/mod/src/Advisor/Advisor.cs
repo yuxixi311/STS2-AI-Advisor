@@ -46,6 +46,7 @@ public sealed class AdvisorLoop : IDisposable
     private bool _highlightDown, _toggleDown, _detailDown, _assistDown, _autoplayDown, _settingsDown;
     private bool _speedDownDown, _speedUpDown, _speedResetDown;
     private double _coopBusySinceMs = -1.0;
+    private bool _coopKeepStandingRows;
     private int _seenConnectGen = -1;
     private string _liveModelName = "";
     private string _liveModelFile = "";
@@ -1125,6 +1126,7 @@ public sealed class AdvisorLoop : IDisposable
         AskDecision = null;
         CurrentCoopWait = null;
         CurrentCoopSummary = null;
+        _coopKeepStandingRows = false;
         _lastHash = 0;
         _shownSerial = -1;
         _reply = null;
@@ -1203,9 +1205,11 @@ public sealed class AdvisorLoop : IDisposable
                 isCoop,
                 hasStandingAdvice: _shownState == ScanState.Ask && _reply != null,
                 busyElapsedMs: nowMs - _coopBusySinceMs,
-                playerCount: busyRun?.Players.Count ?? 2);
+                playerCount: busyRun?.Players.Count ?? 2,
+                busyNote: r.Note);
             if (!preserveStanding)
             {
+                _coopKeepStandingRows = false;
                 _marks.Clear();
                 _lastMarked = -1;
             }
@@ -1258,6 +1262,14 @@ public sealed class AdvisorLoop : IDisposable
         {
             ResolvePrevious(r);
         }
+        bool preserveCoopCombatRows = CoopContext.IsMultiplayer(d.Episode?.Run)
+            && _shownState == ScanState.Ask
+            && _shownKind == DecisionKind.Combat
+            && r.State == ScanState.Ask
+            && d.Kind == DecisionKind.Combat
+            && _reply != null
+            && InputLog.Events.Count == 0;
+        _coopKeepStandingRows = preserveCoopCombatRows;
         _shownState = r.State;
         _shownKind = d.Kind;
         _shownMapPeek = isMapPeek;
@@ -1271,7 +1283,10 @@ public sealed class AdvisorLoop : IDisposable
         {
             _shownPicked.AddRange(scx2.Picked);
         }
-        _lastMarked = -1;
+        if (!preserveCoopCombatRows)
+        {
+            _lastMarked = -1;
+        }
         _shownLabels.Clear();
         for (int i = 0; i < d.Actions.Count; i++)
         {
@@ -1564,6 +1579,7 @@ public sealed class AdvisorLoop : IDisposable
         _rfMismatchStreak = 0;
         _lastMismatchRf = 0;
         _serverError = "";
+        _coopKeepStandingRows = false;
         _shownSerial = serial;
         _reply = reply;
         if (_shownState == ScanState.Ask && !_shownMapPeek)
@@ -1794,6 +1810,12 @@ public sealed class AdvisorLoop : IDisposable
             : kind + _contextLine) + uxNote);
         if (reply == null)
         {
+            if (_coopKeepStandingRows)
+            {
+                // Co-op anti-flicker: teammate card play triggered a ~50ms re-inference while our turn is active;
+                // keep the standing HUD rows & card highlights steady until the fresh reply lands.
+                return;
+            }
             List<HudRow> pending = new List<HudRow>();
             for (int i = 0; i < Math.Min(_shownLabels.Count, _cfg.TopN); i++)
             {
@@ -1987,6 +2009,19 @@ public sealed class AdvisorLoop : IDisposable
         "EnemySide" => "敌方回合",
         "ExecutorRunning" or "QueueNotEmpty" or "busy" => "动作执行中",
         "EndingPlayerTurn" => "回合结束中",
+        "ReadyToEndTurn" => "已结束回合 · 等待队友",
+        "NotInExtraTurn" => "队友额外回合中",
+        "Dead" => "已阵亡 · 等待队友",
+        "ActionsDisabledLocally" => "等待行动解锁",
+        "QueuePaused" or "QueueCancelling" or "ExecutorPaused" => "动作队列同步中",
+        "ExecutingEffect" => "卡牌效果结算中",
+        "PhaseNotPlay" or "SynchronizerNotPlayPhase" => "回合切换中",
+        "CombatOverOrEnding" => "战斗结算中",
+        "hand selection" => "手牌选择中",
+        "event option running" => "事件结算中",
+        "relic obtain" => "遗物获取中",
+        "relic picking" => "等待遗物选择",
+        "chest opening" => "打开宝箱中",
         "room change" => "切换房间",
         "popup" => "弹窗",
         "paused" => "已暂停",

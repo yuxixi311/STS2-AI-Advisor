@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.20.2",
+    [string]$BuildId = "2026.12.20.3",
     [string]$ModelVersion = "v2-std6+dread1-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -57,11 +57,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.1"
+        version       = "2.0.2"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.1：完整补齐多人联机队友配合体验（监测队友手牌易伤/虚弱/帮叠甲并让自动打智能等待、队友斩杀/重伤血线预警、地图/事件/宝箱已投票防重按守卫、120s 防切房卡死守卫），覆盖标准 A0-A10 + 恐惧 A10 双模 fp16 与全套便利化功能。"
-        summary_en    = "Unified v2.0.1: full co-op coordination suite (ally Vulnerable/Weak/Ally-Block setup wait during Auto-Play, teammate lethal/heavy danger alerts, map/event/treasure already-voted guards, 120s TravelGuard) plus Standard+Dread dual-mode fp16 and full convenience features."
+        summary_zh    = "统一新底模 v2.0.2：深度联机专项加固（彻底修复队友选牌/领遗物/独立事件卡住本机、隔离远端 InputLog 防污染、同步共享事件/宝箱队友投票观测、队友出牌期间无闪烁平滑刷新与全套联机等待中文提示），加上队友易伤/虚弱/帮叠甲智能等待、斩杀预警、标准+恐惧双模 fp16 与全套便利化功能。"
+        summary_en    = "Unified v2.0.2: deep co-op hardening (isolate local SelectionCapture/RelicObtain/non-shared Event tasks from teammates, filter InputLog.PreEnqueue by OwnerId, encode shared Event/Treasure SeatVotes, flicker-free combat refresh during ally plays, full Chinese co-op wait labels) plus ally Vulnerable/Weak/Block wait, danger alerts, Standard+Dread dual-mode fp16, and full convenience suite."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{

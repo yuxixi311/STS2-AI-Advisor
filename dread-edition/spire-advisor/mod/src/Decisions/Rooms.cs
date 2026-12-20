@@ -71,8 +71,9 @@ public static class CombatDecision
                 {
                     if (s == actingSeat) continue;
                     CombatSeatInfo other = info.SeatSlot(s, run.Players[s]);
-                    other.State = NotReady.ReadyToEndTurn;
-                    other.ReadyToEndTurn = cm.IsPlayerReadyToEndTurn(run.Players[s]);
+                    bool otherReadyEnd = cm.IsPlayerReadyToEndTurn(run.Players[s]);
+                    other.State = otherReadyEnd ? NotReady.ReadyToEndTurn : NotReady.Ready;
+                    other.ReadyToEndTurn = otherReadyEnd;
                 }
             }
             CombatSeatInfo seat = info.SeatSlot(actingSeat, player);
@@ -509,10 +510,26 @@ public static class RoomDecisions
     }
 
     /// <summary>SpireHost.Driver.Events/EventRoomHandler.cs Step (solo or co-op local seat, not a FakeMerchant shop).</summary>
-    public static bool Event(EventModel ev, Player owner, EventContext context, Decision d, int actingSeat = 0)
+    public static bool Event(EventModel ev, Player owner, EventContext context, Decision d, int actingSeat = 0, RunState? run = null)
     {
         context.BeginPage(ev);
         context.SeatVotes.Clear();
+        if (run != null && run.Players.Count > 1 && ev.IsShared)
+        {
+            try
+            {
+                var sync = RunManager.Instance?.EventSynchronizer;
+                if (sync != null && sync.IsShared)
+                {
+                    for (int s = 0; s < run.Players.Count; s++)
+                    {
+                        uint? vote = sync.GetPlayerVote(run.Players[s]);
+                        context.SeatVotes.Add(vote.HasValue ? (int)vote.Value : -1);
+                    }
+                }
+            }
+            catch { context.SeatVotes.Clear(); }
+        }
         d.Reset(DecisionKind.Event, null, actingSeat: actingSeat, context: context);
         if (ev.IsFinished)
         {
@@ -583,11 +600,27 @@ public static class RoomDecisions
     }
 
     /// <summary>SpireHost.Driver.Rooms/Treasure.cs TreasureHandler.Step, the three pages of a seat.</summary>
-    public static void Treasure(TreasureRoom room, TreasurePhase page, IReadOnlyList<RelicModel> relics, bool finished, TreasureContext context, Decision d, int actingSeat = 0)
+    public static void Treasure(TreasureRoom room, TreasurePhase page, IReadOnlyList<RelicModel> relics, bool finished, TreasureContext context, Decision d, int actingSeat = 0, RunState? run = null)
     {
         context.Room = room;
         context.Finished = finished;
         context.SeatVotes.Clear();
+        if (run != null && run.Players.Count > 1 && page == TreasurePhase.Relic && !finished)
+        {
+            try
+            {
+                var sync = RunManager.Instance?.TreasureRoomRelicSynchronizer;
+                if (sync != null)
+                {
+                    for (int s = 0; s < run.Players.Count; s++)
+                    {
+                        var vote = sync.GetPlayerVote(run.Players[s]);
+                        context.SeatVotes.Add(vote != null && vote.voteReceived && vote.index.HasValue ? vote.index.Value : -1);
+                    }
+                }
+            }
+            catch { context.SeatVotes.Clear(); }
+        }
         context.Relics = page == TreasurePhase.Relic && !finished ? relics : Array.Empty<RelicModel>();
         d.Reset(DecisionKind.Treasure, null, actingSeat: actingSeat, subKind: (int)page, context: context);
         if (page == TreasurePhase.Chest)

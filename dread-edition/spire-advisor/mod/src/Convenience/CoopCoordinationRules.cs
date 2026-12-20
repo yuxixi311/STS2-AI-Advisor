@@ -90,6 +90,17 @@ public static class CoopCoordinationRules
     public static double BusyGraceMsForPlayers(int playerCount) =>
         playerCount >= 3 ? 450.0 : 350.0;
 
+    /// <summary>
+    /// True only for transient teammate-action animation/queue busy notes where keeping our standing highlights
+    /// visible prevents HUD flicker. Terminal/non-acting states (ReadyToEndTurn, Dead, EnemySide, vote waits)
+    /// must clear standing highlights immediately.
+    /// </summary>
+    public static bool IsTransientCoopBusyNote(string? note) => note switch
+    {
+        "ExecutorRunning" or "QueueNotEmpty" or "ExecutingEffect" or "busy" or "QueuePaused" => true,
+        _ => false,
+    };
+
     public static bool IsAffordable(CoopCardBrief card, int energy)
     {
         if (card.CostsX)

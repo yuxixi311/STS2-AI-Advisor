@@ -335,14 +335,10 @@ public sealed class Scanner
         IOverlayScreen? top = NOverlayStack.Instance?.Peek();
 
         // P1: a selection prompt the game is waiting for (CARD_SELECT), or a nested selection screen.
-        SelectionPrompt? prompt = SelectionCapture.Top();
+        // Filter strictly to the local player so a teammate's open card selection in co-op never freezes or shadows ours.
+        SelectionPrompt? prompt = SelectionCapture.TopFor(me);
         if (prompt != null)
         {
-            if (!ReferenceEquals(prompt.Player, me))
-            {
-                r.Note = "prompt of another player";
-                return false;
-            }
             IReadOnlyCollection<CardModel>? selected = OpenSelection(prompt, top);
             if (selected == null)
             {
@@ -472,7 +468,10 @@ public sealed class Scanner
                 return false;
             }
             EventModel model = rm.EventSynchronizer.GetEventForPlayer(me);
-            if (rm.EventSynchronizer._pendingOptionTasks.Exists(t => !t.IsCompleted))
+            bool eventBusy = run.Players.Count > 1 && !model.IsShared
+                ? (rm.EventSynchronizer.GetPlayerEventState(me)?.lastOptionTask is { IsCompleted: false })
+                : rm.EventSynchronizer._pendingOptionTasks.Exists(t => !t.IsCompleted);
+            if (eventBusy)
             {
                 r.Note = "event option running";
                 return false;
@@ -492,7 +491,7 @@ public sealed class Scanner
                 r.Note = "event loading";
                 return false;
             }
-            return RoomDecisions.Event(model, me, _event, _d, localSeat);
+            return RoomDecisions.Event(model, me, _event, _d, localSeat, run);
         }
         NRestSiteRoom? rest = nrun.RestSiteRoom;
         if (rest != null && run.CurrentRoom is RestSiteRoom)
@@ -560,7 +559,7 @@ public sealed class Scanner
                 r.Note = "waiting for teammates' relic vote";
                 return false;
             }
-            return TreasureDecision(rm, treasure, troom, localSeat, r);
+            return TreasureDecision(rm, run, me, treasure, troom, localSeat, r);
         }
         r.Note = "no decision";
         return false;
@@ -599,7 +598,7 @@ public sealed class Scanner
         return true;
     }
 
-    private bool TreasureDecision(RunManager rm, NTreasureRoom node, TreasureRoom room, int localSeat, ScanResult r)
+    private bool TreasureDecision(RunManager rm, RunState run, Player me, NTreasureRoom node, TreasureRoom room, int localSeat, ScanResult r)
     {
         IReadOnlyList<RelicModel>? relics = rm.TreasureRoomRelicSynchronizer.CurrentRelics;
         if (node._isRelicCollectionOpen)
@@ -609,22 +608,22 @@ public sealed class Scanner
                 r.Note = "relic picking";
                 return false;
             }
-            RoomDecisions.Treasure(room, TreasurePhase.Relic, relics, false, _treasure, _d, localSeat);
+            RoomDecisions.Treasure(room, TreasurePhase.Relic, relics, false, _treasure, _d, localSeat, run);
             return true;
         }
         if (node._proceedButtonState == NTreasureRoom.ProceedButtonState.Proceed)
         {
-            if (AsyncActivityTracker.HasPendingRelicObtain())
+            if (AsyncActivityTracker.HasPendingRelicObtain(me))
             {
                 r.Note = "relic obtain";
                 return false;
             }
-            RoomDecisions.Treasure(room, TreasurePhase.Relic, Array.Empty<RelicModel>(), true, _treasure, _d, localSeat);
+            RoomDecisions.Treasure(room, TreasurePhase.Relic, Array.Empty<RelicModel>(), true, _treasure, _d, localSeat, run);
             return true;
         }
         if (node._chestButton.IsEnabled)
         {
-            RoomDecisions.Treasure(room, TreasurePhase.Chest, Array.Empty<RelicModel>(), false, _treasure, _d, localSeat);
+            RoomDecisions.Treasure(room, TreasurePhase.Chest, Array.Empty<RelicModel>(), false, _treasure, _d, localSeat, run);
             return true;
         }
         r.Note = "chest opening";

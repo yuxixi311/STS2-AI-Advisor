@@ -61,8 +61,12 @@ public static class CoopContext
     }
 
     /// <summary>Pure helper: whether transient Busy frames in co-op should keep the standing HUD recommendation visible.</summary>
-    public static bool ShouldPreserveStandingInCoop(bool isMultiplayer, bool hasStandingAdvice, double busyElapsedMs, int playerCount = 2) =>
-        isMultiplayer && hasStandingAdvice && busyElapsedMs >= 0.0 && busyElapsedMs <= CoopCoordinationRules.BusyGraceMsForPlayers(playerCount);
+    public static bool ShouldPreserveStandingInCoop(bool isMultiplayer, bool hasStandingAdvice, double busyElapsedMs, int playerCount = 2, string? busyNote = null) =>
+        isMultiplayer
+        && hasStandingAdvice
+        && (busyNote == null || CoopCoordinationRules.IsTransientCoopBusyNote(busyNote))
+        && busyElapsedMs >= 0.0
+        && busyElapsedMs <= CoopCoordinationRules.BusyGraceMsForPlayers(playerCount);
 
     /// <summary>Co-op map vote guard: true once the local player has already cast a vote for the current map.</summary>
     public static bool HasVotedOnMap(RunState? run, Player? me)

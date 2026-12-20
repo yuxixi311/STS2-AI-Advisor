@@ -195,6 +195,19 @@ internal static class ConvenienceTests
         Assert(!tg.Suppress(true, 3, 121_000) && tg.JustGaveUp, "TravelGuard releases stuck travel >= 120s");
         Assert(tg.Suppress(true, 4, 125_000) && !tg.JustGaveUp, "TravelGuard re-arms cleanly on next map move");
 
+        // 9. Co-op transient busy vs terminal state classification
+        Assert(CoopCoordinationRules.IsTransientCoopBusyNote("ExecutorRunning")
+            && CoopCoordinationRules.IsTransientCoopBusyNote("QueueNotEmpty")
+            && CoopCoordinationRules.IsTransientCoopBusyNote("ExecutingEffect"),
+            "IsTransientCoopBusyNote keeps highlights during transient teammate animations");
+        Assert(!CoopCoordinationRules.IsTransientCoopBusyNote("ReadyToEndTurn")
+            && !CoopCoordinationRules.IsTransientCoopBusyNote("Dead")
+            && !CoopCoordinationRules.IsTransientCoopBusyNote("EnemySide")
+            && !CoopCoordinationRules.IsTransientCoopBusyNote("waiting for teammates' map vote"),
+            "IsTransientCoopBusyNote clears highlights immediately on ReadyToEndTurn / Dead / EnemySide / vote waits");
+        Assert(CoopCoordinationRules.BusyGraceMsForPlayers(2) == 350.0 && CoopCoordinationRules.BusyGraceMsForPlayers(4) == 450.0,
+            "Adaptive co-op anti-flicker grace: 350ms (2P) / 450ms (3-4P)");
+
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
     }

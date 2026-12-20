@@ -101,6 +101,19 @@ public static class InputLog
 
     private static void PreEnqueue(GameAction action)
     {
+        if (action == null)
+        {
+            return;
+        }
+        RunState? run = RunManager.Instance?.DebugOnlyGetState();
+        if (run != null && run.Players.Count > 1)
+        {
+            Player? me = CoopContext.ResolveLocalPlayer(run, out _);
+            if (me != null && action.OwnerId != me.NetId)
+            {
+                return;
+            }
+        }
         switch (action)
         {
             case PlayCardAction pc:

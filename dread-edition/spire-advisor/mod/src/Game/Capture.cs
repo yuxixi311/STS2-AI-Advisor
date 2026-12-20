@@ -82,7 +82,14 @@ public static class SelectionCapture
     public static int PatchCount { get; private set; }
 
     /// <summary>The newest prompt whose Task is not complete; completed prompts are dropped.</summary>
-    public static SelectionPrompt? Top()
+    public static SelectionPrompt? Top() => TopFor(null);
+
+    /// <summary>
+    /// The newest open prompt belonging to <paramref name="player"/> (or any player when null).
+    /// In co-op multiplayer every peer executes <c>CardSelectCmd.From*</c> for every player, so filtering
+    /// to the local seat prevents a teammate's open card selection from freezing our advisor or shadowing ours.
+    /// </summary>
+    public static SelectionPrompt? TopFor(Player? player)
     {
         for (int i = _open.Count - 1; i >= 0; i--)
         {
@@ -91,7 +98,19 @@ public static class SelectionCapture
                 _open.RemoveAt(i);
             }
         }
-        return _open.Count == 0 ? null : _open[_open.Count - 1];
+        if (player == null)
+        {
+            return _open.Count == 0 ? null : _open[_open.Count - 1];
+        }
+        for (int i = _open.Count - 1; i >= 0; i--)
+        {
+            Player? owner = _open[i].Player;
+            if (owner != null && (ReferenceEquals(owner, player) || owner.NetId == player.NetId))
+            {
+                return _open[i];
+            }
+        }
+        return null;
     }
 
     public static void Clear() => _open.Clear();
@@ -673,7 +692,7 @@ public static class PreviewCloneGuard
 /// </summary>
 public static class AsyncActivityTracker
 {
-    private static readonly List<Task> _relicObtains = new List<Task>(4);
+    private static readonly List<(Player? Owner, Task Task)> _relicObtains = new List<(Player?, Task)>(4);
     private static readonly List<(Reward Reward, Task Task)> _rewardSelects = new List<(Reward, Task)>(4);
     private static readonly List<Task> _shopRelicFlashes = new List<Task>(8);
 
@@ -701,11 +720,11 @@ public static class AsyncActivityTracker
         }
     }
 
-    private static void AfterRelicObtain(Task<RelicModel>? __result)
+    private static void AfterRelicObtain(Player? player, Task<RelicModel>? __result)
     {
         if (__result != null && !__result.IsCompleted)
         {
-            _relicObtains.Add(__result);
+            _relicObtains.Add((player, __result));
         }
     }
 
@@ -759,16 +778,23 @@ public static class AsyncActivityTracker
         HasPendingShopRelicFlash();
     }
 
-    public static bool HasPendingRelicObtain()
+    public static bool HasPendingRelicObtain(Player? me = null)
     {
+        bool pending = false;
         for (int i = _relicObtains.Count - 1; i >= 0; i--)
         {
-            if (_relicObtains[i].IsCompleted)
+            if (_relicObtains[i].Task.IsCompleted)
             {
                 _relicObtains.RemoveAt(i);
             }
+            else if (me == null || _relicObtains[i].Owner == null
+                || ReferenceEquals(_relicObtains[i].Owner, me)
+                || _relicObtains[i].Owner!.NetId == me.NetId)
+            {
+                pending = true;
+            }
         }
-        return _relicObtains.Count > 0;
+        return pending;
     }
 
     public static bool HasPendingRewardInSet(RewardsSet set)
