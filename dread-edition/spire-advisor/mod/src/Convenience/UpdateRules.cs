@@ -40,15 +40,67 @@ public static class UpdateRules
     public const string ReleaseTag = "v2.0.0-unified";
     public const string SteamAppId = "2868840";
 
-    public const string CompiledBuild = "2026.12.20.7";
+    public const string CompiledBuild = "2026.12.20.8";
     public const string CompiledModelVersion = "v2-std6+dread1-fp16";
 
     public static readonly string[] ManifestUrls =
     {
+        $"https://github.com/{RepoSlug}/releases/download/{ReleaseTag}/version_v2.json",
         $"https://raw.githubusercontent.com/{RepoSlug}/dread-mode/version_v2.json",
         $"https://raw.githubusercontent.com/{RepoSlug}/main/version_v2.json",
-        $"https://github.com/{RepoSlug}/releases/download/{ReleaseTag}/version_v2.json",
     };
+
+    /// <summary>Appends a cache-busting timestamp query parameter so CDN/proxy caches never serve stale manifests.</summary>
+    public static string WithCacheBuster(string url, long unixSeconds)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return url;
+        }
+        char sep = url.Contains('?', StringComparison.Ordinal) ? '&' : '?';
+        return $"{url}{sep}t={unixSeconds}";
+    }
+
+    /// <summary>
+    /// Always trusts the actual running assembly's compiled build for code-update detection, so a stale or
+    /// prematurely written version_v2.json on disk can never blind the updater to a newer DLL release.
+    /// </summary>
+    public static string ResolveEffectiveLocalBuild(string compiledBuild, string? manifestBuild)
+    {
+        if (!string.IsNullOrWhiteSpace(compiledBuild))
+        {
+            return compiledBuild.Trim();
+        }
+        return (manifestBuild ?? "").Trim();
+    }
+
+    /// <summary>Selects the newest valid manifest across multiple mirrored/CDN endpoints.</summary>
+    public static UpdateManifest? PickNewestManifest(IEnumerable<UpdateManifest?> manifests)
+    {
+        UpdateManifest? best = null;
+        foreach (UpdateManifest? m in manifests)
+        {
+            if (m == null)
+            {
+                continue;
+            }
+            if (best == null)
+            {
+                best = m;
+                continue;
+            }
+            int cmp = CompareBuild(m.Build, best.Build);
+            if (cmp > 0)
+            {
+                best = m;
+            }
+            else if (cmp == 0 && best.ModOnly == null && m.ModOnly != null)
+            {
+                best = m;
+            }
+        }
+        return best;
+    }
 
     public static string DefaultReleaseUrl =>
         $"https://github.com/{RepoSlug}/releases/tag/{ReleaseTag}";

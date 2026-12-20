@@ -1,20 +1,20 @@
 {
-    "build":  "2026.12.20.7",
-    "version":  "2.0.6",
+    "build":  "2026.12.20.8",
+    "version":  "2.0.7",
     "model_version":  "v2-std6+dread1-fp16",
     "game_version":  "v0.115.0",
-    "summary_zh":  "统一新底模 v2.0.6：彻底修复 Steam Deck / Steam Input 模式下 L3 手柄组合键无法生效的问题（原生接入 STS2 SteamControllerInputStrategy + Godot Controller InputMap + 原始手柄三层检测、60Hz 逐帧捕获不漏按；同时支持 L3+十字键 与更顺手的 L3+右摇杆 方向、新增 L3+RT 切详情，并在按住 L3 时屏蔽游戏原热键防误触结束回合/开地图）；保留 v2.0.5 扇形亮金框、v2.0.4 提速与主菜单焦点修复。",
-    "summary_en":  "Unified v2.0.6: fixed Steam Deck / Steam Input L3 gamepad chords not firing (reads STS2 SteamControllerInputStrategy + Godot Controller InputMap + raw joypad simultaneously at 60 Hz, supports both L3+D-Pad and L3+Right-Stick directions, adds L3+RT for details, and shields overlapping game hotkeys via NHotkeyManager while L3 is held); includes v2.0.5 tilted hand-fan gold frames and v2.0.4 speedups.",
+    "summary_zh":  "统一新底模 v2.0.7：修复一键更新在 Steam Deck / 高延迟网络下因 raw.githubusercontent.com 5 分钟 CDN 缓存或首个源超时拖死备用源导致无法检出新版的问题（改为三源并行带防缓存参数取最新版本、编译版本号权威校验、SteamOS 原子重命名替换 DLL）；完整包含 v2.0.6 Steam Input 手柄 L3 组合键修复、v2.0.5 扇形亮金框与 v2.0.4 提速。",
+    "summary_en":  "Unified v2.0.7: fixed in-game updater missing new releases due to raw.githubusercontent.com 5-min CDN cache or shared-timeout starvation (parallel cache-busted multi-source check selecting highest build, compiled-build truth guard, and POSIX atomic rename swap on SteamOS); includes v2.0.6 Steam Input L3 chords, v2.0.5 tilted hand-fan gold frames, and v2.0.4 speedups.",
     "release_url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v2.0.0-unified",
     "assets":  {
                    "mod_only":  {
                                     "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-ModOnly.zip",
-                                    "sha256":  "da08f37e40adbd0457949c698d332a7f27e77dcb6d5cb3a1e3542a0a99b117ff",
+                                    "sha256":  "0734669d63589c533e2c3e469edb2a3dee485584e1947a29e8e50ca20e80ef3f",
                                     "size_mb":  2
                                 },
                    "full_fp16":  {
                                      "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-fp16-Full.zip",
-                                     "sha256":  "4599768b4999ac9f16782114601c06bc43a57ef628bff1b9389bac68b7a0c9a1",
+                                     "sha256":  "323b85295a28a1c351288f2cf2a485a37f908362eb267224f56f3a22b67f187d",
                                      "size_mb":  305
                                  }
                }

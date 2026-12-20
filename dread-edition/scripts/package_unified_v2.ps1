@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.20.7",
+    [string]$BuildId = "2026.12.20.8",
     [string]$ModelVersion = "v2-std6+dread1-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -57,11 +57,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.6"
+        version       = "2.0.7"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.6：彻底修复 Steam Deck / Steam Input 模式下 L3 手柄组合键无法生效的问题（原生接入 STS2 SteamControllerInputStrategy + Godot Controller InputMap + 原始手柄三层检测、60Hz 逐帧捕获不漏按；同时支持 L3+十字键 与更顺手的 L3+右摇杆 方向、新增 L3+RT 切详情，并在按住 L3 时屏蔽游戏原热键防误触结束回合/开地图）；保留 v2.0.5 扇形亮金框、v2.0.4 提速与主菜单焦点修复。"
-        summary_en    = "Unified v2.0.6: fixed Steam Deck / Steam Input L3 gamepad chords not firing (reads STS2 SteamControllerInputStrategy + Godot Controller InputMap + raw joypad simultaneously at 60 Hz, supports both L3+D-Pad and L3+Right-Stick directions, adds L3+RT for details, and shields overlapping game hotkeys via NHotkeyManager while L3 is held); includes v2.0.5 tilted hand-fan gold frames and v2.0.4 speedups."
+        summary_zh    = "统一新底模 v2.0.7：修复一键更新在 Steam Deck / 高延迟网络下因 raw.githubusercontent.com 5 分钟 CDN 缓存或首个源超时拖死备用源导致无法检出新版的问题（改为三源并行带防缓存参数取最新版本、编译版本号权威校验、SteamOS 原子重命名替换 DLL）；完整包含 v2.0.6 Steam Input 手柄 L3 组合键修复、v2.0.5 扇形亮金框与 v2.0.4 提速。"
+        summary_en    = "Unified v2.0.7: fixed in-game updater missing new releases due to raw.githubusercontent.com 5-min CDN cache or shared-timeout starvation (parallel cache-busted multi-source check selecting highest build, compiled-build truth guard, and POSIX atomic rename swap on SteamOS); includes v2.0.6 Steam Input L3 chords, v2.0.5 tilted hand-fan gold frames, and v2.0.4 speedups."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{

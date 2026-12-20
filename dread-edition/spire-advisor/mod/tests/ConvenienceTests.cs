@@ -148,6 +148,17 @@ internal static class ConvenienceTests
         UpdatePlan? noPlan = UpdateRules.Evaluate("2026.12.21.1", "v2-std6+dread2-fp16", m, isLinux: false);
         Assert(noPlan == null, "Evaluate returns null when build and models are current");
 
+        // Multi-source CDN stale-cache immunity, compiled-build truth, and cache-buster URLs
+        UpdateManifest? staleM = UpdateRules.ParseManifest("{\"build\":\"2026.12.20.5\",\"model_version\":\"v2-std6+dread1-fp16\"}");
+        UpdateManifest? freshM = UpdateRules.ParseManifest("{\"build\":\"2026.12.20.8\",\"model_version\":\"v2-std6+dread1-fp16\"}");
+        UpdateManifest? picked = UpdateRules.PickNewestManifest(new[] { staleM, null, freshM });
+        Assert(picked != null && picked.Build == "2026.12.20.8", "PickNewestManifest chooses newest build even when stale CDN copy comes first");
+        Assert(UpdateRules.ResolveEffectiveLocalBuild("2026.12.20.5", "2026.12.20.7") == "2026.12.20.5",
+            "ResolveEffectiveLocalBuild trusts compiled DLL build so an ahead version_v2.json never blinds updater");
+        Assert(UpdateRules.WithCacheBuster("https://example.com/v.json", 123) == "https://example.com/v.json?t=123"
+            && UpdateRules.WithCacheBuster("https://example.com/v.json?a=1", 123) == "https://example.com/v.json?a=1&t=123",
+            "WithCacheBuster appends ?t= or &t= cleanly");
+
         // 4. Zip-slip protection & config preservation
         string dstRoot = Path.Combine(Path.GetTempPath(), "sa_zip_test");
         Assert(UpdateRules.IsSafeZipEntryPath("mods/SpireAdvisor/SpireAdvisor.dll", dstRoot), "Zip-slip allows normal relative path");

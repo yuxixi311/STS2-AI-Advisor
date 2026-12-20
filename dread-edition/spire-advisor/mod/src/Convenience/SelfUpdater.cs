@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -108,7 +109,7 @@ public sealed class SelfUpdater
     public string ReadLocalBuild()
     {
         UpdateManifest? local = ReadLocalManifest();
-        return local != null && !string.IsNullOrWhiteSpace(local.Build) ? local.Build : UpdateRules.CompiledBuild;
+        return UpdateRules.ResolveEffectiveLocalBuild(UpdateRules.CompiledBuild, local?.Build);
     }
 
     public string ReadLocalModelVersion()
@@ -159,26 +160,15 @@ public sealed class SelfUpdater
     {
         try
         {
-            string? json = null;
-            using CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            foreach (string url in UpdateRules.ManifestUrls)
+            long ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            Task<UpdateManifest?>[] tasks = new Task<UpdateManifest?>[UpdateRules.ManifestUrls.Length];
+            for (int i = 0; i < UpdateRules.ManifestUrls.Length; i++)
             {
-                try
-                {
-                    using HttpResponseMessage resp = await Http.GetAsync(url, cts.Token).ConfigureAwait(false);
-                    if (resp.IsSuccessStatusCode)
-                    {
-                        json = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
-                        if (!string.IsNullOrWhiteSpace(json))
-                        {
-                            break;
-                        }
-                    }
-                }
-                catch { }
+                string baseUrl = UpdateRules.ManifestUrls[i];
+                tasks[i] = FetchManifestAsync(baseUrl, ts);
             }
-
-            UpdateManifest? remote = UpdateRules.ParseManifest(json);
+            UpdateManifest?[] results = await Task.WhenAll(tasks).ConfigureAwait(false);
+            UpdateManifest? remote = UpdateRules.PickNewestManifest(results);
             string curBuild = ReadLocalBuild();
             string curModel = ReadLocalModelVersion();
             bool isLinux = OperatingSystem.IsLinux();
@@ -205,6 +195,10 @@ public sealed class SelfUpdater
             {
                 Log.Info($"update available: {curBuild} ({curModel}) -> {plan.Remote.Build} ({plan.Remote.ModelVersion})");
             }
+            else if (remote != null)
+            {
+                Log.Info($"update check: up to date (local={curBuild}/{curModel}, remote={remote.Build}/{remote.ModelVersion})");
+            }
         }
         catch (Exception ex)
         {
@@ -216,6 +210,34 @@ public sealed class SelfUpdater
             Log.Warn("SelfUpdater check failed: " + ex.Message);
         }
         NotifyChanged();
+    }
+
+    private static async Task<UpdateManifest?> FetchManifestAsync(string baseUrl, long unixSeconds)
+    {
+        try
+        {
+            using CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Get, UpdateRules.WithCacheBuster(baseUrl, unixSeconds));
+            req.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+            using HttpResponseMessage resp = await Http.SendAsync(req, cts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                Log.Warn($"SelfUpdater manifest HTTP {(int)resp.StatusCode} from {baseUrl}");
+                return null;
+            }
+            string json = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            UpdateManifest? parsed = UpdateRules.ParseManifest(json);
+            if (parsed != null)
+            {
+                Log.Info($"SelfUpdater manifest {parsed.Build} ({parsed.ModelVersion}) from {baseUrl}");
+            }
+            return parsed;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"SelfUpdater manifest fetch failed ({baseUrl}): {ex.Message}");
+            return null;
+        }
     }
 
     public void OpenModal()
@@ -261,8 +283,10 @@ public sealed class SelfUpdater
             string zipPath = Path.Combine(workDir, "update.zip");
             UpdateAsset asset = plan.Asset!;
 
-            using (HttpResponseMessage resp = await Http.GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+            using (HttpRequestMessage dlReq = new HttpRequestMessage(HttpMethod.Get, UpdateRules.WithCacheBuster(asset.Url, DateTimeOffset.UtcNow.ToUnixTimeSeconds())))
             {
+                dlReq.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+                using HttpResponseMessage resp = await Http.SendAsync(dlReq, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
                 resp.EnsureSuccessStatusCode();
                 long? total = resp.Content.Headers.ContentLength;
                 await using Stream src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
@@ -395,17 +419,29 @@ public sealed class SelfUpdater
             }
             else
             {
-                // Linux / SteamOS (works inside Steam Deck Gaming Mode): POSIX allows atomic in-place replace
+                // Linux / SteamOS (works inside Steam Deck Gaming Mode): atomic rename(2) swap so we never
+                // truncate an active mmap'd SpireAdvisor.dll inode in place.
                 CopyDirectoryPreservingConfig(stagedModDir, targetModDir);
+                string stagedDll = Path.Combine(stagedModDir, "SpireAdvisor.dll");
+                string targetDll = Path.Combine(targetModDir, "SpireAdvisor.dll");
+                if (File.Exists(stagedDll) && File.Exists(targetDll))
+                {
+                    long wantLen = new FileInfo(stagedDll).Length;
+                    long gotLen = new FileInfo(targetDll).Length;
+                    if (wantLen != gotLen)
+                    {
+                        throw new IOException($"SpireAdvisor.dll swap size mismatch ({gotLen} != {wantLen}) in {targetModDir}");
+                    }
+                }
                 if (stagedModelsDir != null && Directory.Exists(stagedModelsDir))
                 {
                     Directory.CreateDirectory(targetModelsDir);
                     foreach (string pt in Directory.GetFiles(stagedModelsDir, "*.pt"))
                     {
-                        File.Copy(pt, Path.Combine(targetModelsDir, Path.GetFileName(pt)), overwrite: true);
+                        AtomicCopyFile(pt, Path.Combine(targetModelsDir, Path.GetFileName(pt)));
                     }
                 }
-                File.Copy(stagedManifestPath, Path.Combine(targetModDir, "version_v2.json"), overwrite: true);
+                AtomicCopyFile(stagedManifestPath, Path.Combine(targetModDir, "version_v2.json"));
                 string sh = Path.Combine(targetModDir, "server", "start_server.sh");
                 if (File.Exists(sh))
                 {
@@ -416,6 +452,7 @@ public sealed class SelfUpdater
                     catch { }
                 }
                 try { Directory.Delete(workDir, recursive: true); } catch { }
+                Log.Info($"SelfUpdater Linux atomic swap complete in {targetModDir} -> {plan.Remote.Build}");
 
                 lock (_lock)
                 {
@@ -458,6 +495,18 @@ public sealed class SelfUpdater
         return null;
     }
 
+    private static void AtomicCopyFile(string src, string dst)
+    {
+        string? dir = Path.GetDirectoryName(dst);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+        string tmp = dst + ".sa_tmp";
+        File.Copy(src, tmp, overwrite: true);
+        File.Move(tmp, dst, overwrite: true);
+    }
+
     private static void CopyDirectoryPreservingConfig(string srcDir, string dstDir)
     {
         foreach (string file in Directory.GetFiles(srcDir, "*", SearchOption.AllDirectories))
@@ -468,12 +517,7 @@ public sealed class SelfUpdater
                 continue;
             }
             string dest = Path.Combine(dstDir, rel);
-            string? dir = Path.GetDirectoryName(dest);
-            if (!string.IsNullOrEmpty(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-            File.Copy(file, dest, overwrite: true);
+            AtomicCopyFile(file, dest);
         }
     }
 
