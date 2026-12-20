@@ -159,3 +159,17 @@ Durable decisions for **STS2-AI-Advisor**. Update existing entries when supersed
 
 **Rationale:** On 300 real `v0.115.0` Dread Mode games (`50×6`, `dom_ok=300/300`, `0` errors, `0` truncations), zero-shot `SpireNet v2.2` standard-mode weights beat pure-Rust `sts2-rs` baselines on every character by `2.5×–5.3×` (`FOOL 14% vs 5%`, `NECROBINDER 32% vs 6%`, `SILENT 32% vs 11%`, `REGENT 38% vs 11.5%`, `IRONCLAD 38% vs 15.5%`, `DEFECT 60% vs 15%`), boosting 6-role streak probability **`1,407.7×`** (`0.1242%` ≈ `1/805` vs `0.000088%` ≈ `1/1,133,353`). The gap stems from model capacity (`8L/12L 384d` dedicated per-role vs `4L 256d` shared), exact real-`sts2.dll` training (`SpireHost`) vs Rust reimplementation, and `Calc5/6` deterministic counterfactual solvers (`POT_CALC`, `TURN_CALC6`, `FOE_CALC6`).  
 **Consequences:** Heavy `SpireNet` weights, venvs, and Dread fine-tuning runs stay on **`D:\`** (`128+ GB` free; never `E:\`). Tactical decisions (Claws count, potion timing, Wuppy block economy) remain policy/search responsibilities rather than hardcoded heuristics.
+
+---
+
+## DEC-13: Unified v2.0.0 Base Replacement (`SpireNet v2.2` + `SpireAdvisor`, Retiring Legacy Pure-Rust `SpireMentor`) — Verified (`2026-12-20`)
+
+**Decision:** Replace the legacy pure-Rust `SpireMentor` stack completely with a single unified **`STS2-AI-Advisor v2.0.0`** built on MIT `SpireAdvisor` + `SpireNet v2.2` covering **both Standard A0–A10 (`91.83%` avg) and Dread A10** in one dual-mode lossless `fp16` package (`304.0 MiB` Full / `1.4 MiB` ModOnly), with 100% of legacy convenience features ported over:
+- **2–4P Co-op Multiplayer:** `CoopContext.ResolveLocalPlayer`, `SEAT` view encoding with `LocalContext.NetId` preservation, per-seat character auto-switching, ally target labels, and `350 ms` anti-flicker standing advice grace.
+- **Game Speed (`0.5x–8x`) & Auto-1x Reset:** `GameSpeed.cs` (`NHitStop` preservation), HUD quick toolbar + F11 controls, automatic `1x` speed reset when Auto-Play / Combat-Only Autobattle engages, and `VfxCap` (`64`/`256` vanilla combat VFX cap).
+- **Full AI Assist Suite:** Default-ON single-step assist (`F9`), full Auto-Play (`F10`), Combat-Only Autobattle (`Shift+F10`), and Crystal Sphere distinct **3×3 Gold** vs **1×1 Cyan** bounding frames + auto-divination.
+- **Steam Deck / SteamOS & One-Click Auto-Updater:** Native Linux `start_server.sh` (auto-installs portable Python 3.11 + CPU-only PyTorch ~180 MB), `GamepadChords` (`L3` hold-chords), POSIX-slash release zips with `install_windows.ps1` + `install_steamos.sh`, and `SelfUpdater.cs` + `version_v2.json` supporting `~1.4 MiB` hotfixes and full `fp16` model pack updates on both Windows and SteamOS Gaming Mode.
+
+**Rationale:** User explicitly decided against maintaining two separate stacks ("直接发一个新底模的新版本，老的那个直接就相当于作废了；所有原来老版本的便利化措施全部覆盖到新版本里，包括一键更新、多人模式"). Dual-mode `fp16` storage cuts footprint in half with `0/360` Top-1 flips and zero CPU latency overhead, while `discover_character_ckpts_by_mode` automatically picks Standard v2.2 weights in Standard runs and fine-tuned Dread weights in Dread runs.
+
+**Consequences:** `v2.0.0-unified` becomes the official Latest Release; legacy `v0.114.0-release` remains archived in Git history. Remaining `dread-v2` fine-tuned weights (`FOOL r3`, `SILENT`, `REGENT`, `IRONCLAD`, `DEFECT`) will ship seamlessly via `version_v2.json` in-game auto-updates as GPU training completes and passes paired verification.
