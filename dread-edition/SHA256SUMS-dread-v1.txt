@@ -1,0 +1,8 @@
+3377ecd5a9ab63d53b1b8b9ef3186e3369e0d3c3383e1ded21ea6410eb8e9547  STS2-Dread-Advisor-v1-ModOnly.zip
+b666c568dc61eec4e5973545b063cdc4d9d4cf56f2feef91d09e129300ea91dd  STS2-Dread-Advisor-v1-fp16-Full.zip
+57694e3042544f6123eafb25a009dcd7fc8e26609894985386ab6d72426ccfa7  models/DEFECT-dread-v1-s48d12-fp16-ema.pt
+50176f21620885e4d580052bfd6cc98f74e44e6f6ed28d9c1ada9631386f111b  models/IRONCLAD-dread-v1-s49r4-fp16-ema.pt
+de013f002ef7c9c82613cd6b84c7425f297b5d2a5c8db2ea1259206acc5ff707  models/REGENT-dread-v1-s58r4-fp16-ema.pt
+9cd667392542e0b800af4cac03a8781f46061e49de929efad56f9f5924795211  models/SILENT-dread-v1-s59r4-fp16-ema.pt
+f1744086483b63c21641465ef7bcd7a9162b8b77ffa63ce4f1dbe3c95d498fd6  models/FOOL-dread-v1-r2it0035-fp16-ema.pt
+434d9c298929b85764f90b0c3a551e92e5110eb628d3098d6f8bd83c4eea483b  models/NECROBINDER-dread-v1-r3it0042-fp16-ema.pt

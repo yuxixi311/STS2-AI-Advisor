@@ -1,0 +1,151 @@
+{
+  "game_version": "v0.115.0",
+  "mode": "dread_a10",
+  "rotation_order": [
+    "IRONCLAD",
+    "SILENT",
+    "REGENT",
+    "NECROBINDER",
+    "DEFECT",
+    "FOOL"
+  ],
+  "optimal_start": "NECROBINDER",
+  "streak_6role_prob": 0.0027119,
+  "streak_6role_1_in": 368.7,
+  "optimal_start_expected_runs": 546.5,
+  "optimal_start_expected_decisions": 348065,
+  "models": {
+    "IRONCLAD": {
+      "path": "D:\\SpireNetEval\\models\\IRONCLAD-s49r4-h18-v97070-ema.pt",
+      "source": "SpireNet v2.2 zero-shot baseline",
+      "eval_n": 200,
+      "wins": 90,
+      "win_rate": 0.45,
+      "wilson_95": [
+        0.3826,
+        0.5192
+      ],
+      "avg_floor": 39.17,
+      "avg_dec": 596.9,
+      "dec_win": 771.7,
+      "dec_loss": 453.9,
+      "losses_by_act": [
+        38,
+        26,
+        46
+      ],
+      "losses_fl_ge17": 95,
+      "mult_plus5pp": 1.111
+    },
+    "SILENT": {
+      "path": "D:\\SpireNetEval\\models\\SILENT-s59r4-h18-v244774-ema.pt",
+      "source": "SpireNet v2.2 zero-shot baseline (r1 it0040 79/200 tie, not promoted)",
+      "eval_n": 200,
+      "wins": 78,
+      "win_rate": 0.39,
+      "wilson_95": [
+        0.3251,
+        0.4591
+      ],
+      "avg_floor": 37.55,
+      "avg_dec": 742.0,
+      "dec_win": 1002.4,
+      "dec_loss": 575.5,
+      "losses_by_act": [
+        44,
+        30,
+        48
+      ],
+      "losses_fl_ge17": 103,
+      "mult_plus5pp": 1.128
+    },
+    "REGENT": {
+      "path": "D:\\SpireNetEval\\models\\REGENT-s58r4-h15-v64618-ema.pt",
+      "source": "SpireNet v2.2 zero-shot baseline",
+      "eval_n": 200,
+      "wins": 79,
+      "win_rate": 0.395,
+      "wilson_95": [
+        0.3298,
+        0.4641
+      ],
+      "avg_floor": 37.11,
+      "avg_dec": 673.3,
+      "dec_win": 950.3,
+      "dec_loss": 492.4,
+      "losses_by_act": [
+        45,
+        36,
+        40
+      ],
+      "losses_fl_ge17": 105,
+      "mult_plus5pp": 1.127
+    },
+    "NECROBINDER": {
+      "path": "D:\\SpireNetEval\\runs\\necro_dread_r3\\NECROBINDER-dread-it0042-ema.pt",
+      "source": "fine-tuned (r2 ref-KL + r3 macro_micro GAE + shaping=0.05 + Act2/3 PLR; +3.0pp / +1.84 fl vs 77/300 base)",
+      "eval_n": 300,
+      "wins": 86,
+      "win_rate": 0.2867,
+      "wilson_95": [
+        0.2384,
+        0.3403
+      ],
+      "avg_floor": 33.5,
+      "avg_dec": 626.7,
+      "dec_win": 1005.6,
+      "dec_loss": 474.4,
+      "losses_by_act": [
+        99,
+        47,
+        68
+      ],
+      "losses_fl_ge17": 169,
+      "mult_plus5pp": 1.174
+    },
+    "DEFECT": {
+      "path": "D:\\SpireNetEval\\models\\DEFECT-s48d12-h15-v104813-ema.pt",
+      "source": "SpireNet v2.2 zero-shot baseline",
+      "eval_n": 200,
+      "wins": 92,
+      "win_rate": 0.46,
+      "wilson_95": [
+        0.3923,
+        0.5292
+      ],
+      "avg_floor": 39.74,
+      "avg_dec": 713.4,
+      "dec_win": 934.6,
+      "dec_loss": 524.9,
+      "losses_by_act": [
+        40,
+        21,
+        47
+      ],
+      "losses_fl_ge17": 96,
+      "mult_plus5pp": 1.109
+    },
+    "FOOL": {
+      "path": "D:\\SpireNetEval\\runs\\fool_dread_r2\\FOOL-dread-it0035-ema.pt",
+      "source": "fine-tuned (r1 1M + r2 0.9M S54 recipe; +4.3pp / +3.25 fl vs 76/300 base)",
+      "eval_n": 300,
+      "wins": 89,
+      "win_rate": 0.2967,
+      "wilson_95": [
+        0.2478,
+        0.3507
+      ],
+      "avg_floor": 36.8,
+      "avg_dec": 543.6,
+      "dec_win": 773.1,
+      "dec_loss": 446.8,
+      "losses_by_act": [
+        81,
+        34,
+        96
+      ],
+      "losses_fl_ge17": 183,
+      "mult_plus5pp": 1.169
+    }
+  }
+}

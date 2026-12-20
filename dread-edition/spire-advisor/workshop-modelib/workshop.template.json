@@ -1,0 +1,15 @@
+{
+  "title": "Modelib.SpireNet — 全 6 角色 SpireNet AI 模型与适配插件 (Modelib 0.10+)",
+  "description": "",
+  "visibility": "public",
+  "tags": [
+    "Quality of Life",
+    "UI"
+  ],
+  "dependencies": [
+    3848138220,
+    3848197697
+  ],
+  "contentDescriptors": [],
+  "changeNote": "v1.6.3: Enable Calc5 (67107611) & Calc6/Calc6r4 (134216475) reset_flags, fix ShrinkPower cache / English LocText baseline / FromDeck source attribution / Stratagem AfterShuffle, port Pandora's Box RNG-safe ref IEnumerable guards, fix UiConfirmOnly cancel loop, headless CardReward/Bundle translation, FoulPotion/WinHistory, and runner poison_lethal / advise leak / reset_flags_mismatch cache bugs."
+}

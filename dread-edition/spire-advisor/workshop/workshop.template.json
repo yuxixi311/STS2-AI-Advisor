@@ -1,0 +1,12 @@
+{
+  "title": "SpireAdvisor — AI 决策顾问 & 自动打牌 (AI Advisor & Auto-Play)",
+  "description": "",
+  "visibility": "private",
+  "tags": [
+    "Quality of Life",
+    "UI"
+  ],
+  "dependencies": [],
+  "contentDescriptors": [],
+  "changeNote": "v1.9.0: Adapt to Slay the Spire 2 v0.115.0; fix Windows save-file handle lock, shop DoRelicFlash NRE crash, port-47800 collision fallback, installer torch DLL retry loop & Store Python discovery, TheGambitPower lethal cliff, UXGuard edge cases, and Apple MPS scatter_reduce; add F11 Custom Speed Presets, single-language UI selector, live HUD Scale/Top-N/Top-P, handheld clickable Details/Fold mini-pill, and full Mod & model step version display."
+}

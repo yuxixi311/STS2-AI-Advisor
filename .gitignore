@@ -10,6 +10,10 @@ staging/
 tools/*/target/
 target/
 
+# C# / .NET build artifacts
+bin/
+obj/
+
 # Python caches & virtual environments
 __pycache__/
 *.py[cod]

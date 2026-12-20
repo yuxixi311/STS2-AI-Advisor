@@ -1,0 +1,53 @@
+[h1]SpireAdvisor v1.9.0 — Real-Time 6-Role AI Advisor & Watchable Auto-Play for Slay the Spire 2[/h1]
+
+[b]SpireAdvisor[/b] brings trained [url=https://github.com/YuuLuo/spirenet]SpireNet[/url] reinforcement-learning agents for all 6 characters (Standard & Dread modes, up to [code]Calc6r6[/code]) directly into [b]Slay the Spire 2 (v0.115.0)[/b]. At every decision point, see ranked action probabilities, win chance [b]P(Win)[/b], native top-bar live win rate, state value [b]V[/b], and on-screen Top-K highlights — or toggle watchable auto-play at any time.
+
+[b]Zero-Hassle Bundled Server:[/b] The pure-Python local inference server is bundled right inside the Workshop mod — it [b]starts automatically when you launch the game[/b] and [b]exits cleanly when you close the game[/b].
+
+[h2]🆕 What's New in v1.9.0[/h2]
+[list]
+[*][b]Slay the Spire 2 v0.115.0 Adaptation[/b]: Updated observation encoder hooks and English localization baseline for [code]v0.115.0[/code] with 100% compatibility for all existing SpireNet weights.
+[*][b]Critical Stability & Gameplay Fixes[/b]: Fixed Windows save-file handle inheritance lock (Win32 handle allowlist), shop 0.4s [code]DoRelicFlash[/code] NRE crash, port-47800 foreign-service collision (hello probe + auto free-port fallback), installer [code]import torch[/code] DLL retry loop & Store Python discovery, [code]TheGambitPower[/code] lethal cliff, UXGuard safeguards (Dolly's Mirror Curse ban, Fiddle + Gambling Chip, Lava Lamp / Wing Charm, Ectoplasm, v0.114/v0.115 counter relics), and Apple Silicon MPS [code]int32[/code] scatter_reduce compatibility.
+[*][b]UI, Language & Handheld Upgrades[/b]: Full Mod version and untruncated model filename + training step display; F11 Custom Speed Presets (save/load/delete all 12 timers), single-language UI selector (Follow Game / Chinese / English), live HUD Scale (65%–180%) & Top-N / Top-P filtering, plus clickable HUD Details & Fold-to-mini-pill buttons for handheld/touch play.
+[/list]
+
+[h2]🚀 2-Step Setup (No Manual Server Scripts Needed)[/h2]
+[olist]
+[*][b]Subscribe[/b] on Steam Workshop and enable SpireAdvisor in [b]Settings → Mods[/b] (restart once on first-time mod approval).
+[*]Download one or more [code].pt[/code] model checkpoints (compatible with v0.115.0 / v0.114.0) from GitHub Releases:
+[url=https://github.com/YuuLuo/spirenet/releases]https://github.com/YuuLuo/spirenet/releases[/url]
+(supports all 6 characters — Ironclad, Silent, Defect, Regent, Necrobinder, Fool — including the new 6-role 19M EMA weights and legacy v2.0 weights; one file per character; multiple characters hot-switch automatically).
+[*]Launch the game and click [b]"📂 Open Models Folder"[/b] on the HUD panel (stored safely in [code]%LOCALAPPDATA%\SpireAdvisor\models\[/code] so Workshop updates never wipe your weights). Drop the [code].pt[/code] file(s) in — [b]no game restart needed[/b], SpireAdvisor detects them within seconds and boots the local server automatically!
+[/olist]
+
+[b]Zero-Install Automatic Bootstrap & Lifecycle:[/b]
+[list]
+[*][b]No Python installation required![/b] Reuses 64-bit system Python 3.10–3.13 (in [code]~/.spireadvisor/venv[/code]) if present; otherwise automatically downloads an isolated ~11 MB portable Python 3.11 runtime into [code]~/.spireadvisor/py311[/code] (no admin rights, no registry/PATH edits).
+[*]On first run, automatically installs [code]torch[/code] + [code]numpy[/code] (1–3 min once; live progress in HUD, with automatic mirror fallback and self-healing if interrupted). Subsequent launches connect in seconds and cleanly terminate the server tree when the game closes.
+[*]If you already run an external server on [code]127.0.0.1:47800[/code], the mod passively attaches to it without spawning or killing it. Toggle Auto-Manage Server or restart anytime in the [b]F11 Settings[/b] menu.
+[/list]
+
+[h2]✨ Key Features[/h2]
+[list]
+[*][b]Real-Time AI HUD[/b]: Ranked Top-8 legal actions, [b]P(Win)[/b], [b]V[/b], post-combat predicted HP, remaining floors, and millisecond latency. Left-drag to move (position auto-saved).
+[*][b]In-Game Settings Menu (F11 / HUD ⚙)[/b]: 4 speed presets, 12 delay sliders, auto-restart character/ascension selectors (default [code]AUTO / -1[/code] follows last run), plus one-click Open Models Folder & Restart Server buttons.
+[*][b]On-Screen Top-K Highlights (F6)[/b]: Pulsing gold frame on #1 recommended card (with red target enemy marker), map node, potion, shop slot, event, rest, reward, or card selection.
+[*][b]Single-Step Assist (F9, OFF) & Watchable Auto-Play (F10, OFF)[/b]: Backed by enhanced [b]UXGuard[/b] zero-loss polish (safe poison-lethal auto End Turn, reward reopen guard, pointless potion discard guard).
+[*][b]Multi-Mod Compatible[/b]: Compatible with BaseLib and content mods; bilingual English / 中文; works on Windows & macOS.
+[/list]
+
+[h2]⌨️ Hotkeys[/h2]
+[list]
+[*][b]F6[/b] — Toggle on-screen Top-K highlights (ON by default)
+[*][b]F7[/b] — Toggle details (Δlogit, entropy, latency)
+[*][b]F8[/b] — Show / hide HUD overlay
+[*][b]F9[/b] — Single-step assist click (enable in F11 Settings)
+[*][b]F10[/b] — Toggle watchable auto-play ON / OFF (OFF by default)
+[*][b]F11[/b] — Open / close Settings menu (or click ⚙ on HUD)
+[/list]
+
+[h2]🛡️ Fair-Play & Safety[/h2]
+[list]
+[*][b]Strict Public-Information Boundary[/b]: Reads only state visible on screen — never reads draw order, RNG seeds, or unrevealed rooms.
+[*][b]Zero Rule / Save Modification[/b]: Settings, models, and logs live outside the game save directory. Singleplayer only.
+[/list]
