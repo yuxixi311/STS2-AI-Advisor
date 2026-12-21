@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.21.2",
+    [string]$BuildId = "2026.12.21.3",
     [string]$ModelVersion = "v2-std6+dread3-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -58,11 +58,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.9"
+        version       = "2.0.10"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.9（多人联机紧急热修）：彻底修复开启 2–4 人联机模式时 RunContext.SeatScreen / SeatStatusBits 遗留单人桩代码抛出「SpireAdvisor encodes single-seat runs only（只支持单人）」导致无法推理的致命 Bug，改为实时读取官方联机同步器状态（战斗/奖励/地图投票/换幕就绪/共享事件/宝箱/火堆）；完整保留 v2.0.8 全套 9 份无损 fp16 双模权重与全部便利化体验。"
-        summary_en    = "Unified v2.0.9 (Co-op Multiplayer hotfix): fixed fatal NotSupportedException ('SpireAdvisor encodes single-seat runs only') in RunContext.SeatScreen/SeatStatusBits when entering 2-4P multiplayer runs by reading live read-only co-op synchronizers (combat, rewards, map votes, act-ready, shared events, treasure, rest site); includes full v2.0.8 9-model dual-mode fp16 lineup and all convenience features."
+        summary_zh    = "统一新底模 v2.0.10：新增 Steam Deck / 手柄免鼠标一键快速更新组合键「L3 + LT (L2)」——按住左摇杆按压(L3)+左扳机(LT)即可免触控板/鼠标全自动检查、下载并安装更新，装完再按一次 L3+LT 立即退出重启生效（若已是最新版再按 L3+LT 关闭弹窗，战斗中自动屏蔽误触抽牌堆）；完整包含 v2.0.9 多人联机 RunContext 彻底修复与 v2.0.8 全套 9 份无损 fp16 权重。"
+        summary_en    = "Unified v2.0.10: added zero-mouse Steam Deck / gamepad quick-update chord 'L3 + LT (L2)' — hold L3 and pull LT to automatically check, download, and install updates without a mouse/trackpad, then press L3+LT once more to quit and apply (or close if already up-to-date, with draw-pile hotkey shielded); includes v2.0.9 multi-seat co-op RunContext fix and v2.0.8 9-model fp16 lineup."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{

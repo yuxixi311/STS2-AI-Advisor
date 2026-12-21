@@ -347,6 +347,26 @@ internal static class ConvenienceTests
         Assert(fullBits == 0x3F,
             "CoopSeatStateRules: all 6 H5 SeatStatus bits map cleanly to bits 0..5 (0x3F)");
 
+        // 14. Zero-mouse gamepad quick-update state machine (L3 + LT)
+        Assert(UpdateRules.DecideQuickUpdateAction(checking: false, downloading: false, appliedWaitingRestart: true, hasAvailablePlan: true, modalVisible: true)
+            == UpdateRules.QuickUpdateAction.QuitToApplyRestart,
+            "QuickUpdate: applied & waiting restart -> QuitToApplyRestart on next L3+LT");
+        Assert(UpdateRules.DecideQuickUpdateAction(checking: false, downloading: true, appliedWaitingRestart: false, hasAvailablePlan: true, modalVisible: true)
+            == UpdateRules.QuickUpdateAction.ToggleModalWhileBusy,
+            "QuickUpdate: downloading -> ToggleModalWhileBusy without interrupting transfer");
+        Assert(UpdateRules.DecideQuickUpdateAction(checking: true, downloading: false, appliedWaitingRestart: false, hasAvailablePlan: false, modalVisible: false)
+            == UpdateRules.QuickUpdateAction.AttachAutoApplyAndShowModal,
+            "QuickUpdate: checking in flight -> AttachAutoApplyAndShowModal");
+        Assert(UpdateRules.DecideQuickUpdateAction(checking: false, downloading: false, appliedWaitingRestart: false, hasAvailablePlan: true, modalVisible: false)
+            == UpdateRules.QuickUpdateAction.StartDownloadNow,
+            "QuickUpdate: update already discovered -> StartDownloadNow immediately without mouse click");
+        Assert(UpdateRules.DecideQuickUpdateAction(checking: false, downloading: false, appliedWaitingRestart: false, hasAvailablePlan: false, modalVisible: true)
+            == UpdateRules.QuickUpdateAction.CloseModalUpToDate,
+            "QuickUpdate: up-to-date modal open -> CloseModalUpToDate cleanly");
+        Assert(UpdateRules.DecideQuickUpdateAction(checking: false, downloading: false, appliedWaitingRestart: false, hasAvailablePlan: false, modalVisible: false)
+            == UpdateRules.QuickUpdateAction.StartCheckAndAutoApply,
+            "QuickUpdate: idle & no plan -> StartCheckAndAutoApply");
+
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
     }

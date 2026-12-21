@@ -455,7 +455,7 @@ public sealed class Hud : IDisposable
         {
             _updateBtn.Visible = vis;
             _updateBtn.Text = text ?? "";
-            _updateBtn.TooltipText = SpireAdvisor.Decisions.Labels.Chinese ? "点击打开一键更新窗口" : "Click to open one-click updater";
+            _updateBtn.TooltipText = SpireAdvisor.Decisions.Labels.Chinese ? "点击或按手柄 L3+LT 一键更新" : "Click or press L3+LT for one-click update";
             ResetSize();
         }
     }

@@ -35,6 +35,7 @@ public sealed class SelfUpdater
     private string _status = "";
     private double _ratio = -1.0;
     private bool _manualTriggered;
+    private bool _autoApplyOnFound;
 
     // Modal UI (main thread only)
     private CanvasLayer? _layer;
@@ -81,7 +82,7 @@ public sealed class SelfUpdater
                 bool zh = Labels.Chinese;
                 if (_appliedWaitingRestart)
                 {
-                    return zh ? "已安装更新 · 重启生效" : "Update applied · Restart";
+                    return zh ? "已安装更新 · 按 L3+LT 退出生效" : "Update applied · L3+LT to quit";
                 }
                 if (_downloading)
                 {
@@ -97,7 +98,7 @@ public sealed class SelfUpdater
                     string tag = _plan.IsFullPackage
                         ? (zh ? $"含新权重 ~{_plan.Asset?.SizeMb ?? 0}MB" : $"w/ models ~{_plan.Asset?.SizeMb ?? 0}MB")
                         : (zh ? $"热更 ~{_plan.Asset?.SizeMb ?? 3}MB" : $"hotfix ~{_plan.Asset?.SizeMb ?? 3}MB");
-                    return zh ? $"⬆ 新版本 {_plan.Remote.Build} ({tag})" : $"⬆ Update {_plan.Remote.Build} ({tag})";
+                    return zh ? $"⬆ 新版本 {_plan.Remote.Build} ({tag} · L3+LT)" : $"⬆ Update {_plan.Remote.Build} ({tag} · L3+LT)";
                 }
                 return string.IsNullOrEmpty(_status)
                     ? (zh ? $"当前 v{Entry.Version} ({ReadLocalBuild()})" : $"Current v{Entry.Version} ({ReadLocalBuild()})")
@@ -132,12 +133,16 @@ public sealed class SelfUpdater
         return null;
     }
 
-    public void CheckInBackground(bool manual = false)
+    public void CheckInBackground(bool manual = false, bool autoApplyOnFound = false)
     {
         lock (_lock)
         {
             if (_checking || _downloading)
             {
+                if (autoApplyOnFound && _checking)
+                {
+                    _autoApplyOnFound = true;
+                }
                 if (manual)
                 {
                     Callable.From(ShowModal).CallDeferred();
@@ -146,7 +151,10 @@ public sealed class SelfUpdater
             }
             _checking = true;
             _manualTriggered = manual;
-            _status = Labels.Chinese ? "正在连接 GitHub 检查更新..." : "Checking GitHub for updates...";
+            _autoApplyOnFound = autoApplyOnFound;
+            _status = autoApplyOnFound
+                ? (Labels.Chinese ? "正在检查更新（发现新版将自动下载安装）..." : "Checking for updates (auto-install if found)...")
+                : (Labels.Chinese ? "正在连接 GitHub 检查更新..." : "Checking GitHub for updates...");
         }
         NotifyChanged();
         if (manual)
@@ -154,6 +162,77 @@ public sealed class SelfUpdater
             Callable.From(ShowModal).CallDeferred();
         }
         _ = Task.Run(CheckWorkerAsync);
+    }
+
+    /// <summary>
+    /// Zero-mouse gamepad quick-update entry point (L3 + LT):
+    ///   - If an update is already found -> immediately opens modal and downloads/installs it.
+    ///   - If idle -> opens modal, checks all mirrors, and auto-downloads/installs if a newer build is found.
+    ///   - If already installed on SteamOS/Linux -> quits cleanly so relaunching activates the new version.
+    ///   - If downloading -> toggles progress modal visibility.
+    ///   - If already up-to-date with modal open -> closes modal cleanly.
+    /// </summary>
+    public void TriggerQuickUpdate()
+    {
+        UpdateRules.QuickUpdateAction action;
+        lock (_lock)
+        {
+            bool modalVisible = _layer != null && GodotObject.IsInstanceValid(_layer) && _layer.Visible;
+            action = UpdateRules.DecideQuickUpdateAction(
+                checking: _checking,
+                downloading: _downloading,
+                appliedWaitingRestart: _appliedWaitingRestart,
+                hasAvailablePlan: _plan != null && _plan.Asset != null,
+                modalVisible: modalVisible);
+            if (action == UpdateRules.QuickUpdateAction.AttachAutoApplyAndShowModal)
+            {
+                _autoApplyOnFound = true;
+                _manualTriggered = true;
+                _status = Labels.Chinese
+                    ? "正在检查更新（发现新版将自动下载安装）..."
+                    : "Checking for updates (auto-install if found)...";
+            }
+        }
+        Log.Info($"SelfUpdater quick-update chord -> {action}");
+        switch (action)
+        {
+            case UpdateRules.QuickUpdateAction.QuitToApplyRestart:
+                try { NGame.Instance?.Quit(); } catch { }
+                break;
+            case UpdateRules.QuickUpdateAction.ToggleModalWhileBusy:
+                Callable.From(() =>
+                {
+                    if (_layer != null && GodotObject.IsInstanceValid(_layer) && _layer.Visible)
+                    {
+                        _layer.Visible = false;
+                    }
+                    else
+                    {
+                        ShowModal();
+                    }
+                }).CallDeferred();
+                break;
+            case UpdateRules.QuickUpdateAction.AttachAutoApplyAndShowModal:
+                NotifyChanged();
+                OpenModal();
+                break;
+            case UpdateRules.QuickUpdateAction.StartDownloadNow:
+                OpenModal();
+                StartDownload();
+                break;
+            case UpdateRules.QuickUpdateAction.CloseModalUpToDate:
+                Callable.From(() =>
+                {
+                    if (_layer != null && GodotObject.IsInstanceValid(_layer))
+                    {
+                        _layer.Visible = false;
+                    }
+                }).CallDeferred();
+                break;
+            case UpdateRules.QuickUpdateAction.StartCheckAndAutoApply:
+                CheckInBackground(manual: true, autoApplyOnFound: true);
+                break;
+        }
     }
 
     private async Task CheckWorkerAsync()
@@ -174,17 +253,20 @@ public sealed class SelfUpdater
             bool isLinux = OperatingSystem.IsLinux();
             UpdatePlan? plan = UpdateRules.Evaluate(curBuild, curModel, remote, isLinux);
 
+            bool shouldAutoApply = false;
             lock (_lock)
             {
                 _checking = false;
                 _plan = plan;
+                shouldAutoApply = _autoApplyOnFound && plan != null && plan.Asset != null;
+                _autoApplyOnFound = false;
                 if (remote == null)
                 {
-                    _status = Labels.Chinese ? "暂无法连接更新源（不影响游玩）" : "Update check offline (non-fatal)";
+                    _status = Labels.Chinese ? "暂无法连接更新源（不影响游玩 · 按 L3+LT 关闭）" : "Update check offline (press L3+LT to close)";
                 }
                 else if (plan == null)
                 {
-                    _status = Labels.Chinese ? $"已是最新版本 ({curBuild})" : $"Up to date ({curBuild})";
+                    _status = Labels.Chinese ? $"已是最新版本 ({curBuild}) · 再按 L3+LT 关闭" : $"Up to date ({curBuild}) · press L3+LT to close";
                 }
                 else
                 {
@@ -199,13 +281,20 @@ public sealed class SelfUpdater
             {
                 Log.Info($"update check: up to date (local={curBuild}/{curModel}, remote={remote.Build}/{remote.ModelVersion})");
             }
+            if (shouldAutoApply)
+            {
+                Log.Info($"SelfUpdater quick-update auto-starting download for {plan!.Remote.Build}");
+                StartDownload();
+                return;
+            }
         }
         catch (Exception ex)
         {
             lock (_lock)
             {
                 _checking = false;
-                _status = Labels.Chinese ? "检查更新失败" : "Update check failed";
+                _autoApplyOnFound = false;
+                _status = Labels.Chinese ? "检查更新失败 · 再按 L3+LT 关闭" : "Update check failed · press L3+LT to close";
             }
             Log.Warn("SelfUpdater check failed: " + ex.Message);
         }
@@ -458,7 +547,9 @@ public sealed class SelfUpdater
                 {
                     _downloading = false;
                     _appliedWaitingRestart = true;
-                    _status = Labels.Chinese ? "更新已就地安装完成！点击下方按钮退出游戏，重新启动即可生效。" : "Update applied! Quit and relaunch the game to activate.";
+                    _status = Labels.Chinese
+                        ? "更新已就地安装完成！再按一次 L3+LT（或点击下方按钮）退出游戏，重开即生效。"
+                        : "Update applied! Press L3+LT again (or click below) to quit and relaunch.";
                 }
                 NotifyChanged();
             }
@@ -600,6 +691,14 @@ public sealed class SelfUpdater
         _closeBtn = new Button { Text = zh ? "关闭" : "Close", FocusMode = Control.FocusModeEnum.None };
         _closeBtn.Pressed += () => { if (_layer != null) _layer.Visible = false; };
         row.AddChild(_closeBtn);
+
+        Label hintLbl = MakeLabel(
+            zh ? "手柄免鼠标快捷操作：按住 L3 + LT 一键检查/下载/安装；装完再按 L3 + LT 退出重启生效"
+               : "Gamepad zero-mouse shortcut: hold L3 + LT to check/install; press L3 + LT again when done to quit",
+            11,
+            Hud.Muted);
+        hintLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        vb.AddChild(hintLbl);
     }
 
     private static Label MakeLabel(string text, int size, Color color)

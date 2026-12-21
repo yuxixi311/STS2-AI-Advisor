@@ -175,7 +175,8 @@ public sealed class AdvisorLoop : IDisposable
             onSpeedUp: () => GameSpeed.Step(1),
             onSpeedReset: () => GameSpeed.ResetTo1x(),
             onToggleFold: () => _hud.SetCollapsed(!_hud.Collapsed, notify: true),
-            onToggleSettings: () => _settings.Toggle());
+            onToggleSettings: () => _settings.Toggle(),
+            onQuickUpdate: () => SelfUpdater.Instance.TriggerQuickUpdate());
         _onSpeedChanged = scale =>
         {
             _hud?.SetSpeedState(scale);

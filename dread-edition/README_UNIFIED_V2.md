@@ -35,6 +35,7 @@
      - `L3 + Y`：一键关闭倍速回 1x
      - `L3 + X`：折叠 / 展开迷你悬浮条
      - `L3 + Back/View`：打开设置（F11）
+     - **`L3 + LT (L2)`：免鼠标一键快速更新**（自动检查→发现新版立刻下载安装→装完再按一次 `L3 + LT` 退出重启生效；若已是最新版再按一次关闭弹窗）
 5. **游戏内一键自动更新（Windows & Steam Deck 通用）**
    - 启动静默检测 `version_v2.json`：仅代码热更自动拉取 `~3 MB ModOnly` 包，新增恐惧权重自动拉取 `fp16-Full` 包；校验 SHA-256 与路径安全、严格保留 `SpireAdvisor.config.json` 与 `~/.spireadvisor` 虚拟环境。
    - Windows 自动退出→替换→通过 Steam 重启游戏；Steam Deck 游戏模式直接原子就地替换→退出重开即生效。

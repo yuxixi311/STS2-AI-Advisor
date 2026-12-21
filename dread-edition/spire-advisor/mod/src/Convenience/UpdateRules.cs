@@ -40,7 +40,7 @@ public static class UpdateRules
     public const string ReleaseTag = "v2.0.0-unified";
     public const string SteamAppId = "2868840";
 
-    public const string CompiledBuild = "2026.12.21.2";
+    public const string CompiledBuild = "2026.12.21.3";
     public const string CompiledModelVersion = "v2-std6+dread3-fp16";
 
     public static readonly string[] ManifestUrls =
@@ -264,6 +264,56 @@ public static class UpdateRules
     {
         string name = Path.GetFileName(relativePath);
         return string.Equals(name, "SpireAdvisor.config.json", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Zero-mouse state machine action for the gamepad L3+LT quick-update chord.</summary>
+    public enum QuickUpdateAction
+    {
+        StartCheckAndAutoApply,
+        AttachAutoApplyAndShowModal,
+        StartDownloadNow,
+        ToggleModalWhileBusy,
+        CloseModalUpToDate,
+        QuitToApplyRestart,
+    }
+
+    /// <summary>
+    /// Decides what the gamepad L3+LT quick-update chord should do from the updater's current state:
+    ///   - Already applied &amp; waiting for restart -> quit cleanly so the updated DLL activates on relaunch.
+    ///   - Downloading -> toggle progress modal visibility without interrupting download.
+    ///   - Checking -> arm auto-apply on discovery and show progress modal.
+    ///   - Update already discovered -> open modal and begin downloading/installing immediately.
+    ///   - Up-to-date with modal open -> close modal cleanly (no mouse needed).
+    ///   - Idle &amp; up-to-date -> open modal, run a fresh check, and auto-download/install if a newer build exists.
+    /// </summary>
+    public static QuickUpdateAction DecideQuickUpdateAction(
+        bool checking,
+        bool downloading,
+        bool appliedWaitingRestart,
+        bool hasAvailablePlan,
+        bool modalVisible)
+    {
+        if (appliedWaitingRestart)
+        {
+            return QuickUpdateAction.QuitToApplyRestart;
+        }
+        if (downloading)
+        {
+            return QuickUpdateAction.ToggleModalWhileBusy;
+        }
+        if (checking)
+        {
+            return QuickUpdateAction.AttachAutoApplyAndShowModal;
+        }
+        if (hasAvailablePlan)
+        {
+            return QuickUpdateAction.StartDownloadNow;
+        }
+        if (modalVisible)
+        {
+            return QuickUpdateAction.CloseModalUpToDate;
+        }
+        return QuickUpdateAction.StartCheckAndAutoApply;
     }
 
     private static string PsQuote(string s) => "'" + s.Replace("'", "''") + "'";

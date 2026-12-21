@@ -26,6 +26,7 @@ namespace SpireAdvisor.Convenience;
 ///   L3 + Y                               -> Reset game speed to 1x (Backspace)
 ///   L3 + X                               -> Fold / expand compact mini-pill
 ///   L3 + Back/View                       -> Open / close Settings menu (F11)
+///   L3 + LT (L2)                         -> Zero-mouse one-click quick update (check -> auto-install -> quit to apply)
 /// </summary>
 public sealed class GamepadChords : IDisposable
 {
@@ -75,6 +76,7 @@ public sealed class GamepadChords : IDisposable
         MegaInput.topPanel,
         MegaInput.viewDeckAndTabLeft,
         MegaInput.viewExhaustPileAndTabRight,
+        MegaInput.viewDrawPile,
         MegaInput.viewDiscardPile,
     };
 
@@ -102,7 +104,8 @@ public sealed class GamepadChords : IDisposable
         Action onSpeedUp,
         Action onSpeedReset,
         Action onToggleFold,
-        Action onToggleSettings)
+        Action onToggleSettings,
+        Action onQuickUpdate)
     {
         Enabled = enabled;
         _chords = new[]
@@ -122,6 +125,8 @@ public sealed class GamepadChords : IDisposable
             new ChordBinding(8, "SpeedReset1x", JoyButton.Y, "Confirm", Controller.faceButtonNorth, onSpeedReset),
             new ChordBinding(9, "ToggleFold", JoyButton.X, "Top_Panel", Controller.faceButtonWest, onToggleFold),
             new ChordBinding(10, "ToggleSettings", JoyButton.Back, "View_Map", Controller.selectButton, onToggleSettings),
+            new ChordBinding(11, "QuickUpdate", JoyButton.Invalid, "View_Draw_Pile", Controller.leftTrigger, onQuickUpdate,
+                controllerAltAction: MegaInput.viewDrawPile, rawAxis: JoyAxis.TriggerLeft, rawAxisSign: +1),
         };
         _guardLayer = new CanvasLayer
         {

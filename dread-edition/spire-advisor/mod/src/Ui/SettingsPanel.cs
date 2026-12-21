@@ -430,7 +430,7 @@ public sealed class SettingsPanel : IDisposable
         Button spUp = MakeButton(convRow, "»", 12, new Color(1f, 1f, 1f, 0.06f), new Color(accentDim, 0.60f), Hud.Cream);
         spUp.Pressed += () => { GameSpeed.Step(1); RefreshFromConfig(); };
 
-        Button checkUpdBtn = MakeButton(convRow, zh ? "⬆ 检查 / 一键更新" : "⬆ Check / Update", 12, new Color(Hud.Good, 0.16f), new Color(Hud.Good, 0.72f), Hud.Good);
+        Button checkUpdBtn = MakeButton(convRow, zh ? "⬆ 检查 / 一键更新 (L3+LT)" : "⬆ Check / Update (L3+LT)", 12, new Color(Hud.Good, 0.16f), new Color(Hud.Good, 0.72f), Hud.Good);
         checkUpdBtn.Pressed += () =>
         {
             if (SelfUpdater.Instance.HasUpdateAvailable)

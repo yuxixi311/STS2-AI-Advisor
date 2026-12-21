@@ -86,5 +86,5 @@ fi
 echo ""
 echo "Done! Launch Slay the Spire 2 (Native Linux / SteamOS), enable SpireAdvisor in Settings -> Mods."
 echo "First run auto-installs portable Python 3.11 + CPU-only PyTorch (~180 MB) into ~/.spireadvisor."
-echo "Steam Deck L3 chords: L3+Up (assist), L3+Right (auto), L3+Down (fight-only), L3+L1/R1 (speed), L3+Y (1x), L3+Back (Settings)."
+echo "Steam Deck L3 chords: L3+Up (assist), L3+Right (auto), L3+Down (fight-only), L3+L1/R1 (speed), L3+Y (1x), L3+Back (Settings), L3+LT (Quick Update)."
 echo "Future updates can be installed in one click right inside Gaming Mode!"
