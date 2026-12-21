@@ -329,6 +329,24 @@ internal static class ConvenienceTests
         chords.Reset();
         Assert(chords.RisingChord(2, modifierHeld: true, buttonDown: true), "GamepadChordTracker: Reset() cleanly clears latches on L3 release");
 
+        // 13. Multi-seat RunContext screen & status bit rules (obs erratum H5: eliminates single-seat NotSupportedException)
+        Assert(CoopSeatStateRules.ComputeSeatScreenKindCode(inCombat: true, hasOpenRewards: true, actReady: false, mapOpenOrVoted: false, roomKindCode: CoopSeatStateRules.ScreenEvent) == CoopSeatStateRules.ScreenCombat,
+            "CoopSeatStateRules: combat takes top priority over rewards/room");
+        Assert(CoopSeatStateRules.ComputeSeatScreenKindCode(inCombat: false, hasOpenRewards: true, actReady: true, mapOpenOrVoted: true, roomKindCode: CoopSeatStateRules.ScreenShop) == CoopSeatStateRules.ScreenReward,
+            "CoopSeatStateRules: open rewards screen reported ahead of actReady/map/room");
+        Assert(CoopSeatStateRules.ComputeSeatScreenKindCode(inCombat: false, hasOpenRewards: false, actReady: true, mapOpenOrVoted: true, roomKindCode: CoopSeatStateRules.ScreenEvent) == CoopSeatStateRules.ScreenNone,
+            "CoopSeatStateRules: actReady seat reports ScreenNone while waiting for teammates");
+        Assert(CoopSeatStateRules.ComputeSeatScreenKindCode(inCombat: false, hasOpenRewards: false, actReady: false, mapOpenOrVoted: true, roomKindCode: CoopSeatStateRules.ScreenShop) == CoopSeatStateRules.ScreenMap,
+            "CoopSeatStateRules: map open or voted reports ScreenMap");
+        Assert(CoopSeatStateRules.ComputeSeatScreenKindCode(inCombat: false, hasOpenRewards: false, actReady: false, mapOpenOrVoted: false, roomKindCode: CoopSeatStateRules.ScreenRest) == CoopSeatStateRules.ScreenRest,
+            "CoopSeatStateRules: falls back cleanly to room screen kind");
+        int mapVoteBits = CoopSeatStateRules.ComputeSeatStatusBits(proceededToMap: false, votedMap: true, actReady: false, votedSharedEvent: false, votedTreasure: false, restDone: false);
+        Assert(mapVoteBits == (CoopSeatStateRules.BitProceeded | CoopSeatStateRules.BitVotedMap),
+            "CoopSeatStateRules: VotedMap automatically implies Proceeded bit");
+        int fullBits = CoopSeatStateRules.ComputeSeatStatusBits(proceededToMap: true, votedMap: true, actReady: true, votedSharedEvent: true, votedTreasure: true, restDone: true);
+        Assert(fullBits == 0x3F,
+            "CoopSeatStateRules: all 6 H5 SeatStatus bits map cleanly to bits 0..5 (0x3F)");
+
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
     }

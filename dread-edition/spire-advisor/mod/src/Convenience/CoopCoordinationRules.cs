@@ -343,3 +343,66 @@ public sealed class TravelGuard
         JustGaveUp = false;
     }
 }
+
+/// <summary>
+/// Pure obs-schema-v1 (Erratum H5) per-seat screen &amp; status bit computation shared between the live
+/// multi-seat <c>RunContext</c> shim and unit tests. Numeric values match <c>SpireHost.Driver.DecisionKind</c>
+/// and <c>SpireHost.Driver.SeatStatus</c> exactly.
+/// </summary>
+public static class CoopSeatStateRules
+{
+    public const int ScreenNone = 0;
+    public const int ScreenMap = 1;
+    public const int ScreenCombat = 2;
+    public const int ScreenReward = 4;
+    public const int ScreenEvent = 6;
+    public const int ScreenShop = 7;
+    public const int ScreenRest = 8;
+    public const int ScreenTreasure = 9;
+
+    public const int BitProceeded = 1 << 0;
+    public const int BitVotedMap = 1 << 1;
+    public const int BitActReady = 1 << 2;
+    public const int BitVotedSharedPage = 1 << 3;
+    public const int BitVotedTreasure = 1 << 4;
+    public const int BitRestDone = 1 << 5;
+
+    /// <summary>
+    /// Computes GLOBAL[56 + s] (<c>SeatStatus</c> bitmask) from public read-only multiplayer synchronizer state.
+    /// Casting a map vote always implies the seat has proceeded to the map.
+    /// </summary>
+    public static int ComputeSeatStatusBits(
+        bool proceededToMap,
+        bool votedMap,
+        bool actReady,
+        bool votedSharedEvent,
+        bool votedTreasure,
+        bool restDone)
+    {
+        int bits = 0;
+        if (proceededToMap || votedMap) bits |= BitProceeded;
+        if (votedMap) bits |= BitVotedMap;
+        if (actReady) bits |= BitActReady;
+        if (votedSharedEvent) bits |= BitVotedSharedPage;
+        if (votedTreasure) bits |= BitVotedTreasure;
+        if (restDone) bits |= BitRestDone;
+        return bits;
+    }
+
+    /// <summary>
+    /// Computes GLOBAL[52 + s] (<c>DecisionKind</c> code) matching SpireHost.Driver/RunContext.SeatScreen(int).
+    /// </summary>
+    public static int ComputeSeatScreenKindCode(
+        bool inCombat,
+        bool hasOpenRewards,
+        bool actReady,
+        bool mapOpenOrVoted,
+        int roomKindCode)
+    {
+        if (inCombat) return ScreenCombat;
+        if (hasOpenRewards) return ScreenReward;
+        if (actReady) return ScreenNone;
+        if (mapOpenOrVoted) return ScreenMap;
+        return roomKindCode;
+    }
+}

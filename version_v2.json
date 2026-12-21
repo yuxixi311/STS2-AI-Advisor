@@ -1,20 +1,20 @@
 {
-    "build":  "2026.12.21.1",
-    "version":  "2.0.8",
+    "build":  "2026.12.21.2",
+    "version":  "2.0.9",
     "model_version":  "v2-std6+dread3-fp16",
     "game_version":  "v0.115.0",
-    "summary_zh":  "统一新底模 v2.0.8（含新恐惧权重）：晋升静默猎手恐惧模式 A10 专精权重 SILENT-dread-v2-r2it0042-fp16-ema.pt（300 种子实测 120/300 = 40.0%，较基线 110/300 提升 +3.33pp，且在 0..199 与盲测 200..299 均稳定净胜 +5 局）；其余四角色完成全量训练与盲测验证，储君/铁甲/故障保留更优的 v2.2 权重不凑数；全套 9 份双模 fp16 权重将六角色一命连穿率推升至 1/361.0（+42.7%）。完整包含 v2.0.7 更新器修复与全部便利化体验。",
-    "summary_en":  "Unified v2.0.8 (new Dread fp16 model): promoted SILENT Dread A10 specialist SILENT-dread-v2-r2it0042-fp16-ema.pt (120/300 = 40.0%, +3.33pp over 110/300 baseline, +5 wins on both seeds 0..199 and blind seeds 200..299); completed full 4-role Dread wave verification (REGENT/IRONCLAD/DEFECT keep stronger v2.2 weights); 9-weight dual-mode fp16 lineup raises 6-role one-life streak probability to 1/361.0 (+42.7%). Includes all v2.0.7 updater fixes and convenience features.",
+    "summary_zh":  "统一新底模 v2.0.9（多人联机紧急热修）：彻底修复开启 2–4 人联机模式时 RunContext.SeatScreen / SeatStatusBits 遗留单人桩代码抛出「SpireAdvisor encodes single-seat runs only（只支持单人）」导致无法推理的致命 Bug，改为实时读取官方联机同步器状态（战斗/奖励/地图投票/换幕就绪/共享事件/宝箱/火堆）；完整保留 v2.0.8 全套 9 份无损 fp16 双模权重与全部便利化体验。",
+    "summary_en":  "Unified v2.0.9 (Co-op Multiplayer hotfix): fixed fatal NotSupportedException (\u0027SpireAdvisor encodes single-seat runs only\u0027) in RunContext.SeatScreen/SeatStatusBits when entering 2-4P multiplayer runs by reading live read-only co-op synchronizers (combat, rewards, map votes, act-ready, shared events, treasure, rest site); includes full v2.0.8 9-model dual-mode fp16 lineup and all convenience features.",
     "release_url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v2.0.0-unified",
     "assets":  {
                    "mod_only":  {
                                     "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-ModOnly.zip",
-                                    "sha256":  "dad26c550de7c3fe461259ee3014d6d56dde39e3d679ab829f2eaadb186fa95e",
+                                    "sha256":  "c336c34c07500a5e2c7f206b12f964d8f6db7ae76c5148916971494d0234bd77",
                                     "size_mb":  2
                                 },
                    "full_fp16":  {
                                      "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-fp16-Full.zip",
-                                     "sha256":  "14c559b172df29c6c5d0e1cdc2e1ad389dca65aff9bfd8503d8a9dc9f43f5b9d",
+                                     "sha256":  "f601185b15aaccc65310599e3fa75d4449777ba3268f8b12bf95034d61e9774a",
                                      "size_mb":  341
                                  }
                }
