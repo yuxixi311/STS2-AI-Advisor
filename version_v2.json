@@ -1,21 +1,21 @@
 {
-    "build":  "2026.12.20.8",
-    "version":  "2.0.7",
-    "model_version":  "v2-std6+dread1-fp16",
+    "build":  "2026.12.21.1",
+    "version":  "2.0.8",
+    "model_version":  "v2-std6+dread3-fp16",
     "game_version":  "v0.115.0",
-    "summary_zh":  "统一新底模 v2.0.7：修复一键更新在 Steam Deck / 高延迟网络下因 raw.githubusercontent.com 5 分钟 CDN 缓存或首个源超时拖死备用源导致无法检出新版的问题（改为三源并行带防缓存参数取最新版本、编译版本号权威校验、SteamOS 原子重命名替换 DLL）；完整包含 v2.0.6 Steam Input 手柄 L3 组合键修复、v2.0.5 扇形亮金框与 v2.0.4 提速。",
-    "summary_en":  "Unified v2.0.7: fixed in-game updater missing new releases due to raw.githubusercontent.com 5-min CDN cache or shared-timeout starvation (parallel cache-busted multi-source check selecting highest build, compiled-build truth guard, and POSIX atomic rename swap on SteamOS); includes v2.0.6 Steam Input L3 chords, v2.0.5 tilted hand-fan gold frames, and v2.0.4 speedups.",
+    "summary_zh":  "统一新底模 v2.0.8（含新恐惧权重）：晋升静默猎手恐惧模式 A10 专精权重 SILENT-dread-v2-r2it0042-fp16-ema.pt（300 种子实测 120/300 = 40.0%，较基线 110/300 提升 +3.33pp，且在 0..199 与盲测 200..299 均稳定净胜 +5 局）；其余四角色完成全量训练与盲测验证，储君/铁甲/故障保留更优的 v2.2 权重不凑数；全套 9 份双模 fp16 权重将六角色一命连穿率推升至 1/361.0（+42.7%）。完整包含 v2.0.7 更新器修复与全部便利化体验。",
+    "summary_en":  "Unified v2.0.8 (new Dread fp16 model): promoted SILENT Dread A10 specialist SILENT-dread-v2-r2it0042-fp16-ema.pt (120/300 = 40.0%, +3.33pp over 110/300 baseline, +5 wins on both seeds 0..199 and blind seeds 200..299); completed full 4-role Dread wave verification (REGENT/IRONCLAD/DEFECT keep stronger v2.2 weights); 9-weight dual-mode fp16 lineup raises 6-role one-life streak probability to 1/361.0 (+42.7%). Includes all v2.0.7 updater fixes and convenience features.",
     "release_url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v2.0.0-unified",
     "assets":  {
                    "mod_only":  {
                                     "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-ModOnly.zip",
-                                    "sha256":  "0734669d63589c533e2c3e469edb2a3dee485584e1947a29e8e50ca20e80ef3f",
+                                    "sha256":  "dad26c550de7c3fe461259ee3014d6d56dde39e3d679ab829f2eaadb186fa95e",
                                     "size_mb":  2
                                 },
                    "full_fp16":  {
                                      "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-fp16-Full.zip",
-                                     "sha256":  "323b85295a28a1c351288f2cf2a485a37f908362eb267224f56f3a22b67f187d",
-                                     "size_mb":  305
+                                     "sha256":  "14c559b172df29c6c5d0e1cdc2e1ad389dca65aff9bfd8503d8a9dc9f43f5b9d",
+                                     "size_mb":  341
                                  }
                }
 }

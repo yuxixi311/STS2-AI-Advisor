@@ -2,15 +2,15 @@
 Package STS2-AI-Advisor v2.0.0 (Unified Standard A0-A10 + Dread A10 + 2-4P Co-op + Full Convenience Suite):
   1. Builds SpireAdvisor.dll (v2.0.0) against v0.115.0 sts2.publicized.dll (0 warnings, 0 errors)
   2. Packages STS2-AI-Advisor-v2.0.0-ModOnly.zip    (~2.5 MiB: Windows + SteamOS Mod + server + vocab + installers)
-  3. Packages STS2-AI-Advisor-v2.0.0-fp16-Full.zip  (~320 MiB: Mod + server + vocab + all 8 dual-mode fp16 weights)
+  3. Packages STS2-AI-Advisor-v2.0.0-fp16-Full.zip  (~345 MiB: Mod + server + vocab + all 9 dual-mode fp16 weights)
   4. Generates SHA256SUMS-v2.0.0.txt and version_v2.json (embedded in zips AND written to repo root)
 #>
 param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.20.8",
-    [string]$ModelVersion = "v2-std6+dread1-fp16",
+    [string]$BuildId = "2026.12.21.1",
+    [string]$ModelVersion = "v2-std6+dread3-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
 )
@@ -42,7 +42,8 @@ $expectedModels = @(
     'FOOL-std-v22-s44fr4-fp16-ema.pt',
     'NECROBINDER-std-v22-s50r4-fp16-ema.pt',
     'FOOL-dread-v1-r2it0035-fp16-ema.pt',
-    'NECROBINDER-dread-v1-r3it0042-fp16-ema.pt'
+    'NECROBINDER-dread-v1-r3it0042-fp16-ema.pt',
+    'SILENT-dread-v2-r2it0042-fp16-ema.pt'
 )
 foreach ($mf in $expectedModels) {
     $mp = Join-Path $ModelsDir $mf
@@ -57,11 +58,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.7"
+        version       = "2.0.8"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.7：修复一键更新在 Steam Deck / 高延迟网络下因 raw.githubusercontent.com 5 分钟 CDN 缓存或首个源超时拖死备用源导致无法检出新版的问题（改为三源并行带防缓存参数取最新版本、编译版本号权威校验、SteamOS 原子重命名替换 DLL）；完整包含 v2.0.6 Steam Input 手柄 L3 组合键修复、v2.0.5 扇形亮金框与 v2.0.4 提速。"
-        summary_en    = "Unified v2.0.7: fixed in-game updater missing new releases due to raw.githubusercontent.com 5-min CDN cache or shared-timeout starvation (parallel cache-busted multi-source check selecting highest build, compiled-build truth guard, and POSIX atomic rename swap on SteamOS); includes v2.0.6 Steam Input L3 chords, v2.0.5 tilted hand-fan gold frames, and v2.0.4 speedups."
+        summary_zh    = "统一新底模 v2.0.8（含新恐惧权重）：晋升静默猎手恐惧模式 A10 专精权重 SILENT-dread-v2-r2it0042-fp16-ema.pt（300 种子实测 120/300 = 40.0%，较基线 110/300 提升 +3.33pp，且在 0..199 与盲测 200..299 均稳定净胜 +5 局）；其余四角色完成全量训练与盲测验证，储君/铁甲/故障保留更优的 v2.2 权重不凑数；全套 9 份双模 fp16 权重将六角色一命连穿率推升至 1/361.0（+42.7%）。完整包含 v2.0.7 更新器修复与全部便利化体验。"
+        summary_en    = "Unified v2.0.8 (new Dread fp16 model): promoted SILENT Dread A10 specialist SILENT-dread-v2-r2it0042-fp16-ema.pt (120/300 = 40.0%, +3.33pp over 110/300 baseline, +5 wins on both seeds 0..199 and blind seeds 200..299); completed full 4-role Dread wave verification (REGENT/IRONCLAD/DEFECT keep stronger v2.2 weights); 9-weight dual-mode fp16 lineup raises 6-role one-life streak probability to 1/361.0 (+42.7%). Includes all v2.0.7 updater fixes and convenience features."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{
@@ -178,7 +179,7 @@ function Build-OneZip {
 
 Write-Host "=== [2/4] Staging initial version_v2.json ==="
 $localManifest = Join-Path $OutRoot 'version_v2_local.json'
-Write-ManifestJson -Path $localManifest -ModSha "" -ModMb 3 -FullSha "" -FullMb 325
+Write-ManifestJson -Path $localManifest -ModSha "" -ModMb 3 -FullSha "" -FullMb 345
 
 Write-Host "=== [3/4] Packaging ModOnly & Full fp16 Archives ==="
 $modInfo  = Build-OneZip -ZipName "STS2-AI-Advisor-v2.0.0-ModOnly.zip" -IncludeModels $false -InitialManifestPath $localManifest
