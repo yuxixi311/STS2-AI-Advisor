@@ -114,6 +114,8 @@ public static class InputLog
             Player? me = CoopContext.ResolveLocalPlayer(run, out _);
             if (me != null && action.OwnerId != me.NetId)
             {
+                // Wake the advisor scan immediately on teammate actions so co-op wait banners & danger alerts update on the next frame.
+                Entry.Loop?.RequestImmediateScan();
                 return;
             }
         }

@@ -1207,8 +1207,11 @@ function Resolve-ServerPython {
 $pythonExe = Resolve-ServerPython -Explicit $Python
 
 Write-Host "[SA_STAGE] STARTING_SERVER"
+if (-not $env:PYTHONPYCACHEPREFIX) {
+    $env:PYTHONPYCACHEPREFIX = Join-Path $userBaseDir "pycache"
+}
 $argList = @(
-    "-X", "utf8", "-u", "-B", $serverPy,
+    "-X", "utf8", "-u", $serverPy,
     "--models-dir", $ModelsDir,
     "--vocab-dir", $VocabDir,
     "--weights", $Weights,

@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.21.3",
+    [string]$BuildId = "2026.12.22.1",
     [string]$ModelVersion = "v2-std6+dread3-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -58,11 +58,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.10"
+        version       = "2.0.11"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.10：新增 Steam Deck / 手柄免鼠标一键快速更新组合键「L3 + LT (L2)」——按住左摇杆按压(L3)+左扳机(LT)即可免触控板/鼠标全自动检查、下载并安装更新，装完再按一次 L3+LT 立即退出重启生效（若已是最新版再按 L3+LT 关闭弹窗，战斗中自动屏蔽误触抽牌堆）；完整包含 v2.0.9 多人联机 RunContext 彻底修复与 v2.0.8 全套 9 份无损 fp16 权重。"
-        summary_en    = "Unified v2.0.10: added zero-mouse Steam Deck / gamepad quick-update chord 'L3 + LT (L2)' — hold L3 and pull LT to automatically check, download, and install updates without a mouse/trackpad, then press L3+LT once more to quit and apply (or close if already up-to-date, with draw-pile hotkey shielded); includes v2.0.9 multi-seat co-op RunContext fix and v2.0.8 9-model fp16 lineup."
+        summary_zh    = "统一新底模 v2.0.11：启动加载速度与多人联机体验全面升级——① 本地服务冷启动不再被端口探测卡 1~2 秒，恢复独立目录 Python 字节码缓存（pycache）并扩大常驻模型 LRU 缓存（CPU 4 槽 / 6GB+ GPU 2 槽），重连首跳缩至 200ms、卡牌高亮刷新缩至 150ms、空闲自适应降频省电约 65%（玩家一操作即 0 帧响应）；② 多人联机 2~4P 实时显示地图/事件/宝箱队友投票进度与已选目标、回合结束实时显示未结束队友剩余能量、SEAT 视图下每 200ms 刷新队友手牌与易伤/虚弱/濒死告警（修复队友承伤易伤/无实体计算）、结束回合联机配合等待与队友出牌后 AutoPlay 提前秒醒、全界面防闪烁。"
+        summary_en    = "Unified v2.0.11: faster startup/loading & polished 2-4P Co-op UX — (1) eliminated 1-2s loopback probe stall on cold boot, enabled isolated PYTHONPYCACHEPREFIX bytecode cache, expanded LRU model cache (4 slots CPU / 2 slots 6GB+ CUDA), faster 200ms reconnect & 150ms highlight refresh, and adaptive idle scan throttling (~65% less idle CPU with instant 0-frame wake on input); (2) live co-op Map/Event/Treasure teammate vote progress & picks, EndTurn waiting energy breakdown, 200ms live SEAT-view teammate hand/lethal refresh with accurate Vulnerable/Intangible damage, EndTurn ally-wait grace with immediate AutoPlay early wake-up, and full-screen co-op anti-flicker."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{

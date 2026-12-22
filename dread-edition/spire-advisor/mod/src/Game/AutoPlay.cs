@@ -61,6 +61,8 @@ public sealed class AutoPlay
 
     private ulong _pendingSig;
     private double _executeAtMs;
+    private double _pendingBaseExecuteAtMs;
+    private bool _pendingHeldForAllyWait;
     private string _plannedLabel = "";
 
     private ulong _lastExecSig;
@@ -139,6 +141,8 @@ public sealed class AutoPlay
     public void ResetPending()
     {
         _pendingSig = 0;
+        _pendingBaseExecuteAtMs = 0;
+        _pendingHeldForAllyWait = false;
         _plannedLabel = "";
         _gameOverSeenMs = -1;
         _menuSeenMs = -1;
@@ -480,6 +484,8 @@ public sealed class AutoPlay
             int delay = d.Kind == DecisionKind.Shop && NeedsShopInventoryOpen(d.Actions[targetRow].Verb)
                 ? Math.Clamp(MacroMs / 3, 250, 550)
                 : ComputeDelayMs(d, targetRow, scan);
+            _pendingBaseExecuteAtMs = nowMs + delay;
+            _pendingHeldForAllyWait = false;
             if (d.Kind == DecisionKind.Combat && CoopWaitForAlly && loop.CurrentCoopWait is { } waitHint)
             {
                 int round = d.Context is CombatContext cc && cc.State != null ? cc.State.RoundNumber : 0;
@@ -487,6 +493,7 @@ public sealed class AutoPlay
                 if (holdMs > 0)
                 {
                     delay += holdMs;
+                    _pendingHeldForAllyWait = true;
                     Log.Info($"autoplay co-op wait +{holdMs}ms for {waitHint.DisplayName}'s {waitHint.CardName} ({waitHint.Kind})");
                 }
             }
@@ -494,6 +501,14 @@ public sealed class AutoPlay
             _executeAtMs = nowMs + delay;
             _plannedLabel = Labels.Of(d, targetRow);
             return;
+        }
+
+        // Release a co-op teammate wait immediately once the teammate finishes their setup play or ends turn.
+        if (_pendingHeldForAllyWait && (!CoopWaitForAlly || loop.CurrentCoopWait == null))
+        {
+            _pendingHeldForAllyWait = false;
+            _executeAtMs = Math.Min(_executeAtMs, _pendingBaseExecuteAtMs);
+            Log.Info($"autoplay co-op wait cleared early -> resuming {_plannedLabel}");
         }
 
         if (nowMs < _executeAtMs)

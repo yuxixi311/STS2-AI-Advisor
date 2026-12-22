@@ -307,7 +307,17 @@ public static class Labels
         return T("左起第", "") + (k + 1) + T("个", Chinese ? "" : (k == 0 ? "st from left" : k == 1 ? "nd from left" : k == 2 ? "rd from left" : "th from left"));
     }
 
-    private static string PointType(MapPointType t) => t switch
+    public static string Relic(RelicModel? r)
+    {
+        if (r == null)
+        {
+            return "?";
+        }
+        string title = Text(r.Title);
+        return title.Length > 0 ? title : (r.Id?.Entry ?? "?");
+    }
+
+    public static string PointType(MapPointType t) => t switch
     {
         MapPointType.Unknown => T("未知", "Unknown"),
         MapPointType.Shop => T("商店", "Shop"),

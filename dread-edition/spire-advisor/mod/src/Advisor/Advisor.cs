@@ -47,6 +47,11 @@ public sealed class AdvisorLoop : IDisposable
     private bool _speedDownDown, _speedUpDown, _speedResetDown;
     private double _coopBusySinceMs = -1.0;
     private bool _coopKeepStandingRows;
+    private int _settledIdleTicks;
+    private double _lastCoopInspectMs = -1000.0;
+    private string _lastUxNote = "";
+    private string _lastRouteSuffix = "";
+    private string _lastCoopContextSuffix = "";
     private int _seenConnectGen = -1;
     private string _liveModelName = "";
     private string _liveModelFile = "";
@@ -134,7 +139,11 @@ public sealed class AdvisorLoop : IDisposable
     /// <summary>Content hash of the most recently encoded decision frame (changes on every distinct game state).</summary>
     public ulong DecisionHash => _lastHash;
 
-    public void RequestImmediateScan() => _nextScan = 0;
+    public void RequestImmediateScan()
+    {
+        _nextScan = 0;
+        _settledIdleTicks = 0;
+    }
 
     public AdvisorLoop(Config cfg, string configPath, FrameSource frames, Node root, ManagedServer? server = null)
     {
@@ -433,8 +442,13 @@ public sealed class AdvisorLoop : IDisposable
             _topBarWinRate.Sync(IsInActiveRun());
             if (now >= _nextScan)
             {
-                _nextScan = now + _cfg.ScanIntervalMs;
                 Step(now);
+                int nextIntervalMs = UiHygieneRules.ComputeNextScanIntervalMs(
+                    _cfg.ScanIntervalMs,
+                    _settledIdleTicks,
+                    CoopContext.IsMultiplayer(RunManager.Instance?.DebugOnlyGetState()),
+                    _autoPlay.Enabled);
+                _nextScan = now + nextIntervalMs;
                 didStep = true;
             }
             if (_settings.Visible)
@@ -1130,6 +1144,11 @@ public sealed class AdvisorLoop : IDisposable
         CurrentCoopWait = null;
         CurrentCoopSummary = null;
         _coopKeepStandingRows = false;
+        _settledIdleTicks = 0;
+        _lastCoopInspectMs = -1000.0;
+        _lastUxNote = "";
+        _lastRouteSuffix = "";
+        _lastCoopContextSuffix = "";
         _lastHash = 0;
         _shownSerial = -1;
         _reply = null;
@@ -1169,8 +1188,10 @@ public sealed class AdvisorLoop : IDisposable
         LastScan = r;
         if (r.State is ScanState.NoRun or ScanState.Multiplayer)
         {
+            int nextIdle = _shownState == r.State ? Math.Min(_settledIdleTicks + 1, 16) : 0;
             _coopBusySinceMs = -1.0;
             ResetRunState();
+            _settledIdleTicks = nextIdle;
             _shownState = r.State;
             if (r.State == ScanState.Multiplayer)
             {
@@ -1197,6 +1218,7 @@ public sealed class AdvisorLoop : IDisposable
         }
         if (r.State == ScanState.Busy)
         {
+            _settledIdleTicks = 0;
             AskDecision = null;
             RunState? busyRun = RunManager.Instance?.DebugOnlyGetState();
             bool isCoop = CoopContext.IsMultiplayer(busyRun);
@@ -1216,7 +1238,9 @@ public sealed class AdvisorLoop : IDisposable
                 _marks.Clear();
                 _lastMarked = -1;
             }
-            ConnectionStatus(Labels.Chinese ? "等待中 · " + BusyText(r.Note) : "waiting · " + r.Note);
+            Player? busyMe = isCoop ? CoopContext.ResolveLocalPlayer(busyRun, out _) : null;
+            string? coopDetail = isCoop ? CoopContext.FormatCoopBusyDetail(busyRun, busyMe, r.Note, Labels.Chinese) : null;
+            ConnectionStatus(coopDetail ?? (Labels.Chinese ? "等待中 · " + BusyText(r.Note) : "waiting · " + r.Note));
             UpdateMismatchWarning();
             return;
         }
@@ -1244,6 +1268,22 @@ public sealed class AdvisorLoop : IDisposable
             {
                 InputLog.PruneUnmatched(_asked);
             }
+            bool settled = ((_shownSerial == _serial && _reply != null) || _shownState == ScanState.Auto)
+                && InputLog.Events.Count == 0
+                && !_modelSwitching;
+            _settledIdleTicks = settled ? Math.Min(_settledIdleTicks + 1, 16) : 0;
+            if (_cfg.CoopEnabled && CoopContext.IsMultiplayer(d.Episode?.Run) && nowMs - _lastCoopInspectMs >= 200.0)
+            {
+                _lastCoopInspectMs = nowMs;
+                if (_shownKind == DecisionKind.Combat && _shownSerial == _serial && _reply?["actions"] is JsonArray liveActs)
+                {
+                    RefreshCoopCombatCoordination(_reply, liveActs);
+                }
+                else if (_shownKind is DecisionKind.Map or DecisionKind.Event or DecisionKind.Treasure)
+                {
+                    RefreshCoopActiveVoteContext();
+                }
+            }
             ConnectionStatus(null);
             UpdateMismatchWarning();
             if (!_settings.Visible && _lastMarked < 0 && ((_shownSerial == _serial && _reply != null) || _shownState == ScanState.Auto))
@@ -1252,6 +1292,7 @@ public sealed class AdvisorLoop : IDisposable
             }
             return;
         }
+        _settledIdleTicks = 0;
         bool uiConfirmHold = r.State == ScanState.Auto && r.UiOnly;
         bool returnToAsked = r.State == ScanState.Ask && !isMapPeek && _askedOpen && hash == _askedHash && InputLog.Events.Count == 0;
         bool holdAsked = uiConfirmHold || isMapPeek || returnToAsked;
@@ -1265,14 +1306,14 @@ public sealed class AdvisorLoop : IDisposable
         {
             ResolvePrevious(r);
         }
-        bool preserveCoopCombatRows = CoopContext.IsMultiplayer(d.Episode?.Run)
+        bool preserveCoopStandingRows = CoopContext.IsMultiplayer(d.Episode?.Run)
             && _shownState == ScanState.Ask
-            && _shownKind == DecisionKind.Combat
             && r.State == ScanState.Ask
-            && d.Kind == DecisionKind.Combat
+            && _shownKind == d.Kind
+            && d.Kind is DecisionKind.Combat or DecisionKind.Map or DecisionKind.Event or DecisionKind.Treasure or DecisionKind.Shop or DecisionKind.Rest
             && _reply != null
             && InputLog.Events.Count == 0;
-        _coopKeepStandingRows = preserveCoopCombatRows;
+        _coopKeepStandingRows = preserveCoopStandingRows;
         _shownState = r.State;
         _shownKind = d.Kind;
         _shownMapPeek = isMapPeek;
@@ -1286,7 +1327,7 @@ public sealed class AdvisorLoop : IDisposable
         {
             _shownPicked.AddRange(scx2.Picked);
         }
-        if (!preserveCoopCombatRows)
+        if (!preserveCoopStandingRows)
         {
             _lastMarked = -1;
         }
@@ -1583,6 +1624,7 @@ public sealed class AdvisorLoop : IDisposable
         _lastMismatchRf = 0;
         _serverError = "";
         _coopKeepStandingRows = false;
+        _settledIdleTicks = 0;
         _shownSerial = serial;
         _reply = reply;
         if (_shownState == ScanState.Ask && !_shownMapPeek)
@@ -1789,7 +1831,6 @@ public sealed class AdvisorLoop : IDisposable
         {
             return;
         }
-        string kind = Labels.Kind(_shownKind);
         JsonObject? reply = _shownSerial == _serial ? _reply : null;
         string? uxEv = reply?["ux_guard_event"]?.GetValue<string>();
         string? uxReason = reply?["ux_guard_reason"]?.GetValue<string>();
@@ -1808,9 +1849,10 @@ public sealed class AdvisorLoop : IDisposable
                     : (Labels.Chinese ? " · [UXGuard 先领遗物再选牌]" : " · [UXGuard claim relic before card]"),
             _ => "",
         };
-        _hud.SetContext((_shownState == ScanState.Auto
-            ? kind + (Labels.Chinese ? " · 自动推进（训练时不询问模型）" : " · auto-advanced (not asked in training)")
-            : kind + _contextLine) + uxNote);
+        _lastUxNote = uxNote;
+        _lastRouteSuffix = "";
+        _lastCoopContextSuffix = "";
+        ApplyHudContext();
         if (reply == null)
         {
             if (_coopKeepStandingRows)
@@ -1907,6 +1949,44 @@ public sealed class AdvisorLoop : IDisposable
         RefreshCoopCombatCoordination(reply, acts);
         UpdateMismatchWarning();
         MarkOnGameUi(merged, reply);
+        if (_shownKind is DecisionKind.Map or DecisionKind.Event or DecisionKind.Treasure)
+        {
+            RefreshCoopActiveVoteContext();
+        }
+    }
+
+    private void ApplyHudContext()
+    {
+        string kind = Labels.Kind(_shownKind);
+        string baseCtx = _shownState == ScanState.Auto
+            ? kind + (Labels.Chinese ? " · 自动推进（训练时不询问模型）" : " · auto-advanced (not asked in training)")
+            : kind + _contextLine;
+        _hud.SetContext(baseCtx + _lastUxNote + _lastRouteSuffix + _lastCoopContextSuffix);
+    }
+
+    private void RefreshCoopActiveVoteContext()
+    {
+        if (!_cfg.CoopEnabled || _shownKind is not (DecisionKind.Map or DecisionKind.Event or DecisionKind.Treasure))
+        {
+            return;
+        }
+        try
+        {
+            RunState? run = RunManager.Instance?.DebugOnlyGetState();
+            if (!CoopContext.IsMultiplayer(run))
+            {
+                return;
+            }
+            Player? me = CoopContext.ResolveLocalPlayer(run, out _);
+            string? voteLine = CoopContext.FormatCoopActiveVoteLine(run, me, _shownKind, Labels.Chinese);
+            string suffix = !string.IsNullOrEmpty(voteLine) ? " · " + voteLine : "";
+            if (suffix != _lastCoopContextSuffix)
+            {
+                _lastCoopContextSuffix = suffix;
+                ApplyHudContext();
+            }
+        }
+        catch { }
     }
 
     private void RefreshCoopCombatCoordination(JsonObject reply, JsonArray acts)
@@ -1917,6 +1997,7 @@ public sealed class AdvisorLoop : IDisposable
         {
             return;
         }
+        _lastCoopInspectMs = _clock.Elapsed.TotalMilliseconds;
         try
         {
             RunState? run = RunManager.Instance?.DebugOnlyGetState();
@@ -1935,9 +2016,11 @@ public sealed class AdvisorLoop : IDisposable
             CoopContext.InspectCoopCombat(run, me, cs, topAct, Labels.Chinese, out CoopAllyWaitHint? waitHint, out CoopTeamSummary? summary);
             CurrentCoopWait = _cfg.CoopWaitForAlly ? waitHint : null;
             CurrentCoopSummary = summary;
-            if (summary != null && !string.IsNullOrEmpty(summary.StatusLine))
+            string suffix = summary != null && !string.IsNullOrEmpty(summary.StatusLine) ? " · " + summary.StatusLine : "";
+            if (suffix != _lastCoopContextSuffix)
             {
-                _hud.SetContext(Labels.Kind(_shownKind) + _contextLine + " · " + summary.StatusLine);
+                _lastCoopContextSuffix = suffix;
+                ApplyHudContext();
             }
         }
         catch { }
@@ -1953,7 +2036,7 @@ public sealed class AdvisorLoop : IDisposable
         {
             return;
         }
-        _nextResolve = now + 400;
+        _nextResolve = now + 150;
         _marks.Set(_shownKind, _shownActions, _shownSelKind, _shownPicked, _shownSelection, _ranked, _shownState == ScanState.Auto);
     }
 
@@ -2016,10 +2099,10 @@ public sealed class AdvisorLoop : IDisposable
             if (stops != null && stops.Count >= 2)
             {
                 int? endHp = stops[stops.Count - 1].Hp;
-                string routeSuffix = endHp.HasValue
+                _lastRouteSuffix = endHp.HasValue
                     ? (Labels.Chinese ? $" · 规划 {stops.Count} 层 → 约 {endHp.Value} HP" : $" · route {stops.Count} floors → ~{endHp.Value} HP")
                     : (Labels.Chinese ? $" · 规划 {stops.Count} 层" : $" · route {stops.Count} floors");
-                _hud.SetContext(Labels.Kind(_shownKind) + _contextLine + routeSuffix);
+                ApplyHudContext();
             }
         }
         else

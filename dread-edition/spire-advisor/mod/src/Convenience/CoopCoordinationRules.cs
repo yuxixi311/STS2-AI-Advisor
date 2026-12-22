@@ -8,6 +8,7 @@ public enum CoopWaitKind
     VulnerableBeforeAttack,
     WeakBeforeBlock,
     AllyBlockBeforeBlock,
+    AllyActiveBeforeEndTurn,
 }
 
 public sealed record CoopCardBrief(string Id, string Name, int Cost, bool CostsX);
@@ -59,6 +60,7 @@ public sealed record CoopTeamSummary(
 public static class CoopCoordinationRules
 {
     public const int DefaultHoldMs = 2500;
+    public const int EndTurnHoldMs = 1200;
     public const int RoundBudgetMs = 6000;
 
     /// <summary>Cards whose OnPlay applies Vulnerable to an enemy (v0.107.1–v0.115.0 including The Fool).</summary>
@@ -88,7 +90,7 @@ public static class CoopCoordinationRules
     };
 
     public static double BusyGraceMsForPlayers(int playerCount) =>
-        playerCount >= 3 ? 450.0 : 350.0;
+        playerCount >= 3 ? 650.0 : 500.0;
 
     /// <summary>
     /// True only for transient teammate-action animation/queue busy notes where keeping our standing highlights
@@ -191,6 +193,47 @@ public static class CoopCoordinationRules
         return null;
     }
 
+    /// <summary>
+    /// Short bounded grace when our recommended action is End Turn while an active living teammate still holds
+    /// an affordable team-affecting setup card (Ally-Block / Vulnerable / Weak), so co-op AutoPlay does not
+    /// prematurely end turn right before a teammate buffs or combos with us.
+    /// </summary>
+    public static CoopAllyWaitHint? EvaluateEndTurnAllyWait(IReadOnlyList<CoopAllyHandSnapshot> allies)
+    {
+        if (allies == null || allies.Count == 0)
+        {
+            return null;
+        }
+        for (int a = 0; a < allies.Count; a++)
+        {
+            CoopAllyHandSnapshot ally = allies[a];
+            if (!ally.IsAlive || ally.EndedTurn || ally.Energy <= 0 || ally.Hand == null || ally.Hand.Count == 0)
+            {
+                continue;
+            }
+            for (int c = 0; c < ally.Hand.Count; c++)
+            {
+                CoopCardBrief card = ally.Hand[c];
+                if (!IsAffordable(card, ally.Energy))
+                {
+                    continue;
+                }
+                string cid = (card.Id ?? "").Trim().ToUpperInvariant();
+                if (AllyBlockCards.Contains(cid) || EnemyVulnerableCards.Contains(cid) || EnemyWeakCards.Contains(cid))
+                {
+                    return new CoopAllyWaitHint(
+                        ally.CharacterId,
+                        ally.DisplayName,
+                        cid,
+                        string.IsNullOrWhiteSpace(card.Name) ? cid : card.Name,
+                        CoopWaitKind.AllyActiveBeforeEndTurn,
+                        EndTurnHoldMs);
+                }
+            }
+        }
+        return null;
+    }
+
     public static string FormatWaitBanner(CoopAllyWaitHint hint, bool zh)
     {
         string reason = hint.Kind switch
@@ -198,11 +241,67 @@ public static class CoopCoordinationRules
             CoopWaitKind.VulnerableBeforeAttack => zh ? "先挂易伤再攻击" : "Vulnerable before attack",
             CoopWaitKind.WeakBeforeBlock => zh ? "先挂虚弱再起防" : "Weak before block",
             CoopWaitKind.AllyBlockBeforeBlock => zh ? "先由队友叠甲/代抗" : "ally block/intercept first",
+            CoopWaitKind.AllyActiveBeforeEndTurn => zh ? "等队友先出关键牌再结束回合" : "let ally play key card before End Turn",
             _ => "",
         };
         return zh
             ? $"⏳ 联机配合：等【{hint.DisplayName}】打出「{hint.CardName}」（{reason}）"
             : $"⏳ Co-op wait: {hint.DisplayName} holds [{hint.CardName}] ({reason})";
+    }
+
+    /// <summary>
+    /// Formats live multi-seat vote progress for Map, Shared Event, and Treasure Relic screens.
+    /// </summary>
+    public static string FormatCoopVoteSummary(
+        string phaseZh,
+        string phaseEn,
+        int votedCount,
+        int totalPlayers,
+        IReadOnlyList<string> pendingNames,
+        IReadOnlyList<string> allyPicks,
+        bool waitingForOthers,
+        bool zh)
+    {
+        int total = Math.Max(1, totalPlayers);
+        int voted = Math.Clamp(votedCount, 0, total);
+        List<string> parts = new List<string>(3);
+        if (allyPicks != null && allyPicks.Count > 0)
+        {
+            parts.Add((zh ? "队友已投: " : "allies: ") + string.Join(", ", allyPicks));
+        }
+        if (pendingNames != null && pendingNames.Count > 0)
+        {
+            parts.Add((zh ? "待投: " : "pending: ") + string.Join("/", pendingNames));
+        }
+        string extra = parts.Count > 0 ? " · " + string.Join(" · ", parts) : "";
+        if (waitingForOthers)
+        {
+            return zh
+                ? $"等待队友{phaseZh} ({voted}/{total}{extra})"
+                : $"waiting for {phaseEn} ({voted}/{total}{extra})";
+        }
+        return zh
+            ? $"联机{phaseZh} {voted}/{total}{extra}"
+            : $"Co-op {phaseEn} {voted}/{total}{extra}";
+    }
+
+    /// <summary>
+    /// Formats live teammate turn progress after the local player ends turn in co-op combat.
+    /// </summary>
+    public static string FormatCoopEndTurnWaiting(
+        int endedCount,
+        int livingCount,
+        IReadOnlyList<string> activeAllyTags,
+        bool zh)
+    {
+        int living = Math.Max(1, livingCount);
+        int ended = Math.Clamp(endedCount, 0, living);
+        string extra = activeAllyTags != null && activeAllyTags.Count > 0
+            ? " · " + string.Join(", ", activeAllyTags)
+            : "";
+        return zh
+            ? $"已结束回合 · 等待队友 ({ended}/{living}{extra})"
+            : $"ended turn · waiting for allies ({ended}/{living}{extra})";
     }
 
     public static CoopTeamSummary EvaluateTeamSummary(IReadOnlyList<CoopAllyVitalSnapshot> allies, bool zh)

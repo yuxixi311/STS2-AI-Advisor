@@ -449,6 +449,10 @@ public sealed class ManagedServer : IDisposable
         try
         {
             listener = new TcpListener(addr, port);
+            if (OperatingSystem.IsWindows())
+            {
+                listener.ExclusiveAddressUse = true;
+            }
             listener.Start();
             return true;
         }
@@ -700,27 +704,28 @@ public sealed class ManagedServer : IDisposable
                     continue;
                 }
 
-                // Verify via protocol hello handshake before attaching passively: never mistake WSL/WinNAT or
-                // another local app on the same port for an external SpireAdvisor server.
+                // Fast-path: check CanBindLoopback FIRST (~0.2 ms) instead of ProbePort (~1-2 s TCP SYN
+                // retry delay on Windows when no server is listening yet). Only probe the port when it
+                // is already occupied to distinguish an external SpireAdvisor server from a foreign service.
                 int desiredPort = _cfg.ServerPort is >= 1 and <= 65535 ? _cfg.ServerPort : 47800;
                 if (!IsOwnedRunning)
                 {
-                    PortProbeResult probe = ProbePort(_cfg.ServerHost, desiredPort);
-                    if (probe == PortProbeResult.AdvisorServer)
-                    {
-                        SetEffectivePort(desiredPort);
-                        if (_state != ManagedServerState.ExternalRunning)
-                        {
-                            Log.Info($"managed server: verified external advisor server on {_cfg.ServerHost}:{desiredPort}; attaching passively");
-                        }
-                        _state = ManagedServerState.ExternalRunning;
-                        _detail = "";
-                        _wake.WaitOne(15000);
-                        continue;
-                    }
                     int launchPort = desiredPort;
-                    if (probe == PortProbeResult.ForeignService || !CanBindLoopback(_cfg.ServerHost, desiredPort))
+                    if (!CanBindLoopback(_cfg.ServerHost, desiredPort))
                     {
+                        PortProbeResult probe = ProbePort(_cfg.ServerHost, desiredPort);
+                        if (probe == PortProbeResult.AdvisorServer)
+                        {
+                            SetEffectivePort(desiredPort);
+                            if (_state != ManagedServerState.ExternalRunning)
+                            {
+                                Log.Info($"managed server: verified external advisor server on {_cfg.ServerHost}:{desiredPort}; attaching passively");
+                            }
+                            _state = ManagedServerState.ExternalRunning;
+                            _detail = "";
+                            _wake.WaitOne(15000);
+                            continue;
+                        }
                         launchPort = PickAvailableLoopbackPort(_cfg.ServerHost, desiredPort);
                         Log.Warn($"managed server: port {desiredPort} unavailable ({probe}); auto-switching managed server to {_cfg.ServerHost}:{launchPort}");
                     }
@@ -989,7 +994,6 @@ public sealed class ManagedServer : IDisposable
             fastPsi.ArgumentList.Add("-X");
             fastPsi.ArgumentList.Add("utf8");
             fastPsi.ArgumentList.Add("-u");
-            fastPsi.ArgumentList.Add("-B");
             fastPsi.ArgumentList.Add(serverPy);
             fastPsi.ArgumentList.Add("--models-dir");
             fastPsi.ArgumentList.Add(effectiveModels);
@@ -1016,6 +1020,7 @@ public sealed class ManagedServer : IDisposable
             fastPsi.ArgumentList.Add(ServerLogPath);
             fastPsi.Environment["PYTHONUTF8"] = "1";
             fastPsi.Environment["PYTHONUNBUFFERED"] = "1";
+            fastPsi.Environment["PYTHONPYCACHEPREFIX"] = Path.Combine(_dataDir, "pycache");
             fastPsi.Environment.Remove("SENTRY_GODOT_LIB_PATH");
             return fastPsi;
         }
@@ -1129,6 +1134,7 @@ public sealed class ManagedServer : IDisposable
 
         psi.Environment["PYTHONUTF8"] = "1";
         psi.Environment["PYTHONUNBUFFERED"] = "1";
+        psi.Environment["PYTHONPYCACHEPREFIX"] = Path.Combine(_dataDir, "pycache");
         if (forceVerifyDeps)
         {
             psi.Environment["SPIREADVISOR_VERIFY_DEPS"] = "1";

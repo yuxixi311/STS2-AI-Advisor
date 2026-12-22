@@ -123,6 +123,42 @@ class TestV204PerformanceOptimizations(unittest.TestCase):
                 eng.handle_request({"op": "reload", "ckpt": p1.name}, b"")
                 self.assertEqual(load_calls, [p1.name, p2.name, p1.name])
 
+    def test_cpu_four_slot_lru_cache_instant_switching(self) -> None:
+        vocab = _load_vocab_cached(_REPO_DIR / "vocab" / "vocab.json")
+        catalog = _load_catalog_cached(_REPO_DIR / "vocab" / "catalog.json", vocab)
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            ckpts = [
+                td_p / "IRONCLAD-v1-ema.pt",
+                td_p / "SILENT-v2-ema.pt",
+                td_p / "DEFECT-v3-ema.pt",
+                td_p / "FOOL-v4-ema.pt",
+            ]
+            for i, (p, ch) in enumerate(zip(ckpts, ("IRONCLAD", "SILENT", "DEFECT", "FOOL")), start=1):
+                _save_tiny_ckpt(p, vocab=vocab, catalog=catalog, character=ch, version=i)
+
+            real_load = infer_mod.load_model
+            load_calls: list[str] = []
+
+            def _counting_load(ckpt, **kw):
+                load_calls.append(Path(ckpt).name)
+                return real_load(ckpt, **kw)
+
+            with mock.patch.object(infer_mod, "load_model", side_effect=_counting_load):
+                eng = AdvisorEngine(
+                    ckpts[0],
+                    device="cpu",
+                    models_dir=td_p,
+                    vocab_dir=_REPO_DIR / "vocab",
+                )
+                for p in ckpts[1:]:
+                    eng.select_model(p.name)
+                self.assertEqual(len(load_calls), 4)
+                # Switching back across all 4 cached models hits 0 disk reloads!
+                for p in ckpts:
+                    eng.select_model(p.name)
+                self.assertEqual(len(load_calls), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

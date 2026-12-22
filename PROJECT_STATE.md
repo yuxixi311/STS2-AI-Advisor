@@ -3,7 +3,7 @@
 - **Project:** STS2-AI-Advisor (*Slay the Spire 2* `v0.115.0+` Unified AI Advisor & Auto-Play Mod)
 - **Repository:** `yuxixi311/STS2-AI-Advisor`
 - **Unified Base (v2.0.0+):** MIT `YuuLuo/spirenet` (`SpireNet v2.2` + `SpireAdvisor`) — supersedes legacy pure-Rust `tfriedel/spire-mentor` (`DEC-13`)
-- **Current Release:** **`v2.0.0-unified`** / **v2.0.10 build `2026.12.21.3`** (`model_version: v2-std6+dread3-fp16`, `game_version: v0.115.0`)
+- **Current Release:** **`v2.0.0-unified`** / **v2.0.11 build `2026.12.22.1`** (`model_version: v2-std6+dread3-fp16`, `game_version: v0.115.0`)
 - **Active Branch:** `dread-mode` (`version_v2.json` live auto-update manifest)
 
 ## Verified Dual-Mode `fp16` Active Weights (9 models = `~345 MiB` Full zip, lossless `2D fp16 + 1D fp32`)
@@ -24,7 +24,7 @@
   - **6-role fixed cyclic rightward rotation** (`IRONCLAD → SILENT → REGENT → NECROBINDER → DEFECT → FOOL`): streak prob **`0.2770%` (`1 / 361.0`)** (`+42.7%` vs matched v2.2 zero-shot `1 / 515.1`); fewest runs = start **NECROBINDER** (`535.2`), fastest time = start **FOOL** (`315.4k` dec).
 
 ## Verified Milestones
-- [x] Unified `SpireAdvisor v2.0.0–v2.0.8` C# mod built against real `v0.115.0` `sts2.publicized.dll` (`0 Warning, 0 Error`), including Co-op 2–4P, GameSpeed (`0.5x–8x` + `NHitStop` + Auto-1x reset), `VfxCap`, Combat-Only Autobattle (`Shift+F10`), Crystal Sphere `3×3` Gold / `1×1` Cyan frames, tilted hand-fan OBB bright-gold frames (`v2.0.5`), full startup/runtime speedups (`v2.0.4`), Steam Deck main-menu focus hygiene (`v2.0.4`), Steam Input `L3` chords (`v2.0.6`), parallel cache-busted atomic `SelfUpdater` (`v2.0.7`), and 3-role Dread specialist weights (`v2.0.8`)
-- [x] Full automated verification passed: C# `AdvisorUnitTests` (`76/76`), Python `server/tests` (`67/67`), live `SpireHost` CPU dual-mode (`Standard` + `Dread`) & `2P Co-op` E2E (`100%`), POSIX-slash zip hygiene audit
+- [x] Unified `SpireAdvisor v2.0.0–v2.0.11` C# mod built against real `v0.115.0` `sts2.publicized.dll` (`0 Warning, 0 Error`), including Co-op 2–4P multi-seat `RunContext` (`v2.0.9`), GameSpeed (`0.5x–8x` + `NHitStop` + Auto-1x reset), `VfxCap`, Combat-Only Autobattle (`Shift+F10`), Crystal Sphere `3×3` Gold / `1×1` Cyan frames, tilted hand-fan OBB bright-gold frames (`v2.0.5`), startup/runtime speedups (`v2.0.4` + `v2.0.11`: zero-stall bind-first port check, `PYTHONPYCACHEPREFIX` bytecode cache, 4-slot CPU / 2-slot 6GB+ GPU LRU model cache, 200ms reconnect, 150ms highlight refresh, adaptive idle scan throttling), Steam Deck main-menu focus hygiene (`v2.0.4`), Steam Input `L3` chords + zero-mouse `L3+LT` quick update (`v2.0.6` / `v2.0.10`), live co-op Map/Event/Treasure vote progress & EndTurn ally-wait/early-wakeup (`v2.0.11`), parallel cache-busted atomic `SelfUpdater` (`v2.0.7`), and 3-role Dread specialist weights (`v2.0.8`)
+- [x] Full automated verification passed: C# `AdvisorUnitTests` (`95/95`), Python `server/tests` (`71/71`, 8 skipped), live `SpireHost` CPU dual-mode (`Standard` + `Dread`) & `2P Co-op` E2E (`100%`), POSIX-slash zip hygiene audit
 - [x] Completed full 6-role Dread A10 GPU training + 200/300-seed paired & blind verification wave; promoted all 3 verified winners (`FOOL`, `NECROBINDER`, `SILENT`) into `v2-std6+dread3-fp16`
-- [x] Published GitHub Release **`v2.0.0-unified`** (`Latest`, `v2.0.8 build 2026.12.21.1`) with `version_v2.json`, `SHA256SUMS-v2.0.0.txt`, `install_windows.ps1`, and `install_steamos.sh`
+- [x] Published GitHub Release **`v2.0.0-unified`** (`Latest`, `v2.0.11 build 2026.12.22.1`) with `version_v2.json`, `SHA256SUMS-v2.0.0.txt`, `install_windows.ps1`, and `install_steamos.sh`

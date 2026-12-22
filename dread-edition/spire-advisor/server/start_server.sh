@@ -669,7 +669,8 @@ if [ -z "$RUN_PYTHON" ]; then
 fi
 
 echo "[SA_STAGE] STARTING_SERVER"
-set -- "$RUN_PYTHON" -X utf8 -u -B "$SERVER_PY" \
+export PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$HOME/.spireadvisor/pycache}"
+set -- "$RUN_PYTHON" -X utf8 -u "$SERVER_PY" \
     --models-dir "$MODELS_DIR" \
     --vocab-dir "$VOCAB_DIR" \
     --weights "$WEIGHTS" \

@@ -244,8 +244,25 @@ internal static class ConvenienceTests
             && !CoopCoordinationRules.IsTransientCoopBusyNote("EnemySide")
             && !CoopCoordinationRules.IsTransientCoopBusyNote("waiting for teammates' map vote"),
             "IsTransientCoopBusyNote clears highlights immediately on ReadyToEndTurn / Dead / EnemySide / vote waits");
-        Assert(CoopCoordinationRules.BusyGraceMsForPlayers(2) == 350.0 && CoopCoordinationRules.BusyGraceMsForPlayers(4) == 450.0,
-            "Adaptive co-op anti-flicker grace: 350ms (2P) / 450ms (3-4P)");
+        Assert(CoopCoordinationRules.BusyGraceMsForPlayers(2) == 500.0 && CoopCoordinationRules.BusyGraceMsForPlayers(4) == 650.0,
+            "Adaptive co-op anti-flicker grace: 500ms (2P) / 650ms (3-4P)");
+
+        // 9b. Co-op EndTurn teammate grace + live vote/end-turn formatters (v2.0.11)
+        CoopAllyWaitHint? wEndTurn = CoopCoordinationRules.EvaluateEndTurnAllyWait(new[] { allyWithBash });
+        Assert(wEndTurn != null && wEndTurn.Kind == CoopWaitKind.AllyActiveBeforeEndTurn && wEndTurn.MaxMs == CoopCoordinationRules.EndTurnHoldMs,
+            "EvaluateEndTurnAllyWait holds EndTurn briefly when active teammate holds affordable setup card");
+        Assert(CoopCoordinationRules.FormatWaitBanner(wEndTurn!, zh: true).Contains("结束回合"),
+            "FormatWaitBanner describes EndTurn co-op grace in Chinese");
+        Assert(CoopCoordinationRules.EvaluateEndTurnAllyWait(new[] { allyLowEnergy }) == null
+            && CoopCoordinationRules.EvaluateEndTurnAllyWait(new[] { allyEnded }) == null,
+            "EvaluateEndTurnAllyWait ignores low-energy or already-ended teammates");
+        string voteWaitZh = CoopCoordinationRules.FormatCoopVoteSummary(
+            "地图投票", "map vote", 1, 2, new[] { "静默猎手" }, new[] { "铁甲战士:精英(4,2)" }, waitingForOthers: true, zh: true);
+        Assert(voteWaitZh.Contains("1/2") && voteWaitZh.Contains("铁甲战士:精英(4,2)") && voteWaitZh.Contains("静默猎手"),
+            "FormatCoopVoteSummary renders vote count, teammate pick, and pending name");
+        string endWaitZh = CoopCoordinationRules.FormatCoopEndTurnWaiting(1, 2, new[] { "静默猎手(2费)" }, zh: true);
+        Assert(endWaitZh.Contains("1/2") && endWaitZh.Contains("静默猎手(2费)"),
+            "FormatCoopEndTurnWaiting renders ended ratio and active teammate remaining energy");
 
         // 10. Steam Deck / controller hover-focus hygiene guard & progressive client reconnect backoff
         Assert(!UiHygieneRules.ShouldRunHoverHygiene(inRun: false, isGameOver: false, combatOnly: false, inCombat: false, usingControllerNav: false, modalOrCapstoneOpen: false),
@@ -266,12 +283,19 @@ internal static class ConvenienceTests
             && UiHygieneRules.ShouldReleaseGuiFocus(requestedReleaseFocus: true, usingControllerNav: false)
             && !UiHygieneRules.ShouldReleaseGuiFocus(requestedReleaseFocus: false, usingControllerNav: false),
             "UiHygieneRules.ShouldReleaseGuiFocus blocks GuiReleaseFocus under controller navigation");
-        Assert(UiHygieneRules.NextReconnectBackoffMs(1) == 300
-            && UiHygieneRules.NextReconnectBackoffMs(2) == 600
-            && UiHygieneRules.NextReconnectBackoffMs(3) == 1200
-            && UiHygieneRules.NextReconnectBackoffMs(4) == 2500
-            && UiHygieneRules.NextReconnectBackoffMs(9) == 2500,
-            "UiHygieneRules.NextReconnectBackoffMs steps 300 -> 600 -> 1200 -> 2500ms");
+        Assert(UiHygieneRules.NextReconnectBackoffMs(1) == 200
+            && UiHygieneRules.NextReconnectBackoffMs(2) == 400
+            && UiHygieneRules.NextReconnectBackoffMs(3) == 800
+            && UiHygieneRules.NextReconnectBackoffMs(4) == 1500
+            && UiHygieneRules.NextReconnectBackoffMs(9) == 1500,
+            "UiHygieneRules.NextReconnectBackoffMs steps 200 -> 400 -> 800 -> 1500ms");
+        Assert(UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 0, isMultiplayer: false, autoPlayEnabled: false) == 50
+            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 2, isMultiplayer: false, autoPlayEnabled: false) == 50
+            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 3, isMultiplayer: false, autoPlayEnabled: false) == 150
+            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 3, isMultiplayer: true, autoPlayEnabled: false) == 120
+            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 10, isMultiplayer: false, autoPlayEnabled: true) == 50
+            && UiHygieneRules.ComputeNextScanIntervalMs(250, settledIdleTicks: 10, isMultiplayer: false, autoPlayEnabled: false) == 250,
+            "UiHygieneRules.ComputeNextScanIntervalMs keeps 50ms active/AutoPlay and relaxes idle to 120ms co-op / 150ms solo");
 
         // 11. Rotated hand-fan card highlight geometry (OBB vs AABB + top-edge normal badge placement)
         OrientedBox2D upright = HighlightGeometry.FromCorners(100, 200, 300, 200, 100, 500, 300, 500);

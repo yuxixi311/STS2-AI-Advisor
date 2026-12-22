@@ -20,9 +20,9 @@ namespace SpireAdvisor.Convenience;
 /// </summary>
 public static class CoopContext
 {
-    public const double CoopBusyGraceMs = 350.0;
+    public const double CoopBusyGraceMs = 500.0;
 
-    private static readonly Creature[] NoCreatures = Array.Empty<Creature>();
+    private static readonly Creature[] SingleTargetBuf = new Creature[1];
 
     public static bool IsMultiplayer(RunState? run) => run != null && run.Players.Count > 1;
 
@@ -258,6 +258,10 @@ public static class CoopContext
                     allAliveEnemiesWeak: allWeak,
                     allies: handSnaps);
             }
+            else if (topAction.HasValue && topAction.Value.Verb == Verb.EndTurn)
+            {
+                waitHint = CoopCoordinationRules.EvaluateEndTurnAllyWait(handSnaps);
+            }
         }
         catch (Exception ex)
         {
@@ -265,10 +269,189 @@ public static class CoopContext
         }
     }
 
+    private static string PlayerDisplayName(Player p, int index, bool zh)
+    {
+        string charId = Labels.NormalizeCharacterId(p.Character?.Id?.Entry);
+        return string.IsNullOrEmpty(charId) ? (zh ? $"队友{index + 1}" : $"P{index + 1}") : Labels.CharacterName(charId);
+    }
+
+    /// <summary>
+    /// Formats live co-op teammate vote or turn status for Busy screens (ReadyToEndTurn, Map/Event/Relic vote waits).
+    /// Returns null when not applicable so callers fall back cleanly to standard BusyText.
+    /// </summary>
+    public static string? FormatCoopBusyDetail(RunState? run, Player? me, string? busyNote, bool zh)
+    {
+        if (run == null || !IsMultiplayer(run) || string.IsNullOrEmpty(busyNote))
+        {
+            return null;
+        }
+        try
+        {
+            if (busyNote == "ReadyToEndTurn")
+            {
+                CombatManager cm = CombatManager.Instance;
+                int living = 0;
+                int ended = 0;
+                List<string> activeTags = new List<string>(run.Players.Count);
+                for (int i = 0; i < run.Players.Count; i++)
+                {
+                    Player p = run.Players[i];
+                    if (p.Creature == null || !p.Creature.IsAlive || p.Creature.CurrentHp <= 0) continue;
+                    living++;
+                    if (cm.IsPlayerReadyToEndTurn(p))
+                    {
+                        ended++;
+                    }
+                    else if (me == null || p.NetId != me.NetId)
+                    {
+                        int energy = p.PlayerCombatState?.Energy ?? 0;
+                        string name = PlayerDisplayName(p, i, zh);
+                        activeTags.Add(zh ? $"{name}({energy}费)" : $"{name}({energy}E)");
+                    }
+                }
+                return CoopCoordinationRules.FormatCoopEndTurnWaiting(ended, living, activeTags, zh);
+            }
+            if (busyNote == "waiting for teammates' map vote")
+            {
+                return BuildMapVoteStatus(run, me, waitingForOthers: true, zh);
+            }
+            if (busyNote == "waiting for teammates' event vote")
+            {
+                return BuildEventVoteStatus(run, me, waitingForOthers: true, zh);
+            }
+            if (busyNote == "waiting for teammates' relic vote")
+            {
+                return BuildTreasureVoteStatus(run, me, waitingForOthers: true, zh);
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    /// <summary>
+    /// Formats live teammate votes on active Map / Shared Event / Treasure Relic decision screens so the local
+    /// player sees what teammates already picked while deciding.
+    /// </summary>
+    public static string? FormatCoopActiveVoteLine(RunState? run, Player? me, DecisionKind kind, bool zh)
+    {
+        if (run == null || !IsMultiplayer(run))
+        {
+            return null;
+        }
+        try
+        {
+            return kind switch
+            {
+                DecisionKind.Map => BuildMapVoteStatus(run, me, waitingForOthers: false, zh),
+                DecisionKind.Event => BuildEventVoteStatus(run, me, waitingForOthers: false, zh),
+                DecisionKind.Treasure => BuildTreasureVoteStatus(run, me, waitingForOthers: false, zh),
+                _ => null,
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? BuildMapVoteStatus(RunState run, Player? me, bool waitingForOthers, bool zh)
+    {
+        MapSelectionSynchronizer? sync = RunManager.Instance?.MapSelectionSynchronizer;
+        if (sync == null) return null;
+        int voted = 0;
+        List<string> pending = new List<string>(run.Players.Count);
+        List<string> allyPicks = new List<string>(run.Players.Count);
+        for (int i = 0; i < run.Players.Count; i++)
+        {
+            Player p = run.Players[i];
+            string name = PlayerDisplayName(p, i, zh);
+            MapVote? v = sync.GetVote(p);
+            if (v.HasValue && v.Value.mapGenerationCount == sync.MapGenerationCount)
+            {
+                voted++;
+                if (me == null || p.NetId != me.NetId)
+                {
+                    var pt = run.Map?.GetPoint(v.Value.coord);
+                    string ptTag = pt != null ? $"{Labels.PointType(pt.PointType)}({v.Value.coord.row + 1},{v.Value.coord.col + 1})" : $"({v.Value.coord.row + 1},{v.Value.coord.col + 1})";
+                    allyPicks.Add($"{name}:{ptTag}");
+                }
+            }
+            else
+            {
+                pending.Add(name);
+            }
+        }
+        if (!waitingForOthers && voted == 0) return null;
+        return CoopCoordinationRules.FormatCoopVoteSummary("地图投票", "map vote", voted, run.Players.Count, pending, allyPicks, waitingForOthers, zh);
+    }
+
+    private static string? BuildEventVoteStatus(RunState run, Player? me, bool waitingForOthers, bool zh)
+    {
+        EventSynchronizer? sync = RunManager.Instance?.EventSynchronizer;
+        if (sync == null || !sync.IsShared) return null;
+        int voted = 0;
+        List<string> pending = new List<string>(run.Players.Count);
+        List<string> allyPicks = new List<string>(run.Players.Count);
+        for (int i = 0; i < run.Players.Count; i++)
+        {
+            Player p = run.Players[i];
+            string name = PlayerDisplayName(p, i, zh);
+            uint? v = sync.GetPlayerVote(p);
+            if (v.HasValue)
+            {
+                voted++;
+                if (me == null || p.NetId != me.NetId)
+                {
+                    allyPicks.Add(zh ? $"{name}:选项{v.Value + 1}" : $"{name}:#{v.Value + 1}");
+                }
+            }
+            else
+            {
+                pending.Add(name);
+            }
+        }
+        if (!waitingForOthers && voted == 0) return null;
+        return CoopCoordinationRules.FormatCoopVoteSummary("事件投票", "event vote", voted, run.Players.Count, pending, allyPicks, waitingForOthers, zh);
+    }
+
+    private static string? BuildTreasureVoteStatus(RunState run, Player? me, bool waitingForOthers, bool zh)
+    {
+        TreasureRoomRelicSynchronizer? sync = RunManager.Instance?.TreasureRoomRelicSynchronizer;
+        if (sync == null) return null;
+        var relics = sync.CurrentRelics;
+        int voted = 0;
+        List<string> pending = new List<string>(run.Players.Count);
+        List<string> allyPicks = new List<string>(run.Players.Count);
+        for (int i = 0; i < run.Players.Count; i++)
+        {
+            Player p = run.Players[i];
+            string name = PlayerDisplayName(p, i, zh);
+            var v = sync.GetPlayerVote(p);
+            if (v != null && v.voteReceived)
+            {
+                voted++;
+                if (me == null || p.NetId != me.NetId)
+                {
+                    string pick = v.index.HasValue && relics != null && v.index.Value >= 0 && v.index.Value < relics.Count
+                        ? Labels.Relic(relics[v.index.Value])
+                        : (zh ? "跳过" : "skip");
+                    allyPicks.Add($"{name}:{pick}");
+                }
+            }
+            else
+            {
+                pending.Add(name);
+            }
+        }
+        if (!waitingForOthers && voted == 0) return null;
+        return CoopCoordinationRules.FormatCoopVoteSummary("宝箱投票", "relic vote", voted, run.Players.Count, pending, allyPicks, waitingForOthers, zh);
+    }
+
     private static int ComputeIncomingDamageForPlayer(Player player, List<Creature> aliveEnemies)
     {
         int total = 0;
         LocalContext.NetId = player.NetId;
+        SingleTargetBuf[0] = player.Creature;
         for (int i = 0; i < aliveEnemies.Count; i++)
         {
             Creature e = aliveEnemies[i];
@@ -283,7 +466,7 @@ public static class CoopContext
                 {
                     try
                     {
-                        int single = atk.GetSingleDamage(NoCreatures, e);
+                        int single = atk.GetSingleDamage(SingleTargetBuf, e);
                         if (single > 0)
                         {
                             total += single * Math.Max(1, atk.Repeats);

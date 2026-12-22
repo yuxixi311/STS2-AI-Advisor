@@ -2175,8 +2175,22 @@ class AdvisorEngine:
         pk = _path_cache_key(ckpt_path, sig)
         return (pk[0], pk[1], pk[2], str(device), str(weights), str(rules_mode))
 
+    def _cache_max_entries(self, device: torch.device) -> int:
+        if device.type == "cpu":
+            # Each fp32 SpireNet occupies ~85 MB in RAM; caching 4 hot models eliminates disk reload
+            # stalls when rotating characters or toggling Standard <-> Dread on Steam Deck / laptop.
+            return 4
+        if device.type == "cuda":
+            try:
+                props = torch.cuda.get_device_properties(device)
+                if getattr(props, "total_memory", 0) >= 6 * (1024 ** 3):
+                    return 2
+            except Exception:
+                pass
+        return 1
+
     def _cache_put_model(self, model: LoadedModel) -> None:
-        max_entries = 2 if model.device.type == "cpu" else 1
+        max_entries = self._cache_max_entries(model.device)
         key = self._model_cache_key(
             model.ckpt_path,
             device=model.device,
@@ -2238,7 +2252,7 @@ class AdvisorEngine:
                     target_res, device=self.device, weights=weights, rules_mode=mode
                 )
             if new_model is None:
-                if self.device.type != "cpu":
+                if self.device.type != "cpu" and self._cache_max_entries(self.device) <= 1:
                     self._model_cache.clear()
                 new_model = self._load_model_with_auto_fallback(
                     target_res, weights=weights, rules_mode=mode
