@@ -40,6 +40,8 @@ public sealed class WinRateExplainPopup : IDisposable
 
     private Rect2 _anchorRect;
     private bool _alignRight;
+    private bool _pinned;
+    private WinRateExplainData? _lastData;
     private bool _disposed;
 
     public bool Visible => !_disposed && _layer.Visible;
@@ -162,12 +164,14 @@ public sealed class WinRateExplainPopup : IDisposable
         _footerLbl.Visible = false;
     }
 
-    public void ShowLoading(Rect2 anchorRect, bool alignRight, double? pwin)
+    public void ShowLoading(Rect2 anchorRect, bool alignRight, double? pwin, bool pinned = false)
     {
         if (_disposed) return;
         bool zh = Labels.Chinese;
         _anchorRect = anchorRect;
         _alignRight = alignRight;
+        _pinned = pinned;
+        _lastData = null;
         SetHeader(pwin, zh);
         _statusLbl.Text = zh
             ? "⏳ 正在反事实测算卡组 / 遗物 / 状态对胜率的影响…"
@@ -177,18 +181,20 @@ public sealed class WinRateExplainPopup : IDisposable
         _posSection.Visible = false;
         _midSep.Visible = false;
         _negSection.Visible = false;
-        _footerLbl.Text = zh ? "L3+B / 移开鼠标关闭" : "L3+B / move away to close";
+        _footerLbl.Text = FormatCloseHint(pinned, zh);
         _footerLbl.Visible = true;
         _layer.Visible = true;
         ApplyLayout();
     }
 
-    public void ShowError(Rect2 anchorRect, bool alignRight, double? pwin, string message)
+    public void ShowError(Rect2 anchorRect, bool alignRight, double? pwin, string message, bool pinned = false)
     {
         if (_disposed) return;
         bool zh = Labels.Chinese;
         _anchorRect = anchorRect;
         _alignRight = alignRight;
+        _pinned = pinned;
+        _lastData = null;
         SetHeader(pwin, zh);
         _statusLbl.Text = message;
         _statusLbl.AddThemeColorOverride("font_color", Hud.Muted);
@@ -196,18 +202,20 @@ public sealed class WinRateExplainPopup : IDisposable
         _posSection.Visible = false;
         _midSep.Visible = false;
         _negSection.Visible = false;
-        _footerLbl.Text = zh ? "L3+B / 移开鼠标关闭" : "L3+B / move away to close";
+        _footerLbl.Text = FormatCloseHint(pinned, zh);
         _footerLbl.Visible = true;
         _layer.Visible = true;
         ApplyLayout();
     }
 
-    public void ShowData(Rect2 anchorRect, bool alignRight, WinRateExplainData data)
+    public void ShowData(Rect2 anchorRect, bool alignRight, WinRateExplainData data, bool pinned = false)
     {
         if (_disposed) return;
         bool zh = Labels.Chinese;
         _anchorRect = anchorRect;
         _alignRight = alignRight;
+        _pinned = pinned;
+        _lastData = data;
         SetHeader(data.Pwin, zh);
 
         int posCount = Math.Min(data.Positives.Count, MaxFactorsPerSide);
@@ -270,13 +278,38 @@ public sealed class WinRateExplainPopup : IDisposable
             ? (zh ? "缓存 0 ms" : "cached 0 ms")
             : data.ExplainMs.ToString("0", CultureInfo.InvariantCulture) + " ms";
         _footerLbl.Text = zh
-            ? $"反事实评估 {data.Evaluated} 项 · {timing} · 按权重降序 · L3+B / 移开关闭"
-            : $"Counterfactual ({data.Evaluated} factors · {timing}) · L3+B / move away";
+            ? $"反事实评估 {data.Evaluated} 项 · {timing} · {FormatCloseHint(pinned, true)}"
+            : $"Counterfactual ({data.Evaluated} · {timing}) · {FormatCloseHint(pinned, false)}";
         _footerLbl.Visible = true;
 
         _layer.Visible = true;
         ApplyLayout();
     }
+
+    public void SetPinned(bool pinned)
+    {
+        if (_disposed || !_layer.Visible || _pinned == pinned) return;
+        _pinned = pinned;
+        bool zh = Labels.Chinese;
+        if (_lastData != null)
+        {
+            string timing = _lastData.Cached
+                ? (zh ? "缓存 0 ms" : "cached 0 ms")
+                : _lastData.ExplainMs.ToString("0", CultureInfo.InvariantCulture) + " ms";
+            _footerLbl.Text = zh
+                ? $"反事实评估 {_lastData.Evaluated} 项 · {timing} · {FormatCloseHint(pinned, true)}"
+                : $"Counterfactual ({_lastData.Evaluated} · {timing}) · {FormatCloseHint(pinned, false)}";
+        }
+        else
+        {
+            _footerLbl.Text = FormatCloseHint(pinned, zh);
+        }
+        ApplyLayout();
+    }
+
+    private static string FormatCloseHint(bool pinned, bool zh) => pinned
+        ? (zh ? "已固定 · 再点胜率 / × / L3+B 关闭" : "Pinned · click win rate / × / L3+B to close")
+        : (zh ? "移开关闭 · 点击固定 · L3+B" : "Move away to close · click to pin · L3+B");
 
     public void Reposition(Rect2 anchorRect, bool alignRight)
     {

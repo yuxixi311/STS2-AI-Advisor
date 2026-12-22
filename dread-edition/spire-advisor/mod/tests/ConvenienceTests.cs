@@ -415,12 +415,17 @@ internal static class ConvenienceTests
             popupW: 380, popupH: 300, viewportW: 1920, viewportH: 1080, alignRight: false);
         Assert(bottomFlipPos.Y < 950f && bottomFlipPos.Y >= 12f,
             "WinRateExplainRules: flips above anchor when near bottom of viewport");
-        Assert(!WinRateExplainRules.ShouldDismissHover(overTrigger: true, overPopup: false, pinnedByChord: false, mouseAwayMs: 500)
-            && !WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: true, pinnedByChord: false, mouseAwayMs: 500)
-            && !WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: false, pinnedByChord: true, mouseAwayMs: 5000)
-            && !WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: false, pinnedByChord: false, mouseAwayMs: 100)
-            && WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: false, pinnedByChord: false, mouseAwayMs: 180),
-            "WinRateExplainRules.ShouldDismissHover respects L3+B pin, popup hover bridge, and 180ms grace");
+        Assert(!WinRateExplainRules.ShouldDismissHover(overTrigger: true, overPopup: false, pinned: false, mouseAwayMs: 500)
+            && !WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: true, pinned: false, mouseAwayMs: 500)
+            && !WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: false, pinned: true, mouseAwayMs: 5000)
+            && !WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: false, pinned: false, mouseAwayMs: 100)
+            && WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: false, pinned: false, mouseAwayMs: 180),
+            "WinRateExplainRules.ShouldDismissHover respects click/L3+B pin, popup hover bridge, and 180ms grace");
+        Assert(WinRateExplainRules.DecideClickAction(popupVisible: false, sameAnchor: false, currentlyPinned: false) == WinRateExplainRules.ExplainClickAction.OpenPinned
+            && WinRateExplainRules.DecideClickAction(popupVisible: true, sameAnchor: true, currentlyPinned: false) == WinRateExplainRules.ExplainClickAction.PromoteHoverToPinned
+            && WinRateExplainRules.DecideClickAction(popupVisible: true, sameAnchor: true, currentlyPinned: true) == WinRateExplainRules.ExplainClickAction.Close
+            && WinRateExplainRules.DecideClickAction(popupVisible: true, sameAnchor: false, currentlyPinned: true) == WinRateExplainRules.ExplainClickAction.OpenPinned,
+            "WinRateExplainRules.DecideClickAction: click opens/promotes pinned, second click closes");
 
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;

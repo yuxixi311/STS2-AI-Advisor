@@ -170,19 +170,41 @@ public static class WinRateExplainRules
         return (x, y);
     }
 
+    /// <summary>Action decided when the user clicks/taps a win-rate badge (TopBar or Main HUD).</summary>
+    public enum ExplainClickAction
+    {
+        OpenPinned,
+        PromoteHoverToPinned,
+        Close,
+    }
+
     /// <summary>
-    /// Returns true when a hover/click-opened popup should auto-dismiss.
-    /// Never auto-dismisses while pinned by the L3+B gamepad chord, nor while the cursor rests on
+    /// Hover opens transient (closes on mouse leave); clicking either opens pinned or promotes a
+    /// hover-opened popup to pinned (stays open persistently); clicking a pinned popup on the same
+    /// anchor closes it cleanly.
+    /// </summary>
+    public static ExplainClickAction DecideClickAction(bool popupVisible, bool sameAnchor, bool currentlyPinned)
+    {
+        if (!popupVisible || !sameAnchor)
+        {
+            return ExplainClickAction.OpenPinned;
+        }
+        return currentlyPinned ? ExplainClickAction.Close : ExplainClickAction.PromoteHoverToPinned;
+    }
+
+    /// <summary>
+    /// Returns true when a hover-opened popup should auto-dismiss.
+    /// Never auto-dismisses while pinned (by click or L3+B chord), nor while the cursor rests on
     /// either the trigger badge or the popup panel itself.
     /// </summary>
     public static bool ShouldDismissHover(
         bool overTrigger,
         bool overPopup,
-        bool pinnedByChord,
+        bool pinned,
         double mouseAwayMs,
         double graceMs = HoverAwayGraceMs)
     {
-        if (pinnedByChord || overTrigger || overPopup)
+        if (pinned || overTrigger || overPopup)
         {
             return false;
         }

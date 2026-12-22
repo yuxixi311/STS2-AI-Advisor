@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.22.2",
+    [string]$BuildId = "2026.12.22.3",
     [string]$ModelVersion = "v2-std6+dread3-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -58,11 +58,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.12"
+        version       = "2.0.13"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.12：新增「胜率构成反事实归因弹窗」——鼠标悬停或触摸板点击右上角顶栏胜率 / 左侧主 HUD 胜率，或在 Steam Deck / 手柄按「L3 + B」开关，即可实时展示神经网络反事实测算出的拉高胜率优势 Top 5（绿色）与压低胜率短板 Top 5（红色），覆盖遗物、卡组卡牌（按牌名+升级自动归组）、药水、当前血量/最大生命、金币储备与战斗内 Buff/Debuff，按真实影响权重降序且宁缺毋滥；仅在查看时按需异步计算并带哈希缓存，平时打牌 0% 额外负担。"
-        summary_en    = "Unified v2.0.12: added real neural counterfactual Win-Rate Breakdown popup — hover or tap the Top-Right TopBar win rate or Left Main HUD win rate, or press 'L3 + B' on Steam Deck / gamepad to toggle beneath the top-right win rate. Shows up to 5 Green positive drivers and up to 5 Red negative drags ranked by exact Leave-One-Out model impact across relics, grouped deck cards, potions, HP/MaxHP, gold, and active combat powers; computed lazily on demand with hash caching for 0% overhead during normal play."
+        summary_zh    = "统一新底模 v2.0.13：优化「胜率构成反事实归因弹窗」交互——鼠标/触摸板悬浮胜率即弹出、移开自动消失；点击胜率（含悬浮态下点击）改为持续固定显示（移开不消失且随局势自动刷新），再点一次胜率（或点 × / 按 L3+B）立即关闭，且关闭后指针仍在胜率上也不会误触回弹。"
+        summary_en    = "Unified v2.0.13: refined Win-Rate Breakdown popup interaction — hovering shows transiently and dismisses on mouse leave; clicking the win rate (even while hovered) pins the popup open persistently with live refresh, and clicking a second time (or × / L3+B) closes it cleanly without hover bounce-back."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{

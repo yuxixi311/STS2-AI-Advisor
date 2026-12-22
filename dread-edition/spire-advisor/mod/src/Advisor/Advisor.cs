@@ -57,9 +57,8 @@ public sealed class AdvisorLoop : IDisposable
     private enum ExplainAnchorKind { None, TopBar, MainHud }
     private ExplainAnchorKind _explainAnchor;
     private ExplainAnchorKind _explainHoverCandidate;
-    private bool _explainPinnedByChord;
-    private bool _explainOpenedByHover;
-    private double _explainOpenedAtMs = -1000.0;
+    private ExplainAnchorKind _explainSuppressHoverAnchor;
+    private bool _explainPinned;
     private double _explainHoverStartMs = -1.0;
     private double _explainAwaySinceMs = -1.0;
     private long _pendingExplainSerial;
@@ -244,7 +243,7 @@ public sealed class AdvisorLoop : IDisposable
         _hud = new Hud(_root, _cfg.HudScale, hudPos, hudVisible, hudDetailed, hudCollapsed);
         _hud.SetKeysHint(_cfg.DetailKey, _cfg.ToggleKey, _cfg.SettingsKey);
         _winExplain = new WinRateExplainPopup(_root, _cfg.HudScale);
-        _winExplain.CloseRequested = DismissWinRateExplain;
+        _winExplain.CloseRequested = () => DismissWinRateExplain(_explainAnchor);
         _marks = new Highlighter(_root, _cfg.HudScale) { Enabled = _cfg.HighlightEnabled, ShowMapRoute = _cfg.ShowMapRoute };
         _settings = new SettingsPanel(
             _root,
@@ -2221,12 +2220,12 @@ public sealed class AdvisorLoop : IDisposable
         return new Rect2(vp.X - 24f, 64f, 0f, 0f);
     }
 
-    private void DismissWinRateExplain()
+    private void DismissWinRateExplain(ExplainAnchorKind suppressHoverAnchor = ExplainAnchorKind.None)
     {
-        _explainPinnedByChord = false;
-        _explainOpenedByHover = false;
+        _explainPinned = false;
         _explainAnchor = ExplainAnchorKind.None;
         _explainHoverCandidate = ExplainAnchorKind.None;
+        _explainSuppressHoverAnchor = suppressHoverAnchor;
         _explainHoverStartMs = -1.0;
         _explainAwaySinceMs = -1.0;
         _shownExplainHash = 0;
@@ -2235,16 +2234,16 @@ public sealed class AdvisorLoop : IDisposable
 
     private void ToggleWinRateExplainFromGamepad()
     {
-        if (_winExplain.Visible && _explainPinnedByChord)
+        if (_winExplain.Visible && _explainPinned)
         {
-            DismissWinRateExplain();
+            DismissWinRateExplain(_explainAnchor);
             return;
         }
         if (!IsInActiveRun() || _settings.Visible)
         {
             return;
         }
-        OpenWinRateExplain(ExplainAnchorKind.TopBar, pinnedByChord: true);
+        OpenWinRateExplain(ExplainAnchorKind.TopBar, pinned: true);
     }
 
     private void OnWinRateClicked(ExplainAnchorKind anchor)
@@ -2253,40 +2252,47 @@ public sealed class AdvisorLoop : IDisposable
         {
             return;
         }
-        double now = _clock.Elapsed.TotalMilliseconds;
-        if (_winExplain.Visible && _explainAnchor == anchor)
+        _explainSuppressHoverAnchor = ExplainAnchorKind.None;
+        WinRateExplainRules.ExplainClickAction action = WinRateExplainRules.DecideClickAction(
+            popupVisible: _winExplain.Visible,
+            sameAnchor: _explainAnchor == anchor,
+            currentlyPinned: _explainPinned);
+        switch (action)
         {
-            // If hover-dwell just opened the popup moments before a trackpad/mouse click, keep it open rather than flashing shut.
-            if (_explainOpenedByHover && (now - _explainOpenedAtMs) < 550.0)
-            {
-                _explainOpenedByHover = false;
-                return;
-            }
-            DismissWinRateExplain();
-            return;
+            case WinRateExplainRules.ExplainClickAction.Close:
+                DismissWinRateExplain(suppressHoverAnchor: anchor);
+                break;
+            case WinRateExplainRules.ExplainClickAction.PromoteHoverToPinned:
+                _explainPinned = true;
+                _explainAwaySinceMs = -1.0;
+                _winExplain.SetPinned(true);
+                break;
+            default:
+                OpenWinRateExplain(anchor, pinned: true);
+                break;
         }
-        OpenWinRateExplain(anchor, pinnedByChord: false, openedByHover: false);
     }
 
-    private void OpenWinRateExplain(ExplainAnchorKind anchor, bool pinnedByChord, bool openedByHover = false)
+    private void OpenWinRateExplain(ExplainAnchorKind anchor, bool pinned)
     {
         _explainAnchor = anchor;
-        _explainPinnedByChord = pinnedByChord;
-        _explainOpenedByHover = openedByHover;
-        _explainOpenedAtMs = _clock.Elapsed.TotalMilliseconds;
+        _explainPinned = pinned;
+        _explainSuppressHoverAnchor = ExplainAnchorKind.None;
         _explainAwaySinceMs = -1.0;
         Rect2 rect = ResolveExplainAnchorRect(anchor, out bool alignRight);
 
         if (!_client.Connected)
         {
             _winExplain.ShowError(rect, alignRight, _runPwin,
-                Labels.Chinese ? "本地 AI 推理服务未连接，暂无法分析胜率构成。" : "AI server offline — win-rate breakdown unavailable.");
+                Labels.Chinese ? "本地 AI 推理服务未连接，暂无法分析胜率构成。" : "AI server offline — win-rate breakdown unavailable.",
+                pinned);
             return;
         }
         if (_lastHash == 0 || _lastFrameBytes == null || _lastFrameBytes.Length == 0)
         {
             _winExplain.ShowError(rect, alignRight, _runPwin,
-                Labels.Chinese ? "等待当前局势采样完成后即可查看胜率构成。" : "Waiting for the current decision frame…");
+                Labels.Chinese ? "等待当前局势采样完成后即可查看胜率构成。" : "Waiting for the current decision frame…",
+                pinned);
             return;
         }
 
@@ -2294,11 +2300,11 @@ public sealed class AdvisorLoop : IDisposable
         if (_explainCache.TryGetValue((_lastHash, modelKey), out WinRateExplainData? cached))
         {
             _shownExplainHash = _lastHash;
-            _winExplain.ShowData(rect, alignRight, cached with { Cached = true });
+            _winExplain.ShowData(rect, alignRight, cached with { Cached = true }, pinned);
             return;
         }
 
-        _winExplain.ShowLoading(rect, alignRight, _runPwin);
+        _winExplain.ShowLoading(rect, alignRight, _runPwin, pinned);
         RequestWinRateExplain(_lastHash, _lastFrameBytes);
     }
 
@@ -2348,7 +2354,11 @@ public sealed class AdvisorLoop : IDisposable
             ExplainAnchorKind cand = overTop ? ExplainAnchorKind.TopBar
                 : overHud ? ExplainAnchorKind.MainHud
                 : ExplainAnchorKind.None;
-            if (cand == ExplainAnchorKind.None)
+            if (cand != _explainSuppressHoverAnchor)
+            {
+                _explainSuppressHoverAnchor = ExplainAnchorKind.None;
+            }
+            if (cand == ExplainAnchorKind.None || cand == _explainSuppressHoverAnchor)
             {
                 _explainHoverCandidate = ExplainAnchorKind.None;
                 _explainHoverStartMs = -1.0;
@@ -2362,12 +2372,12 @@ public sealed class AdvisorLoop : IDisposable
             }
             if (now - _explainHoverStartMs >= WinRateExplainRules.HoverDwellMs)
             {
-                OpenWinRateExplain(cand, pinnedByChord: false, openedByHover: true);
+                OpenWinRateExplain(cand, pinned: false);
             }
             return;
         }
 
-        if (!_explainPinnedByChord)
+        if (!_explainPinned)
         {
             if (overTop && _explainAnchor != ExplainAnchorKind.TopBar)
             {
@@ -2402,7 +2412,7 @@ public sealed class AdvisorLoop : IDisposable
         Rect2 rect = ResolveExplainAnchorRect(_explainAnchor, out bool alignRight);
         _winExplain.Reposition(rect, alignRight);
 
-        // If game state advanced while the popup stayed open (e.g. pinned via L3+B), refresh automatically.
+        // If game state advanced while the popup stayed open (e.g. pinned by click or L3+B), refresh automatically.
         if (_lastHash != 0 && _lastHash != _shownExplainHash && _lastHash != _pendingExplainHash
             && _lastFrameBytes != null && _lastFrameBytes.Length > 0 && _client.Connected)
         {
@@ -2410,11 +2420,11 @@ public sealed class AdvisorLoop : IDisposable
             if (_explainCache.TryGetValue((_lastHash, modelKey), out WinRateExplainData? cached))
             {
                 _shownExplainHash = _lastHash;
-                _winExplain.ShowData(rect, alignRight, cached with { Cached = true });
+                _winExplain.ShowData(rect, alignRight, cached with { Cached = true }, _explainPinned);
             }
             else
             {
-                _winExplain.ShowLoading(rect, alignRight, _runPwin);
+                _winExplain.ShowLoading(rect, alignRight, _runPwin, _explainPinned);
                 RequestWinRateExplain(_lastHash, _lastFrameBytes);
             }
         }
@@ -2436,7 +2446,8 @@ public sealed class AdvisorLoop : IDisposable
             {
                 Rect2 rect = ResolveExplainAnchorRect(_explainAnchor, out bool alignRight);
                 _winExplain.ShowError(rect, alignRight, _runPwin,
-                    Labels.Chinese ? $"胜率构成分析暂不可用 ({err})" : $"Win-rate breakdown unavailable ({err})");
+                    Labels.Chinese ? $"胜率构成分析暂不可用 ({err})" : $"Win-rate breakdown unavailable ({err})",
+                    _explainPinned);
             }
             return;
         }
@@ -2474,7 +2485,7 @@ public sealed class AdvisorLoop : IDisposable
         {
             _shownExplainHash = reqHash;
             Rect2 rect = ResolveExplainAnchorRect(_explainAnchor, out bool alignRight);
-            _winExplain.ShowData(rect, alignRight, data);
+            _winExplain.ShowData(rect, alignRight, data, _explainPinned);
         }
     }
 
