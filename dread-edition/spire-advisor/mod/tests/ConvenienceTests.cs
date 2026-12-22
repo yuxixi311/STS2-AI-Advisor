@@ -456,16 +456,16 @@ internal static class ConvenienceTests
         var richCtx = new WinRateExplainContext(Act: 2, Floor: 23, Ascension: 10, IsDread: true, InCombat: true,
             DeckCount: 26, UpgradeCount: 8, CurseCount: 1, RelicCount: 9, PotionCount: 2, IncomingDmg: 24, Seats: 2);
         string ctxLine = WinRateExplainRules.FormatContextSummary(richCtx, floorsPred: 49.2, hpPred: 0.84, zh: true);
-        Assert(ctxLine.Contains("恐惧A10") && ctxLine.Contains("第2幕 23F") && ctxLine.Contains("牌26(升8)/咒1")
-            && ctxLine.Contains("遗9 药2") && ctxLine.Contains("来伤24") && ctxLine.Contains("战后预期血 84%"),
-            "WinRateExplainRules.FormatContextSummary renders compact run snapshot and combat predictions");
+        Assert(ctxLine.Contains("恐惧A10 2幕23F") && ctxLine.Contains("牌26(+8)/咒1")
+            && ctxLine.Contains("遗9药2") && ctxLine.Contains("来伤24") && ctxLine.Contains("余血84%"),
+            "WinRateExplainRules.FormatContextSummary renders compact single-line run snapshot and combat predictions");
         string rollupLine = WinRateExplainRules.FormatCategoryRollup(new[]
         {
             new WinRateCategoryImpact("relic", 0.114, 0.8, 4),
             new WinRateCategoryImpact("enemy", -0.065, -0.5, 2),
         }, zh: true);
-        Assert(rollupLine == "维度汇总：遗物 +11.4% · 敌方 -6.5%",
-            "WinRateExplainRules.FormatCategoryRollup formats net category contributions cleanly");
+        Assert(rollupLine == "汇总：遗物+11.4% · 敌方-6.5%",
+            "WinRateExplainRules.FormatCategoryRollup formats compact single-line category contributions cleanly");
 
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;

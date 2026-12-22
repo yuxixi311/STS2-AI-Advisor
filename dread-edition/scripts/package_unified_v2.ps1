@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.22.7",
+    [string]$BuildId = "2026.12.22.8",
     [string]$ModelVersion = "v2-std6+dread3-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -58,11 +58,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.17"
+        version       = "2.0.18"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.17：全面丰富胜率构成弹窗显示（GPU 零额外耗时）！① 反事实归因从 7 项扩展至 12 大真实维度——新增「敌方进攻意图威胁」「敌方关键 Buff/中毒/力量」「当前护甲」「能量上限」「故障机器人充能球」「储君星辉」以及「多人联机队友血量/阵亡」；② 平衡遗物与卡牌配额（中后期遗物不再挤占卡组名额），同时把 GPU 候选上限提至 30 项（完整利用 B=32 CUDA Graph 空槽，耗时保持 ~20 ms 不变）、CPU 提至 20 项；③ 弹窗新增顶部局势预测条（难度/幕层/卡组升级与诅咒数/预期余血或到达层数/来伤）、分类语义色标（金遗物/蓝卡牌/青药水/紫效果/红敌方/碧充能/橙队友）以及底部全量维度净贡献汇总条，并支持卡牌附魔中文名显示。"
-        summary_en    = "Unified v2.0.17: enriched Win-Rate Breakdown popup with zero extra GPU latency! (1) Expanded counterfactual attribution from 7 to 12 live dimensions: added Enemy Attack Intent threat, Enemy Powers (Poison/Strength/Vuln), Current Block, Max Energy, Defect Orbs, Regent Stars, and Co-op Ally HP/Down; (2) balanced relic vs deck-card quotas and increased GPU budget to 30 candidates (fills the same B=32 CUDA Graph bucket at ~20 ms) and CPU to 20; (3) added top run-snapshot & neural prediction strip, per-category color-coded tags, localized card enchantments, and bottom net category-impact rollup across all evaluated factors."
+        summary_zh    = "统一新底模 v2.0.18：修复胜率构成弹窗高度拉满全屏的 Godot 4 自动换行布局 Bug！① 顶部摘要、底部维度汇总与页脚全部改为严格单行截断（关闭导致 1 字 1 行纵向撑爆屏幕的 WordSmart 自动换行）；② 收紧行距、内边距与字号，并在布局重算时显式收缩面板高度，即使满显上 5 下 5 条也保持紧凑小巧的卡片比例。"
+        summary_en    = "Unified v2.0.18: fixed Win-Rate Breakdown popup stretching vertically across the entire screen! (1) Replaced unconstrained Godot 4 WordSmart autowrap on context/rollup/footer labels with strict single-line clipped labels so zero-width initial passes never wrap 1 char per line; (2) tightened row spacing/padding and explicitly reset panel height on relayout so full 5+5 rows stay compact."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{

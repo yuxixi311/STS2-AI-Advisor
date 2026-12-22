@@ -131,57 +131,57 @@ public static class WinRateExplainRules
                 ? (zh ? $"恐惧A{ctx.Ascension}" : $"Dread A{ctx.Ascension}")
                 : (zh ? $"A{ctx.Ascension}" : $"A{ctx.Ascension}");
             parts.Add(zh
-                ? $"{modeTag} · 第{Math.Max(1, ctx.Act)}幕 {ctx.Floor}F"
-                : $"{modeTag} · Act {Math.Max(1, ctx.Act)} F{ctx.Floor}");
+                ? $"{modeTag} {Math.Max(1, ctx.Act)}幕{ctx.Floor}F"
+                : $"{modeTag} A{Math.Max(1, ctx.Act)}F{ctx.Floor}");
             if (ctx.DeckCount > 0)
             {
                 string deckText = ctx.UpgradeCount > 0
-                    ? (zh ? $"牌{ctx.DeckCount}(升{ctx.UpgradeCount})" : $"Deck {ctx.DeckCount} ({ctx.UpgradeCount}+)")
-                    : (zh ? $"牌{ctx.DeckCount}" : $"Deck {ctx.DeckCount}");
+                    ? (zh ? $"牌{ctx.DeckCount}(+{ctx.UpgradeCount})" : $"D{ctx.DeckCount}({ctx.UpgradeCount}+)")
+                    : (zh ? $"牌{ctx.DeckCount}" : $"D{ctx.DeckCount}");
                 if (ctx.CurseCount > 0)
                 {
                     deckText += zh ? $"/咒{ctx.CurseCount}" : $"/{ctx.CurseCount}C";
                 }
                 parts.Add(deckText);
             }
-            parts.Add(zh ? $"遗{ctx.RelicCount} 药{ctx.PotionCount}" : $"R{ctx.RelicCount} P{ctx.PotionCount}");
+            parts.Add(zh ? $"遗{ctx.RelicCount}药{ctx.PotionCount}" : $"R{ctx.RelicCount}P{ctx.PotionCount}");
             if (ctx.InCombat && ctx.IncomingDmg > 0)
             {
-                parts.Add(zh ? $"来伤{ctx.IncomingDmg}" : $"Inc {ctx.IncomingDmg}");
+                parts.Add(zh ? $"来伤{ctx.IncomingDmg}" : $"Inc{ctx.IncomingDmg}");
             }
         }
         if (hpPred.HasValue && double.IsFinite(hpPred.Value))
         {
             double pct = Math.Clamp(hpPred.Value * 100.0, 0.0, 100.0);
             parts.Add(zh
-                ? $"战后预期血 {pct.ToString("0", CultureInfo.InvariantCulture)}%"
-                : $"Post-HP ~{pct.ToString("0", CultureInfo.InvariantCulture)}%");
+                ? $"余血{pct.ToString("0", CultureInfo.InvariantCulture)}%"
+                : $"HP~{pct.ToString("0", CultureInfo.InvariantCulture)}%");
         }
         else if (floorsPred.HasValue && double.IsFinite(floorsPred.Value) && floorsPred.Value > 0.5)
         {
             parts.Add(zh
-                ? $"预计到达 {floorsPred.Value.ToString("0.0", CultureInfo.InvariantCulture)}F"
-                : $"Est {floorsPred.Value.ToString("0.0", CultureInfo.InvariantCulture)}F");
+                ? $"预估{floorsPred.Value.ToString("0.0", CultureInfo.InvariantCulture)}F"
+                : $"Est{floorsPred.Value.ToString("0.0", CultureInfo.InvariantCulture)}F");
         }
         return string.Join(" · ", parts);
     }
 
-    /// <summary>Formats aggregated category-level net impacts across all evaluated candidates.</summary>
+    /// <summary>Formats aggregated category-level net impacts across all evaluated candidates (compact single line).</summary>
     public static string FormatCategoryRollup(IReadOnlyList<WinRateCategoryImpact>? cats, bool zh)
     {
         if (cats == null || cats.Count == 0)
         {
             return "";
         }
-        List<string> items = new List<string>(4);
-        for (int i = 0; i < cats.Count && items.Count < 4; i++)
+        List<string> items = new List<string>(3);
+        for (int i = 0; i < cats.Count && items.Count < 3; i++)
         {
             WinRateCategoryImpact c = cats[i];
             string label = FormatCategoryGroupLabel(c.Group, zh);
             string delta = FormatDeltaPercent(c.DeltaPwin, c.DeltaLogit);
-            items.Add($"{label} {delta}");
+            items.Add($"{label}{delta}");
         }
-        string prefix = zh ? "维度汇总：" : "By category: ";
+        string prefix = zh ? "汇总：" : "Net: ";
         return prefix + string.Join(" · ", items);
     }
 

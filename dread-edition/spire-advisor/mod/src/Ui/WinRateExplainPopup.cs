@@ -83,13 +83,16 @@ public sealed class WinRateExplainPopup : IDisposable
             ShadowSize = (int)(12 * _scale),
         };
         box.SetBorderWidthAll(Math.Max(1, (int)(2 * _scale)));
-        box.SetCornerRadiusAll((int)(10 * _scale));
-        box.SetContentMarginAll(11 * _scale);
+        box.SetCornerRadiusAll((int)(9 * _scale));
+        box.ContentMarginLeft = 10 * _scale;
+        box.ContentMarginRight = 10 * _scale;
+        box.ContentMarginTop = 7 * _scale;
+        box.ContentMarginBottom = 7 * _scale;
         _panel.AddThemeStyleboxOverride("panel", box);
         _layer.AddChild(_panel);
 
         VBoxContainer root = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        root.AddThemeConstantOverride("separation", (int)(5 * _scale));
+        root.AddThemeConstantOverride("separation", Math.Max(2, (int)(3 * _scale)));
         _panel.AddChild(root);
 
         // Header row: title + live win-rate % + compact close button
@@ -97,8 +100,8 @@ public sealed class WinRateExplainPopup : IDisposable
         head.AddThemeConstantOverride("separation", (int)(8 * _scale));
         root.AddChild(head);
 
-        _titleLbl = MakeLabel(head, "", 15, accent, bold: true);
-        _pwinLbl = MakeLabel(head, "", 16, Hud.Cream, bold: true);
+        _titleLbl = MakeLabel(head, "", 14, accent, bold: true);
+        _pwinLbl = MakeLabel(head, "", 15, Hud.Cream, bold: true);
         Control spacer = new Control
         {
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
@@ -135,19 +138,19 @@ public sealed class WinRateExplainPopup : IDisposable
         HSeparator topSep = MakeSep(new Color(accent, 0.32f));
         root.AddChild(topSep);
 
-        _contextLbl = MakeLabel(root, "", 12, new Color(0.84f, 0.87f, 0.92f, 0.92f));
-        _contextLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        // Strictly single-line clipped labels (NEVER WordSmart without fixed width, which wraps 1 char/line
+        // in Godot 4 PanelContainer and stretches the popup vertically across the entire screen!).
+        _contextLbl = MakeSingleLineLabel(root, "", 11, new Color(0.84f, 0.87f, 0.92f, 0.92f));
         _contextLbl.Visible = false;
 
-        _statusLbl = MakeLabel(root, "", 13, Hud.Muted);
-        _statusLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _statusLbl = MakeSingleLineLabel(root, "", 12, Hud.Muted);
         _statusLbl.Visible = false;
 
         // Positive section (Green)
         _posSection = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
-        _posSection.AddThemeConstantOverride("separation", (int)(3 * _scale));
+        _posSection.AddThemeConstantOverride("separation", Math.Max(1, (int)(1 * _scale)));
         root.AddChild(_posSection);
-        _posHeader = MakeLabel(_posSection, "", 13, Hud.Good, bold: true);
+        _posHeader = MakeLabel(_posSection, "", 12, Hud.Good, bold: true);
         for (int i = 0; i < MaxFactorsPerSide; i++)
         {
             _posRows[i] = MakeFactorRow(_posSection, isPositive: true);
@@ -159,9 +162,9 @@ public sealed class WinRateExplainPopup : IDisposable
 
         // Negative section (Red)
         _negSection = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
-        _negSection.AddThemeConstantOverride("separation", (int)(3 * _scale));
+        _negSection.AddThemeConstantOverride("separation", Math.Max(1, (int)(1 * _scale)));
         root.AddChild(_negSection);
-        _negHeader = MakeLabel(_negSection, "", 13, Hud.Bad, bold: true);
+        _negHeader = MakeLabel(_negSection, "", 12, Hud.Bad, bold: true);
         for (int i = 0; i < MaxFactorsPerSide; i++)
         {
             _negRows[i] = MakeFactorRow(_negSection, isPositive: false);
@@ -171,12 +174,10 @@ public sealed class WinRateExplainPopup : IDisposable
         _rollupSep.Visible = false;
         root.AddChild(_rollupSep);
 
-        _rollupLbl = MakeLabel(root, "", 12, new Color(0.86f, 0.90f, 0.95f, 0.92f));
-        _rollupLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _rollupLbl = MakeSingleLineLabel(root, "", 11, new Color(0.86f, 0.90f, 0.95f, 0.92f));
         _rollupLbl.Visible = false;
 
-        _footerLbl = MakeLabel(root, "", 11, Hud.Muted);
-        _footerLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _footerLbl = MakeSingleLineLabel(root, "", 10, Hud.Muted);
         _footerLbl.Visible = false;
     }
 
@@ -321,11 +322,11 @@ public sealed class WinRateExplainPopup : IDisposable
         }
 
         string timing = data.Cached
-            ? (zh ? "缓存 0 ms" : "cached 0 ms")
-            : data.ExplainMs.ToString("0", CultureInfo.InvariantCulture) + " ms";
+            ? (zh ? "缓存" : "cached")
+            : data.ExplainMs.ToString("0", CultureInfo.InvariantCulture) + "ms";
         _footerLbl.Text = zh
-            ? $"反事实评估 {data.Evaluated} 项 · {timing} · {FormatCloseHint(pinned, true)}"
-            : $"Counterfactual ({data.Evaluated} · {timing}) · {FormatCloseHint(pinned, false)}";
+            ? $"评估{data.Evaluated}项 · {timing} · {FormatCloseHint(pinned, true)}"
+            : $"{data.Evaluated} factors · {timing} · {FormatCloseHint(pinned, false)}";
         _footerLbl.Visible = true;
 
         _layer.Visible = true;
@@ -340,11 +341,11 @@ public sealed class WinRateExplainPopup : IDisposable
         if (_lastData != null)
         {
             string timing = _lastData.Cached
-                ? (zh ? "缓存 0 ms" : "cached 0 ms")
-                : _lastData.ExplainMs.ToString("0", CultureInfo.InvariantCulture) + " ms";
+                ? (zh ? "缓存" : "cached")
+                : _lastData.ExplainMs.ToString("0", CultureInfo.InvariantCulture) + "ms";
             _footerLbl.Text = zh
-                ? $"反事实评估 {_lastData.Evaluated} 项 · {timing} · {FormatCloseHint(pinned, true)}"
-                : $"Counterfactual ({_lastData.Evaluated} · {timing}) · {FormatCloseHint(pinned, false)}";
+                ? $"评估{_lastData.Evaluated}项 · {timing} · {FormatCloseHint(pinned, true)}"
+                : $"{_lastData.Evaluated} factors · {timing} · {FormatCloseHint(pinned, false)}";
         }
         else
         {
@@ -354,8 +355,8 @@ public sealed class WinRateExplainPopup : IDisposable
     }
 
     private static string FormatCloseHint(bool pinned, bool zh) => pinned
-        ? (zh ? "已固定 · 再点胜率 / × / L3+B 关闭" : "Pinned · click win rate / × / L3+B to close")
-        : (zh ? "移开关闭 · 点击固定 · L3+B" : "Move away to close · click to pin · L3+B");
+        ? (zh ? "已固定 · 再点/×/L3+B关闭" : "Pinned · click/×/L3+B to close")
+        : (zh ? "移开关闭 · 点击固定 · L3+B" : "Leave to close · click to pin");
 
     public void Reposition(Rect2 anchorRect, bool alignRight)
     {
@@ -435,7 +436,7 @@ public sealed class WinRateExplainPopup : IDisposable
         r.Name.Text = f.DisplayName;
         r.Name.TooltipText = f.DisplayName;
         float ratio = WinRateExplainRules.ComputeBarRatio(Math.Abs(f.DeltaLogit), maxAbsLogit);
-        r.BarFill.Size = new Vector2(ratio * MiniBarWidth * _scale, 6f * _scale);
+        r.BarFill.Size = new Vector2(ratio * MiniBarWidth * _scale, 5f * _scale);
         r.Delta.Text = WinRateExplainRules.FormatDeltaPercent(f.DeltaPwin, f.DeltaLogit);
     }
 
@@ -446,12 +447,21 @@ public sealed class WinRateExplainPopup : IDisposable
         if (vp.X <= 0 || vp.Y <= 0) vp = new Vector2(1920f, 1080f);
         _lastViewportSize = vp;
 
-        float targetW = MathF.Min(416f * _scale, MathF.Max(300f, vp.X - 24f));
+        float targetW = MathF.Min(404f * _scale, MathF.Max(296f, vp.X - 24f));
+        float innerW = MathF.Max(240f, targetW - 24f * _scale);
+        _contextLbl.CustomMinimumSize = new Vector2(innerW, 0f);
+        _statusLbl.CustomMinimumSize = new Vector2(innerW, 0f);
+        _rollupLbl.CustomMinimumSize = new Vector2(innerW, 0f);
+        _footerLbl.CustomMinimumSize = new Vector2(innerW, 0f);
+
         _panel.CustomMinimumSize = new Vector2(targetW, 0f);
+        _panel.Size = new Vector2(targetW, 0f);
         _panel.ResetSize();
         Vector2 sz = _panel.GetCombinedMinimumSize();
         float popW = MathF.Max(targetW, sz.X);
-        float popH = MathF.Max(sz.Y, _panel.Size.Y);
+        float maxH = MathF.Max(220f, vp.Y - 24f);
+        float popH = MathF.Min(sz.Y, maxH);
+        _panel.Size = new Vector2(popW, popH);
 
         (float x, float y) = WinRateExplainRules.ComputePopupPosition(
             anchorLeft: _anchorRect.Position.X,
@@ -466,6 +476,16 @@ public sealed class WinRateExplainPopup : IDisposable
             gap: 8f * _scale,
             margin: 12f);
         _panel.Position = new Vector2(x, y);
+    }
+
+    private Label MakeSingleLineLabel(Control parent, string text, int size, Color color, bool bold = false)
+    {
+        Label l = MakeLabel(parent, text, size, color, bold);
+        l.AutowrapMode = TextServer.AutowrapMode.Off;
+        l.ClipText = true;
+        l.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        l.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        return l;
     }
 
     private HSeparator MakeSep(Color color)
@@ -504,10 +524,10 @@ public sealed class WinRateExplainPopup : IDisposable
         r.Root.AddThemeConstantOverride("separation", (int)(6 * _scale));
         parent.AddChild(r.Root);
 
-        r.Tag = MakeLabel(r.Root, "", 12, new Color(tone.R, tone.G, tone.B, 0.85f));
-        r.Tag.CustomMinimumSize = new Vector2(40 * _scale, 0);
+        r.Tag = MakeLabel(r.Root, "", 11, new Color(tone.R, tone.G, tone.B, 0.85f));
+        r.Tag.CustomMinimumSize = new Vector2(36 * _scale, 0);
 
-        r.Name = MakeLabel(r.Root, "", 14, Hud.Cream);
+        r.Name = MakeLabel(r.Root, "", 13, Hud.Cream);
         r.Name.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         r.Name.ClipText = true;
         r.Name.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
@@ -515,7 +535,7 @@ public sealed class WinRateExplainPopup : IDisposable
 
         Control barWrap = new Control
         {
-            CustomMinimumSize = new Vector2(MiniBarWidth * _scale, 6f * _scale),
+            CustomMinimumSize = new Vector2(MiniBarWidth * _scale, 5f * _scale),
             MouseFilter = Control.MouseFilterEnum.Ignore,
             SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
         };
@@ -523,20 +543,20 @@ public sealed class WinRateExplainPopup : IDisposable
         {
             Color = new Color(1f, 1f, 1f, 0.08f),
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            Size = new Vector2(MiniBarWidth * _scale, 6f * _scale),
+            Size = new Vector2(MiniBarWidth * _scale, 5f * _scale),
         };
         r.BarFill = new ColorRect
         {
             Color = new Color(tone.R, tone.G, tone.B, 0.88f),
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            Size = new Vector2(0f, 6f * _scale),
+            Size = new Vector2(0f, 5f * _scale),
         };
         barWrap.AddChild(barBg);
         barWrap.AddChild(r.BarFill);
         r.Root.AddChild(barWrap);
 
-        r.Delta = MakeLabel(r.Root, "", 14, tone, bold: true);
-        r.Delta.CustomMinimumSize = new Vector2(56 * _scale, 0);
+        r.Delta = MakeLabel(r.Root, "", 13, tone, bold: true);
+        r.Delta.CustomMinimumSize = new Vector2(52 * _scale, 0);
         r.Delta.HorizontalAlignment = HorizontalAlignment.Right;
         return r;
     }
