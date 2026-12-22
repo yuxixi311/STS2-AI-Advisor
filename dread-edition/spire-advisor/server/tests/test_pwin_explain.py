@@ -237,6 +237,60 @@ class TestPwinExplain(unittest.TestCase):
             self.assertTrue(r2["cached"])
             self.assertEqual(r2["pwin"], r1["pwin"])
 
+    def test_joint_single_pass_infer_with_explain_matches_plain_infer(self) -> None:
+        vocab = _load_vocab_cached(_REPO_DIR / "vocab" / "vocab.json")
+        catalog = _load_catalog_cached(_REPO_DIR / "vocab" / "catalog.json", vocab)
+        with tempfile.TemporaryDirectory() as td:
+            ckpt = Path(td) / "SILENT-joint-v7-ema.pt"
+            _save_tiny_ckpt(ckpt, vocab=vocab, catalog=catalog, character="SILENT")
+            eng = AdvisorEngine(ckpt, device="cpu", models_dir=Path(td), vocab_dir=_REPO_DIR / "vocab")
+            payload = _pack_rich_map_frame(vocab, catalog, hp=20, max_hp=70, gold=400)
+
+            r_plain = eng.handle_request(
+                {"op": "infer", "id": 1, "game": "g-plain", "peek": True},
+                payload,
+            )
+            self.assertTrue(r_plain["ok"])
+            self.assertNotIn("explain", r_plain)
+
+            r_joint = eng.handle_request(
+                {
+                    "op": "infer",
+                    "id": 2,
+                    "game": "g-joint",
+                    "peek": True,
+                    "with_explain": True,
+                    "explain_max_items": 5,
+                    "frame_hash": "FACE0001",
+                },
+                payload,
+            )
+            self.assertTrue(r_joint["ok"])
+            self.assertIn("explain", r_joint)
+            exp = r_joint["explain"]
+            self.assertTrue(exp["ok"])
+            self.assertFalse(exp["cached"])
+            self.assertEqual(exp["frame_hash"], "FACE0001")
+            self.assertEqual(exp["evaluated"], 12)
+            # Joint batching must preserve bit-close identical policy & pwin on sample 0!
+            self.assertAlmostEqual(r_joint["pwin"], r_plain["pwin"], places=4)
+            self.assertEqual(r_joint["actions"][0]["row"], r_plain["actions"][0]["row"])
+
+            # Repeat joint infer hits explain cache cleanly
+            r_joint2 = eng.handle_request(
+                {
+                    "op": "infer",
+                    "id": 3,
+                    "game": "g-joint",
+                    "peek": True,
+                    "with_explain": True,
+                    "explain_max_items": 5,
+                    "frame_hash": "FACE0001",
+                },
+                payload,
+            )
+            self.assertTrue(r_joint2["explain"]["cached"])
+
 
 if __name__ == "__main__":
     unittest.main()

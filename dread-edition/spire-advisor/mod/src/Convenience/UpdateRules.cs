@@ -40,7 +40,7 @@ public static class UpdateRules
     public const string ReleaseTag = "v2.0.0-unified";
     public const string SteamAppId = "2868840";
 
-    public const string CompiledBuild = "2026.12.22.4";
+    public const string CompiledBuild = "2026.12.22.5";
     public const string CompiledModelVersion = "v2-std6+dread3-fp16";
 
     public static readonly string[] ManifestUrls =

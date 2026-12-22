@@ -605,42 +605,19 @@ def _finite_float(x: float, default: float = 0.0) -> float:
     return x if math.isfinite(x) else default
 
 
-def explain_pwin_for_sample(
+def summarize_pwin_attribution(
     model: Any,
     frame: Frame,
-    base_sample: Sample,
+    candidates: Sequence[_Candidate],
+    out: Mapping[str, torch.Tensor],
     *,
-    batch_to_fn: Any,
-    bf16_enabled: bool,
     max_items: int = 5,
-    max_candidates: int = 32,
+    elapsed_ms: float = 0.0,
 ) -> dict[str, Any]:
-    """Run one batched counterfactual forward pass on ``model`` and return ranked top positive/negative factors."""
-    t0 = time.perf_counter_ns()
-    candidates = build_counterfactual_candidates(
-        model.tok.layout,
-        model.vocab,
-        model.catalog,
-        frame,
-        base_sample,
-        max_candidates=max_candidates,
-    )
-
-    samples = [base_sample, *(c.sample for c in candidates)]
-    batch = model.tok.collate(samples)
-
-    model.raw_score_box[0] = None
-    try:
-        with torch.inference_mode(), torch.autocast(
-            model.device.type, dtype=torch.bfloat16, enabled=bf16_enabled
-        ):
-            dev_batch = batch_to_fn(batch, model.device, non_blocking=False)
-            out = model.net(dev_batch)
-    finally:
-        model.raw_score_box[0] = None
-
-    logits_np = out["pwin_logit"].detach().float().cpu().numpy()
-    pwins_np = torch.sigmoid(out["pwin_logit"].detach().float()).cpu().numpy()
+    """Build the ranked positive/negative attribution response from a batched forward output ``[base, *candidates]``."""
+    pwin_logits_t = out["pwin_logit"].detach().float()
+    logits_np = pwin_logits_t.cpu().numpy()
+    pwins_np = torch.sigmoid(pwin_logits_t).cpu().numpy()
 
     base_logit = _finite_float(float(logits_np[0]), 0.0)
     base_pwin = _finite_float(float(pwins_np[0]), 0.5)
@@ -690,8 +667,6 @@ def explain_pwin_for_sample(
     negatives.sort(key=lambda x: (float(x["delta_logit"]), float(x["delta_pwin"])))
 
     top_n = max(1, min(int(max_items), 10))
-    elapsed_ms = (time.perf_counter_ns() - t0) / 1e6
-
     return {
         "ok": True,
         "op": "explain_pwin",
@@ -705,3 +680,51 @@ def explain_pwin_for_sample(
         "positives": positives[:top_n],
         "negatives": negatives[:top_n],
     }
+
+
+def explain_pwin_for_sample(
+    model: Any,
+    frame: Frame,
+    base_sample: Sample,
+    *,
+    batch_to_fn: Any,
+    bf16_enabled: bool,
+    max_items: int = 5,
+    max_candidates: int = 32,
+    forward_fn: Any = None,
+) -> dict[str, Any]:
+    """Run one batched counterfactual forward pass on ``model`` and return ranked top positive/negative factors."""
+    t0 = time.perf_counter_ns()
+    candidates = build_counterfactual_candidates(
+        model.tok.layout,
+        model.vocab,
+        model.catalog,
+        frame,
+        base_sample,
+        max_candidates=max_candidates,
+    )
+
+    samples = [base_sample, *(c.sample for c in candidates)]
+    if forward_fn is not None:
+        out = forward_fn(samples)
+    else:
+        batch = model.tok.collate(samples)
+        model.raw_score_box[0] = None
+        try:
+            with torch.inference_mode(), torch.autocast(
+                model.device.type, dtype=torch.bfloat16, enabled=bf16_enabled
+            ):
+                dev_batch = batch_to_fn(batch, model.device, non_blocking=False)
+                out = model.net(dev_batch)
+        finally:
+            model.raw_score_box[0] = None
+
+    elapsed_ms = (time.perf_counter_ns() - t0) / 1e6
+    return summarize_pwin_attribution(
+        model,
+        frame,
+        candidates,
+        out,
+        max_items=max_items,
+        elapsed_ms=elapsed_ms,
+    )

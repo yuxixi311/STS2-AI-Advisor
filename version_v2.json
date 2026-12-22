@@ -1,20 +1,20 @@
 {
-    "build":  "2026.12.22.4",
-    "version":  "2.0.14",
+    "build":  "2026.12.22.5",
+    "version":  "2.0.15",
     "model_version":  "v2-std6+dread3-fp16",
     "game_version":  "v0.115.0",
-    "summary_zh":  "统一新底模 v2.0.14：彻底修复出策略变慢问题——① 将胜率归因请求（explain_pwin）移入最低优先级单槽后台队列，绝不抢占或排队阻塞策略推理（infer）；固定弹窗时改为等策略出完并静置 450 ms 后再后台刷新，连续快速出牌零阻塞；② 恢复对局内全程 50 ms 全速扫描（仅在主菜单空闲时降频至 150 ms），消除选牌/奖励/手柄操作时的扫描延迟；③ 修复胜率弹窗开启期间每帧 60 Hz 重复重排布局的卡顿；④ CPU 端胜率归因候选上限优化至 20 项，单次归因耗时减半。",
-    "summary_en":  "Unified v2.0.14: fixed strategy recommendation slowdown — (1) moved explain_pwin to a dedicated lowest-priority single-slot background channel that never preempts or queues ahead of strategy infer, and debounced pinned auto-refresh by 450 ms after strategy reply lands; (2) restored full 50 ms scan cadence throughout active runs (throttling to 150 ms only on the Main Menu); (3) eliminated 60 Hz popup layout recalculation when anchor has not moved; (4) capped CPU counterfactual batch to 20 candidates for ~2x faster attribution.",
+    "summary_zh":  "统一新底模 v2.0.15：推理引擎全面加速——打牌策略与胜率权重「单次合并前向」同步出炉！① 胜率弹窗开启时自动启用单次合并推理（with_explain），把打牌策略与反事实胜率归因打包进同一次 SpireNet 批量前向并在同一帧一起渲染，彻底省去二次网络往返与 450 ms 防抖等待；② CUDA 显卡启用内置 GraphRunner（CUDA Graph 捕获回放），单次推理从 150.7 ms 降至 17.9 ms（约 8.4 倍提速），同时算策略+24 项胜率权重仅需 19.2 ms（较双次前向提速 15.5 倍）；③ 全路径启用精确 BatchFastFlags 并统一候选桶上限（CPU 16 / GPU 24），将多核 CPU 线程调优至 6 核甜点，纯 CPU 单次推理 ~46.3 ms，同时出策略+16 项胜率权重仅 105.1 ms。",
+    "summary_en":  "Unified v2.0.15: major inference engine acceleration - card-play strategy and win-rate attribution now arrive simultaneously in ONE joint forward pass! (1) When the Win-Rate Breakdown popup is open, infer automatically bundles counterfactual attribution (with_explain=true) into a single batched SpireNet pass and renders both on the exact same frame; (2) enabled SpireNet\u0027s built-in CUDA GraphRunner on 4GB+ GPUs (150.7 ms -\u003e 17.9 ms single infer; 19.2 ms for simultaneous strategy + 24-factor attribution, 15.5x faster than 2-pass eager); (3) enabled bit-exact BatchFastFlags, aligned CPU 16 / GPU 24 candidate buckets, and tuned CPU threads to 6-core sweet spot (46.3 ms CPU infer, 105.1 ms simultaneous strategy + 16-factor attribution).",
     "release_url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v2.0.0-unified",
     "assets":  {
                    "mod_only":  {
                                     "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-ModOnly.zip",
-                                    "sha256":  "a29156b753056b227a0180415d8da04b7f73b2211048062e0d160d149db87731",
+                                    "sha256":  "91e15c5dd28ef4c6e9ae3a0ce0d5d7466e0edf8bdb7a45eb180688df79bdca44",
                                     "size_mb":  2
                                 },
                    "full_fp16":  {
                                      "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-fp16-Full.zip",
-                                     "sha256":  "7897ab58d92103a959d1874a168980a9e3e05abb1eb4880cdc57bde3ec6bf5de",
+                                     "sha256":  "2639800876b3b722bdf51b69ccf4f70f55df6678f1c96fbb0fa207249eecdfc2",
                                      "size_mb":  341
                                  }
                }

@@ -1387,6 +1387,16 @@ public sealed class AdvisorLoop : IDisposable
         {
             req.Header["game_mode"] = runGameMode;
         }
+        if (_winExplain.Visible)
+        {
+            // Joint single-pass infer + counterfactual win-rate attribution: both arrive on the exact same frame!
+            _client.CancelBackground();
+            _pendingExplainSerial = 0;
+            _pendingExplainHash = 0;
+            req.Header["with_explain"] = true;
+            req.Header["explain_max_items"] = 5;
+            req.Header["frame_hash"] = hash.ToString("X16");
+        }
         bool advanceAsk = r.State == ScanState.Ask && !isMapPeek && !returnToAsked;
         int loggedPrev = advanceAsk ? _prevAction : -1;
         if (advanceAsk)
@@ -1673,6 +1683,10 @@ public sealed class AdvisorLoop : IDisposable
         }
         ConnectionStatus(null);
         Render();
+        if (reply["explain"] is JsonObject inlineExplain)
+        {
+            HandleWinRateExplainReply(0, inlineExplain);
+        }
     }
 
     private void ConnectionStatus(string? busy)

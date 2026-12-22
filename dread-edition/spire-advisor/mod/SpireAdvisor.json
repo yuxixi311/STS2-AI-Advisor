@@ -3,7 +3,7 @@
   "name": "STS2-AI-Advisor v2 — Unified Standard + Dread + Co-op AI Advisor",
   "author": "yuxixi311 (based on YuuLuo/spirenet MIT)",
   "description": "Unified AI advisor & watchable auto-play for Slay the Spire 2 (v0.115.0+): Standard A0-A10 + Dread A10 dual-mode fp16 neural models, 2-4P Co-op multiplayer, combat-only autobattle, game speed control with auto-1x reset, VFX leak cap, Crystal Sphere 3x3/1x1 highlights, Steam Deck L3 chords, and in-game one-click auto-updater.",
-  "version": "2.0.14",
+  "version": "2.0.15",
   "has_pck": false,
   "has_dll": true,
   "dependencies": [],

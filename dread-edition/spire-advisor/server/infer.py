@@ -36,9 +36,12 @@ import spire.schema as schema_mod
 from spire.cycle import CycleBan, CycleStatus
 from spire.history import PublicHistory
 from spire.model import (
+    BatchFastFlags,
+    GraphRunner,
     ModelConfig,
     SpireNet,
     batch_fast_flags_from_encoded,
+    batch_fast_flags_from_samples,
     compile_spire_net,
     model_config_dict,
 )
@@ -56,7 +59,11 @@ from spire.tokenize import (
 )
 from spire.vocab import Catalog, Vocab, make_synthetic_catalog, make_synthetic_vocab
 from map_route import project_map_route
-from pwin_explain import explain_pwin_for_sample
+from pwin_explain import (
+    build_counterfactual_candidates,
+    explain_pwin_for_sample,
+    summarize_pwin_attribution,
+)
 from ux_guard import UXGuard, UXGuardDecision
 
 log = logging.getLogger("advisor_infer")
@@ -164,7 +171,7 @@ def _configure_cpu_threads_once(device: torch.device) -> None:
                 pass
         if target is None:
             cores = os.cpu_count() or 4
-            target = min(4, max(2, cores // 2))
+            target = min(6, max(2, cores // 2))
         try:
             cur = torch.get_num_threads()
             if cur != target:
@@ -978,6 +985,81 @@ class LoadedModel:
     character: str | None = None
     is_dread: bool = False
     _compiled_cache: dict[tuple[str, str], Any] = dataclasses.field(default_factory=dict, repr=False)
+    _graph_runner: Any = dataclasses.field(default=None, repr=False)
+    _graph_disabled: bool = dataclasses.field(default=False, repr=False)
+
+    def get_graph_runner(self) -> GraphRunner | None:
+        """Lazy CUDA-Graph runner (16-21ms replay for B=1..33 vs ~140ms eager on Windows CUDA)."""
+        if self.device.type != "cuda" or self._graph_disabled:
+            return None
+        if self._graph_runner is not None:
+            return self._graph_runner
+        if os.environ.get("SPIREADVISOR_DISABLE_CUDA_GRAPH", "").strip().lower() in ("1", "true", "yes"):
+            self._graph_disabled = True
+            return None
+        try:
+            idx = 0 if self.device.index is None else int(self.device.index)
+            total_bytes = int(torch.cuda.get_device_properties(idx).total_memory)
+            if total_bytes < int(3.8 * (1024**3)):
+                self._graph_disabled = True
+                return None
+            dtype = torch.bfloat16 if _bf16_autocast_enabled(self.device) else torch.float32
+            self._graph_runner = GraphRunner(self.net, self.tok, max_graphs=6, dtype=dtype, include_pwin=True)
+            log.info("enabled CUDA GraphRunner for %s (max_graphs=6, dtype=%s)", self.ckpt_path.name, dtype)
+            return self._graph_runner
+        except Exception as e:
+            self._graph_disabled = True
+            log.warning("CUDA GraphRunner unavailable (%s: %s); using eager forward", type(e).__name__, e)
+            return None
+
+    def clear_graph_runner(self) -> None:
+        if self._graph_runner is not None:
+            try:
+                self._graph_runner.clear()
+            except Exception:
+                pass
+            self._graph_runner = None
+
+    def forward_samples_fast(
+        self,
+        samples: Sequence[Sample],
+        *,
+        flags: BatchFastFlags,
+        need_raw_scores: bool = False,
+    ) -> tuple[dict[str, Tensor], Tensor | None]:
+        """Run one forward pass with exact BatchFastFlags and CUDA Graph replay when safe."""
+        if not need_raw_scores:
+            runner = self.get_graph_runner()
+            if runner is not None:
+                try:
+                    shape = runner.shape_for(samples)
+                    batch = self.tok.collate(samples, shape=shape)
+                    with torch.inference_mode():
+                        out = runner.run(batch, shape, len(samples), flags=flags)
+                    return out, None
+                except RuntimeError as e:
+                    log.warning("CUDA GraphRunner replay failed (%s: %s); falling back to eager", type(e).__name__, e)
+                    self.clear_graph_runner()
+                    self._graph_disabled = True
+                    _clear_accelerator_cache(self.device)
+
+        batch = self.tok.collate(samples)
+        self.raw_score_box[0] = None
+        try:
+            with torch.inference_mode(), torch.autocast(
+                self.device.type, dtype=torch.bfloat16, enabled=_bf16_autocast_enabled(self.device)
+            ):
+                dev_batch = batch_to(batch, self.device, non_blocking=False)
+                try:
+                    out = self.net(dev_batch, flags=flags)
+                except TypeError as te:
+                    if "flags" not in str(te):
+                        raise
+                    out = self.net(dev_batch)
+                raw_score_t = self.raw_score_box[0]
+        finally:
+            self.raw_score_box[0] = None
+        return out, raw_score_t
 
     @property
     def effective_character(self) -> str | None:
@@ -2206,7 +2288,9 @@ class AdvisorEngine:
         self._model_cache[key] = model
         self._model_cache.move_to_end(key)
         while len(self._model_cache) > max_entries:
-            self._model_cache.popitem(last=False)
+            _, evicted = self._model_cache.popitem(last=False)
+            evicted.clear_graph_runner()
+            _clear_accelerator_cache(evicted.device)
 
     def _cache_get_model(
         self,
@@ -2386,6 +2470,10 @@ class AdvisorEngine:
         reset_flags: int | None = None,
         peek: bool = False,
         game_mode: str | None = None,
+        with_explain: bool = False,
+        explain_max_items: int = 5,
+        explain_max_candidates: int = 0,
+        frame_hash: str = "",
     ) -> dict[str, Any]:
         if isinstance(req_id, bool) or not isinstance(req_id, int):
             raise ValueError(f"'id' must be an int, got {req_id!r}")
@@ -2463,7 +2551,7 @@ class AdvisorEngine:
 
             # Duplicate (episode_id, step_id) returns cached response without observing twice.
             if not peek and state.last_key == key and state.last_response is not None:
-                return {
+                cached_out = {
                     **state.last_response,
                     "id": req_id,
                     "model_file": m.ckpt_path.name,
@@ -2476,6 +2564,18 @@ class AdvisorEngine:
                     "selected_model": self.selected_model,
                     "auto_switch_error": self.last_auto_switch_error,
                 }
+                if with_explain and "explain" not in cached_out:
+                    top_n = max(1, min(int(explain_max_items), 10))
+                    digest = hashlib.blake2b(frame_bytes, digest_size=12).hexdigest()
+                    ck = (m.ckpt_path.name, digest, top_n)
+                    ce = self._pwin_explain_cache.get(ck)
+                    if ce is not None:
+                        ce_copy = dict(ce)
+                        ce_copy["cached"] = True
+                        if frame_hash:
+                            ce_copy["frame_hash"] = frame_hash
+                        cached_out["explain"] = ce_copy
+                return cached_out
 
             # Same-step re-score (e.g. select_model kept same checkpoint and cleared last_response):
             # preserve live trackers and score via non-mutating snapshot instead of wiping room history.
@@ -2548,18 +2648,50 @@ class AdvisorEngine:
                     active_bans = ()
                     rule_row = None
 
-                batch = m.tok.collate_encoded(enc, 0, 1)
+                sample.history = enc.history[0].copy()
                 t_enc1 = time.perf_counter_ns()
 
                 t_inf0 = time.perf_counter_ns()
-                m.raw_score_box[0] = None
+                explain_dict: dict[str, Any] | None = None
+                joint_cands: list[Any] = []
+                top_n_exp = max(1, min(int(explain_max_items), 10))
+                exp_cache_key: tuple[str, str, int] | None = None
+                if with_explain:
+                    digest = hashlib.blake2b(frame_bytes, digest_size=12).hexdigest()
+                    exp_cache_key = (m.ckpt_path.name, digest, top_n_exp)
+                    cached_exp = self._pwin_explain_cache.get(exp_cache_key)
+                    if cached_exp is not None:
+                        self._pwin_explain_cache.move_to_end(exp_cache_key)
+                        explain_dict = dict(cached_exp)
+                        explain_dict["cached"] = True
+                        if frame_hash:
+                            explain_dict["frame_hash"] = frame_hash
+                    else:
+                        default_joint_cap = 16 if m.device.type == "cpu" else 24
+                        cand_cap = (
+                            max(4, min(int(explain_max_candidates), 32))
+                            if int(explain_max_candidates) > 0
+                            else default_joint_cap
+                        )
+                        joint_cands = build_counterfactual_candidates(
+                            m.tok.layout,
+                            m.vocab,
+                            m.catalog,
+                            frame,
+                            sample,
+                            max_candidates=cand_cap,
+                        )
+
+                run_samples = [sample, *(c.sample for c in joint_cands)] if joint_cands else [sample]
+                batch_len = len(run_samples)
+                fast_flags = batch_fast_flags_from_encoded(enc, 0, 1, m.tok.layout)
+                need_raw = bool(active_bans)
                 try:
-                    with torch.inference_mode(), torch.autocast(
-                        m.device.type, dtype=torch.bfloat16, enabled=_bf16_autocast_enabled(m.device)
-                    ):
-                        dev_batch = batch_to(batch, m.device, non_blocking=False)
-                        out = m.net(dev_batch)
-                        raw_score_t = m.raw_score_box[0]
+                    out, raw_score_t = m.forward_samples_fast(
+                        run_samples,
+                        flags=fast_flags,
+                        need_raw_scores=need_raw,
+                    )
                 except RuntimeError as e:
                     m.raw_score_box[0] = None
                     if self.device_spec == "auto" and m.device.type != "cpu":
@@ -2571,22 +2703,28 @@ class AdvisorEngine:
                         )
                         prev_dev = m.device
                         cpu_dev = torch.device("cpu")
+                        m.clear_graph_runner()
+                        m._graph_disabled = True
                         m.net = m.net.to(cpu_dev).eval().requires_grad_(False)
                         m.device = cpu_dev
                         m._compiled_cache.clear()
                         self.device = cpu_dev
                         _clear_accelerator_cache(prev_dev)
-                        with torch.inference_mode():
-                            out = m.net(batch_to(batch, cpu_dev, non_blocking=False))
-                            raw_score_t = m.raw_score_box[0]
+                        out, raw_score_t = m.forward_samples_fast(
+                            run_samples,
+                            flags=fast_flags,
+                            need_raw_scores=need_raw,
+                        )
                     else:
                         raise
-                m.raw_score_box[0] = None
-                assert raw_score_t is not None, "act_score hook did not capture raw logits"
 
                 n_act = frame.n_actions
                 masked_logits = out["logits"][0, :n_act].float().cpu().numpy()
-                raw_logits = raw_score_t.view(1, -1)[0, :n_act].float().cpu().numpy()
+                if need_raw:
+                    assert raw_score_t is not None, "act_score hook did not capture raw logits"
+                    raw_logits = raw_score_t.view(batch_len, -1)[0, :n_act].float().cpu().numpy()
+                else:
+                    raw_logits = masked_logits
                 pwin = _finite_float(float(torch.sigmoid(out["pwin_logit"][0]).float().cpu()), 0.5)
                 value = _finite_float(float(out["value"][0].float().cpu()), 0.0)
                 floors_pred = _finite_float(float(out["floors_pred"][0].float().cpu()) * m.floors_scale, 0.0)
@@ -2595,6 +2733,23 @@ class AdvisorEngine:
                     _finite_float(float(out["hp_pred"][0].float().cpu()), 0.0) if in_combat else None
                 )
                 t_inf1 = time.perf_counter_ns()
+
+                if joint_cands and exp_cache_key is not None:
+                    explain_dict = summarize_pwin_attribution(
+                        m,
+                        frame,
+                        joint_cands,
+                        out,
+                        max_items=top_n_exp,
+                        elapsed_ms=(t_inf1 - t_inf0) / 1e6,
+                    )
+                    explain_dict["cached"] = False
+                    if frame_hash:
+                        explain_dict["frame_hash"] = frame_hash
+                    self._pwin_explain_cache[exp_cache_key] = dict(explain_dict)
+                    self._pwin_explain_cache.move_to_end(exp_cache_key)
+                    while len(self._pwin_explain_cache) > 16:
+                        self._pwin_explain_cache.popitem(last=False)
 
                 legal = np.isfinite(masked_logits)
                 assert legal.any(), "all actions masked to -inf"
@@ -2615,13 +2770,10 @@ class AdvisorEngine:
                                 h_fork = hist.fork()
                                 h_fork.record(frame, sample, card_act_idx)
                                 enc_pre.history[0] = h_fork.observe(pre_frame)
-                            pre_batch = m.tok.collate_encoded(enc_pre, 0, 1)
-                            m.raw_score_box[0] = None
-                            with torch.inference_mode(), torch.autocast(
-                                m.device.type, dtype=torch.bfloat16, enabled=_bf16_autocast_enabled(m.device)
-                            ):
-                                pre_out = m.net(batch_to(pre_batch, m.device, non_blocking=False))
-                            m.raw_score_box[0] = None
+                            pre_s = enc_pre.samples()[0]
+                            pre_s.history = enc_pre.history[0].copy()
+                            pre_flags = batch_fast_flags_from_encoded(enc_pre, 0, 1, m.tok.layout)
+                            pre_out, _ = m.forward_samples_fast([pre_s], flags=pre_flags, need_raw_scores=False)
                             return pre_out["logits"][0, : pre_frame.n_actions].float().cpu().numpy()
                         except Exception as e:
                             m.raw_score_box[0] = None
@@ -2737,13 +2889,10 @@ class AdvisorEngine:
                                 if hist is not None:
                                     h_fork = hist.fork()
                                     enc_fork.history[0] = h_fork.observe(fork_frame)
-                                fork_batch = m.tok.collate_encoded(enc_fork, 0, 1)
-                                m.raw_score_box[0] = None
-                                with torch.inference_mode(), torch.autocast(
-                                    m.device.type, dtype=torch.bfloat16, enabled=_bf16_autocast_enabled(m.device)
-                                ):
-                                    fork_out = m.net(batch_to(fork_batch, m.device, non_blocking=False))
-                                m.raw_score_box[0] = None
+                                fork_s = enc_fork.samples()[0]
+                                fork_s.history = enc_fork.history[0].copy()
+                                fork_flags = batch_fast_flags_from_encoded(enc_fork, 0, 1, m.tok.layout)
+                                fork_out, _ = m.forward_samples_fast([fork_s], flags=fork_flags, need_raw_scores=False)
                                 return fork_out["logits"][0, : fork_frame.n_actions].float().cpu().numpy()
                             except Exception as e:
                                 m.raw_score_box[0] = None
@@ -2808,6 +2957,8 @@ class AdvisorEngine:
                     "version": m.version,
                     "reset_flags": int(m.reset_flags),
                 }
+                if explain_dict is not None:
+                    resp["explain"] = explain_dict
 
                 if not peek:
                     if not same_step_rescore:
@@ -2843,7 +2994,7 @@ class AdvisorEngine:
     ) -> dict[str, Any]:
         """Compute on-demand batched counterfactual win-rate attribution for the current decision frame."""
         top_n = max(1, min(int(max_items), 10))
-        default_cap = 20 if self.device.type == "cpu" else 32
+        default_cap = 16 if self.device.type == "cpu" else 24
         cand_cap = max(4, min(int(max_candidates), default_cap))
         with self.lock:
             m = self.model
@@ -2891,6 +3042,7 @@ class AdvisorEngine:
                 h_fork = self.games[game].history.fork()
                 sample.history = h_fork.observe(frame).copy()
 
+            exp_flags = batch_fast_flags_from_samples([sample], m.tok.layout)
             res = explain_pwin_for_sample(
                 m,
                 frame,
@@ -2899,6 +3051,7 @@ class AdvisorEngine:
                 bf16_enabled=_bf16_autocast_enabled(m.device),
                 max_items=top_n,
                 max_candidates=cand_cap,
+                forward_fn=lambda samps: m.forward_samples_fast(samps, flags=exp_flags, need_raw_scores=False)[0],
             )
             res["cached"] = False
             if frame_hash:
@@ -2939,6 +3092,10 @@ class AdvisorEngine:
                 reset_flags=header.get("reset_flags"),
                 peek=header.get("peek", False),
                 game_mode=header.get("game_mode"),
+                with_explain=bool(header.get("with_explain", False)),
+                explain_max_items=int(header.get("explain_max_items", 5)),
+                explain_max_candidates=int(header.get("explain_max_candidates", 0)),
+                frame_hash=str(header.get("frame_hash", "") or ""),
             )
         if op == "list_models":
             if frame_bytes:
