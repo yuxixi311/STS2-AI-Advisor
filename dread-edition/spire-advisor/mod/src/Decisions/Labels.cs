@@ -10,6 +10,8 @@ using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Rewards;
+using MegaCrit.Sts2.Core.Runs;
+using SpireAdvisor.Convenience;
 using SpireHost.Driver;
 
 namespace SpireAdvisor.Decisions;
@@ -437,5 +439,97 @@ public static class Labels
             "" => T("未知角色", "Unknown"),
             _ => id,
         };
+    }
+
+    private static Dictionary<string, CardModel>? _cardById;
+    private static Dictionary<string, RelicModel>? _relicById;
+    private static Dictionary<string, PotionModel>? _potionById;
+    private static Dictionary<string, PowerModel>? _powerById;
+
+    private static void EnsureModelIndex()
+    {
+        if (_cardById != null)
+        {
+            return;
+        }
+        var cards = new Dictionary<string, CardModel>(StringComparer.OrdinalIgnoreCase);
+        var relics = new Dictionary<string, RelicModel>(StringComparer.OrdinalIgnoreCase);
+        var potions = new Dictionary<string, PotionModel>(StringComparer.OrdinalIgnoreCase);
+        var powers = new Dictionary<string, PowerModel>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (AbstractModel m in ModelDb.All)
+            {
+                string? entry = m.Id?.Entry;
+                if (string.IsNullOrEmpty(entry)) continue;
+                switch (m)
+                {
+                    case CardModel cm: cards.TryAdd(entry, cm); break;
+                    case RelicModel rm: relics.TryAdd(entry, rm); break;
+                    case PotionModel pm: potions.TryAdd(entry, pm); break;
+                    case PowerModel pow: powers.TryAdd(entry, pow); break;
+                }
+            }
+        }
+        catch { }
+        _cardById = cards;
+        _relicById = relics;
+        _potionById = potions;
+        _powerById = powers;
+    }
+
+    /// <summary>
+    /// Resolves a canonical vocab entry (e.g. "FOOTWORK", "SNECKO_EYE", "FAIRY_IN_A_BOTTLE") into the
+    /// game's live localized title using the active run or ModelDb, with a clean humanized fallback.
+    /// </summary>
+    public static string ResolveEntityDisplayName(string kind, string canonicalId, RunState? run = null)
+    {
+        if (string.IsNullOrWhiteSpace(canonicalId))
+        {
+            return "?";
+        }
+        string k = (kind ?? "").ToLowerInvariant();
+        if (k is "hp" or "max_hp" or "gold")
+        {
+            return canonicalId;
+        }
+        try
+        {
+            EnsureModelIndex();
+            switch (k)
+            {
+                case "card":
+                    if (_cardById != null && _cardById.TryGetValue(canonicalId, out CardModel? cm))
+                    {
+                        string title = Card(cm);
+                        if (!string.IsNullOrEmpty(title) && title != "?") return title;
+                    }
+                    break;
+                case "relic":
+                    if (_relicById != null && _relicById.TryGetValue(canonicalId, out RelicModel? rm))
+                    {
+                        string title = Relic(rm);
+                        if (!string.IsNullOrEmpty(title) && title != "?") return title;
+                    }
+                    break;
+                case "potion":
+                    if (_potionById != null && _potionById.TryGetValue(canonicalId, out PotionModel? pm))
+                    {
+                        string title = Text(pm.Title);
+                        if (!string.IsNullOrEmpty(title)) return title;
+                    }
+                    break;
+                case "power":
+                    if (_powerById != null && _powerById.TryGetValue(canonicalId, out PowerModel? pow))
+                    {
+                        string title = Text(pow.Title);
+                        if (!string.IsNullOrEmpty(title)) return title;
+                    }
+                    break;
+            }
+        }
+        catch { }
+        _ = run;
+        return WinRateExplainRules.HumanizeCanonicalId(canonicalId);
     }
 }

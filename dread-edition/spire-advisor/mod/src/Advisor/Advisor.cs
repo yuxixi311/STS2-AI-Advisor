@@ -33,6 +33,7 @@ public sealed class AdvisorLoop : IDisposable
     private readonly ManagedServer? _server;
     private Hud _hud = null!;
     private readonly TopBarWinRate _topBarWinRate;
+    private WinRateExplainPopup _winExplain = null!;
     private SettingsPanel _settings = null!;
     private Highlighter _marks = null!;
     private bool _pendingUiRebuild;
@@ -52,6 +53,20 @@ public sealed class AdvisorLoop : IDisposable
     private string _lastUxNote = "";
     private string _lastRouteSuffix = "";
     private string _lastCoopContextSuffix = "";
+
+    private enum ExplainAnchorKind { None, TopBar, MainHud }
+    private ExplainAnchorKind _explainAnchor;
+    private ExplainAnchorKind _explainHoverCandidate;
+    private bool _explainPinnedByChord;
+    private bool _explainOpenedByHover;
+    private double _explainOpenedAtMs = -1000.0;
+    private double _explainHoverStartMs = -1.0;
+    private double _explainAwaySinceMs = -1.0;
+    private long _pendingExplainSerial;
+    private ulong _pendingExplainHash;
+    private ulong _shownExplainHash;
+    private byte[]? _lastFrameBytes;
+    private readonly Dictionary<(ulong Hash, string Model), WinRateExplainData> _explainCache = new();
     private int _seenConnectGen = -1;
     private string _liveModelName = "";
     private string _liveModelFile = "";
@@ -171,6 +186,7 @@ public sealed class AdvisorLoop : IDisposable
         _speedUpKey = ParseKeyOrDefault(cfg.SpeedUpKey, Key.Bracketright);
         _speedResetKey = ParseKeyOrDefault(cfg.SpeedResetKey, Key.Backspace);
         _topBarWinRate = new TopBarWinRate(cfg.ShowTopbarWinrate);
+        _topBarWinRate.Clicked += () => OnWinRateClicked(ExplainAnchorKind.TopBar);
         _vfxCap = new VfxCap(root, cfg.VfxCapEnabled);
         _gamepadChords = new GamepadChords(
             root,
@@ -185,7 +201,8 @@ public sealed class AdvisorLoop : IDisposable
             onSpeedReset: () => GameSpeed.ResetTo1x(),
             onToggleFold: () => _hud.SetCollapsed(!_hud.Collapsed, notify: true),
             onToggleSettings: () => _settings.Toggle(),
-            onQuickUpdate: () => SelfUpdater.Instance.TriggerQuickUpdate());
+            onQuickUpdate: () => SelfUpdater.Instance.TriggerQuickUpdate(),
+            onToggleWinRateExplain: ToggleWinRateExplainFromGamepad);
         _onSpeedChanged = scale =>
         {
             _hud?.SetSpeedState(scale);
@@ -226,6 +243,8 @@ public sealed class AdvisorLoop : IDisposable
     {
         _hud = new Hud(_root, _cfg.HudScale, hudPos, hudVisible, hudDetailed, hudCollapsed);
         _hud.SetKeysHint(_cfg.DetailKey, _cfg.ToggleKey, _cfg.SettingsKey);
+        _winExplain = new WinRateExplainPopup(_root, _cfg.HudScale);
+        _winExplain.CloseRequested = DismissWinRateExplain;
         _marks = new Highlighter(_root, _cfg.HudScale) { Enabled = _cfg.HighlightEnabled, ShowMapRoute = _cfg.ShowMapRoute };
         _settings = new SettingsPanel(
             _root,
@@ -266,6 +285,7 @@ public sealed class AdvisorLoop : IDisposable
         _hud.AutobattleToggleClicked = () => SetAutoPlayMode(!(_autoPlay.Enabled && _autoPlay.CombatOnly), combatOnly: true, source: "hud");
         _hud.AutoplayToggleClicked = () => SetAutoPlayMode(!(_autoPlay.Enabled && !_autoPlay.CombatOnly), combatOnly: false, source: "hud");
         _hud.UpdateBannerClicked = () => SelfUpdater.Instance.OpenModal();
+        _hud.WinClicked = () => OnWinRateClicked(ExplainAnchorKind.MainHud);
         _hud.SetSpeedState(GameSpeed.Desired);
         _hud.SetAutoplayButtons(_autoPlay.Enabled, _autoPlay.CombatOnly);
         _hud.SetUpdateBanner(SelfUpdater.Instance.HasUpdateAvailable ? SelfUpdater.Instance.ShortStatus : null);
@@ -299,8 +319,11 @@ public sealed class AdvisorLoop : IDisposable
 
         Labels.Detect(_cfg.Language);
         Entry.EnsureFontsForCurrentLanguage();
+        _explainCache.Clear();
+        DismissWinRateExplain();
 
         try { _settings.Dispose(); } catch { }
+        try { _winExplain?.Dispose(); } catch { }
         try { _hud.Dispose(); } catch { }
         try { _marks.Dispose(); } catch { }
 
@@ -350,6 +373,7 @@ public sealed class AdvisorLoop : IDisposable
         try { _gamepadChords.Dispose(); } catch { }
         try { _vfxCap.Dispose(); } catch { }
         try { _settings.Dispose(); } catch { }
+        try { _winExplain?.Dispose(); } catch { }
         try { _hud.Dispose(); } catch { }
         try { _marks.Dispose(); } catch { }
         try { _topBarWinRate.Dispose(); } catch { }
@@ -466,6 +490,7 @@ public sealed class AdvisorLoop : IDisposable
             }
             _lastFrameMs = now;
             _settings.Tick(now);
+            TickWinRateExplain(now);
             bool mismatchPaused = _autoPlay.Enabled && IsSevereCharacterMismatch();
             if (mismatchPaused != _autoPlayMismatchPaused)
             {
@@ -829,6 +854,12 @@ public sealed class AdvisorLoop : IDisposable
             {
                 return;
             }
+            string replyOp = (string?)reply["op"] ?? "";
+            if (replyOp == "explain_pwin" || cserial == _pendingExplainSerial)
+            {
+                HandleWinRateExplainReply(cserial, reply);
+                continue;
+            }
             if (reply["ok"]?.GetValue<bool>() != true)
             {
                 string err = (string?)reply["error"] ?? "unknown error";
@@ -1149,6 +1180,12 @@ public sealed class AdvisorLoop : IDisposable
         _lastUxNote = "";
         _lastRouteSuffix = "";
         _lastCoopContextSuffix = "";
+        _lastFrameBytes = null;
+        _explainCache.Clear();
+        _pendingExplainSerial = 0;
+        _pendingExplainHash = 0;
+        _shownExplainHash = 0;
+        DismissWinRateExplain();
         _lastHash = 0;
         _shownSerial = -1;
         _reply = null;
@@ -1301,6 +1338,7 @@ public sealed class AdvisorLoop : IDisposable
             frame = _frames.Encode(d, episode, _askedStep, _autoSteps);
         }
         _lastHash = hash;
+        _lastFrameBytes = frame;
         _serverError = "";
         if (!holdAsked)
         {
@@ -2166,4 +2204,303 @@ public sealed class AdvisorLoop : IDisposable
         "waiting for teammates' relic vote" => "等待队友宝箱投票",
         _ => note,
     };
+
+    private Rect2 ResolveExplainAnchorRect(ExplainAnchorKind anchor, out bool alignRight)
+    {
+        if (anchor == ExplainAnchorKind.MainHud)
+        {
+            alignRight = false;
+            Rect2? r = _hud.GetWinAnchorRect();
+            if (r.HasValue) return r.Value;
+        }
+        alignRight = true;
+        Rect2? topRect = _topBarWinRate.GetAnchorRect();
+        if (topRect.HasValue) return topRect.Value;
+        Vector2 vp = _root.GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920f, 1080f);
+        if (vp.X <= 0 || vp.Y <= 0) vp = new Vector2(1920f, 1080f);
+        return new Rect2(vp.X - 24f, 64f, 0f, 0f);
+    }
+
+    private void DismissWinRateExplain()
+    {
+        _explainPinnedByChord = false;
+        _explainOpenedByHover = false;
+        _explainAnchor = ExplainAnchorKind.None;
+        _explainHoverCandidate = ExplainAnchorKind.None;
+        _explainHoverStartMs = -1.0;
+        _explainAwaySinceMs = -1.0;
+        _shownExplainHash = 0;
+        _winExplain?.Hide();
+    }
+
+    private void ToggleWinRateExplainFromGamepad()
+    {
+        if (_winExplain.Visible && _explainPinnedByChord)
+        {
+            DismissWinRateExplain();
+            return;
+        }
+        if (!IsInActiveRun() || _settings.Visible)
+        {
+            return;
+        }
+        OpenWinRateExplain(ExplainAnchorKind.TopBar, pinnedByChord: true);
+    }
+
+    private void OnWinRateClicked(ExplainAnchorKind anchor)
+    {
+        if (!IsInActiveRun() || _settings.Visible)
+        {
+            return;
+        }
+        double now = _clock.Elapsed.TotalMilliseconds;
+        if (_winExplain.Visible && _explainAnchor == anchor)
+        {
+            // If hover-dwell just opened the popup moments before a trackpad/mouse click, keep it open rather than flashing shut.
+            if (_explainOpenedByHover && (now - _explainOpenedAtMs) < 550.0)
+            {
+                _explainOpenedByHover = false;
+                return;
+            }
+            DismissWinRateExplain();
+            return;
+        }
+        OpenWinRateExplain(anchor, pinnedByChord: false, openedByHover: false);
+    }
+
+    private void OpenWinRateExplain(ExplainAnchorKind anchor, bool pinnedByChord, bool openedByHover = false)
+    {
+        _explainAnchor = anchor;
+        _explainPinnedByChord = pinnedByChord;
+        _explainOpenedByHover = openedByHover;
+        _explainOpenedAtMs = _clock.Elapsed.TotalMilliseconds;
+        _explainAwaySinceMs = -1.0;
+        Rect2 rect = ResolveExplainAnchorRect(anchor, out bool alignRight);
+
+        if (!_client.Connected)
+        {
+            _winExplain.ShowError(rect, alignRight, _runPwin,
+                Labels.Chinese ? "本地 AI 推理服务未连接，暂无法分析胜率构成。" : "AI server offline — win-rate breakdown unavailable.");
+            return;
+        }
+        if (_lastHash == 0 || _lastFrameBytes == null || _lastFrameBytes.Length == 0)
+        {
+            _winExplain.ShowError(rect, alignRight, _runPwin,
+                Labels.Chinese ? "等待当前局势采样完成后即可查看胜率构成。" : "Waiting for the current decision frame…");
+            return;
+        }
+
+        string modelKey = _liveModelFile ?? "";
+        if (_explainCache.TryGetValue((_lastHash, modelKey), out WinRateExplainData? cached))
+        {
+            _shownExplainHash = _lastHash;
+            _winExplain.ShowData(rect, alignRight, cached with { Cached = true });
+            return;
+        }
+
+        _winExplain.ShowLoading(rect, alignRight, _runPwin);
+        RequestWinRateExplain(_lastHash, _lastFrameBytes);
+    }
+
+    private void RequestWinRateExplain(ulong hash, byte[] frameBytes)
+    {
+        if (!_client.Connected || frameBytes.Length == 0)
+        {
+            return;
+        }
+        if (_pendingExplainSerial != 0 && _pendingExplainHash == hash)
+        {
+            return;
+        }
+        Request req = new Request { Serial = ++_controlSerial, Frame = frameBytes };
+        _pendingExplainSerial = req.Serial;
+        _pendingExplainHash = hash;
+        req.Header["op"] = "explain_pwin";
+        req.Header["game"] = _session + "-" + _lastEpisode;
+        req.Header["frame_hash"] = hash.ToString("X16");
+        req.Header["max_items"] = 5;
+        req.Header["max_candidates"] = 32;
+        string runMode = CurrentRunGameMode();
+        if (!string.IsNullOrEmpty(runMode))
+        {
+            req.Header["game_mode"] = runMode;
+        }
+        _client.PostControl(req);
+    }
+
+    private void TickWinRateExplain(double now)
+    {
+        if (!IsInActiveRun() || _settings.Visible)
+        {
+            if (_winExplain.Visible || _explainHoverStartMs >= 0)
+            {
+                DismissWinRateExplain();
+            }
+            return;
+        }
+
+        bool overTop = _topBarWinRate.IsMouseOver();
+        bool overHud = _hud.IsMouseOverWin();
+        bool overPopup = _winExplain.IsMouseInside();
+
+        if (!_winExplain.Visible)
+        {
+            ExplainAnchorKind cand = overTop ? ExplainAnchorKind.TopBar
+                : overHud ? ExplainAnchorKind.MainHud
+                : ExplainAnchorKind.None;
+            if (cand == ExplainAnchorKind.None)
+            {
+                _explainHoverCandidate = ExplainAnchorKind.None;
+                _explainHoverStartMs = -1.0;
+                return;
+            }
+            if (cand != _explainHoverCandidate || _explainHoverStartMs < 0.0)
+            {
+                _explainHoverCandidate = cand;
+                _explainHoverStartMs = now;
+                return;
+            }
+            if (now - _explainHoverStartMs >= WinRateExplainRules.HoverDwellMs)
+            {
+                OpenWinRateExplain(cand, pinnedByChord: false, openedByHover: true);
+            }
+            return;
+        }
+
+        if (!_explainPinnedByChord)
+        {
+            if (overTop && _explainAnchor != ExplainAnchorKind.TopBar)
+            {
+                _explainAnchor = ExplainAnchorKind.TopBar;
+                _explainAwaySinceMs = -1.0;
+            }
+            else if (overHud && _explainAnchor != ExplainAnchorKind.MainHud)
+            {
+                _explainAnchor = ExplainAnchorKind.MainHud;
+                _explainAwaySinceMs = -1.0;
+            }
+
+            bool overCurrentTrigger = _explainAnchor == ExplainAnchorKind.TopBar ? overTop : overHud;
+            if (overCurrentTrigger || overPopup)
+            {
+                _explainAwaySinceMs = -1.0;
+            }
+            else
+            {
+                if (_explainAwaySinceMs < 0.0)
+                {
+                    _explainAwaySinceMs = now;
+                }
+                if (WinRateExplainRules.ShouldDismissHover(overCurrentTrigger, overPopup, false, now - _explainAwaySinceMs))
+                {
+                    DismissWinRateExplain();
+                    return;
+                }
+            }
+        }
+
+        Rect2 rect = ResolveExplainAnchorRect(_explainAnchor, out bool alignRight);
+        _winExplain.Reposition(rect, alignRight);
+
+        // If game state advanced while the popup stayed open (e.g. pinned via L3+B), refresh automatically.
+        if (_lastHash != 0 && _lastHash != _shownExplainHash && _lastHash != _pendingExplainHash
+            && _lastFrameBytes != null && _lastFrameBytes.Length > 0 && _client.Connected)
+        {
+            string modelKey = _liveModelFile ?? "";
+            if (_explainCache.TryGetValue((_lastHash, modelKey), out WinRateExplainData? cached))
+            {
+                _shownExplainHash = _lastHash;
+                _winExplain.ShowData(rect, alignRight, cached with { Cached = true });
+            }
+            else
+            {
+                _winExplain.ShowLoading(rect, alignRight, _runPwin);
+                RequestWinRateExplain(_lastHash, _lastFrameBytes);
+            }
+        }
+    }
+
+    private void HandleWinRateExplainReply(long cserial, JsonObject reply)
+    {
+        ulong reqHash = cserial == _pendingExplainSerial ? _pendingExplainHash : 0UL;
+        if (cserial == _pendingExplainSerial)
+        {
+            _pendingExplainSerial = 0;
+            _pendingExplainHash = 0;
+        }
+        if (reply["ok"]?.GetValue<bool>() != true)
+        {
+            string err = (string?)reply["error"] ?? "unknown error";
+            Log.Warn($"explain_pwin #{cserial} failed: {err}");
+            if (_winExplain.Visible)
+            {
+                Rect2 rect = ResolveExplainAnchorRect(_explainAnchor, out bool alignRight);
+                _winExplain.ShowError(rect, alignRight, _runPwin,
+                    Labels.Chinese ? $"胜率构成分析暂不可用 ({err})" : $"Win-rate breakdown unavailable ({err})");
+            }
+            return;
+        }
+
+        if (reqHash == 0UL && reply["frame_hash"] is JsonValue fhv && fhv.TryGetValue(out string? fhHex) && !string.IsNullOrEmpty(fhHex))
+        {
+            ulong.TryParse(fhHex, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out reqHash);
+        }
+        if (reqHash == 0UL) reqHash = _lastHash;
+
+        RunState? run = RunManager.Instance?.DebugOnlyGetState();
+        bool zh = Labels.Chinese;
+        double pwin = Num(reply["pwin"]) ?? _runPwin ?? 0.5;
+        double? floorsPred = Num(reply["floors_pred"]);
+        double? hpPred = Num(reply["hp_pred"]);
+        int evaluated = reply["evaluated"] is JsonValue ev && ev.TryGetValue(out int evi) ? evi : 0;
+        double explainMs = Num(reply["explain_ms"]) ?? 0.0;
+        bool cached = reply["cached"] is JsonValue cv && cv.TryGetValue(out bool cb) && cb;
+        string modelFile = (string?)reply["model_file"] ?? _liveModelFile ?? "";
+
+        List<WinRateFactor> positives = ParseExplainFactors(reply["positives"] as JsonArray, run, zh);
+        List<WinRateFactor> negatives = ParseExplainFactors(reply["negatives"] as JsonArray, run, zh);
+
+        var data = new WinRateExplainData(reqHash, pwin, floorsPred, hpPred, evaluated, explainMs, cached, positives, negatives);
+        if (reqHash != 0UL)
+        {
+            if (_explainCache.Count >= 12)
+            {
+                _explainCache.Clear();
+            }
+            _explainCache[(reqHash, modelFile)] = data;
+        }
+
+        if (_winExplain.Visible && (reqHash == _lastHash || _lastHash == 0UL))
+        {
+            _shownExplainHash = reqHash;
+            Rect2 rect = ResolveExplainAnchorRect(_explainAnchor, out bool alignRight);
+            _winExplain.ShowData(rect, alignRight, data);
+        }
+    }
+
+    private static List<WinRateFactor> ParseExplainFactors(JsonArray? arr, RunState? run, bool zh)
+    {
+        List<WinRateFactor> list = new List<WinRateFactor>(5);
+        if (arr == null)
+        {
+            return list;
+        }
+        for (int i = 0; i < arr.Count && list.Count < 5; i++)
+        {
+            if (arr[i] is not JsonObject obj) continue;
+            string kind = (string?)obj["kind"] ?? "";
+            string id = (string?)obj["id"] ?? "";
+            double dPwin = Num(obj["delta_pwin"]) ?? 0.0;
+            double dLogit = Num(obj["delta_logit"]) ?? 0.0;
+            int count = obj["count"] is JsonValue cntV && cntV.TryGetValue(out int cntI) ? cntI : 1;
+            int upgraded = obj["upgraded"] is JsonValue upgV && upgV.TryGetValue(out int upgI) ? upgI : 0;
+            int val = obj["val"] is JsonValue valV && valV.TryGetValue(out int valI) ? valI : 0;
+            int maxVal = obj["max_val"] is JsonValue mvV && mvV.TryGetValue(out int mvI) ? mvI : 0;
+
+            string rawName = Labels.ResolveEntityDisplayName(kind, id, run);
+            string displayName = WinRateExplainRules.FormatFactorLabel(kind, rawName, upgraded, count, val, maxVal, zh);
+            list.Add(new WinRateFactor(kind, id, displayName, dPwin, dLogit, count, upgraded, val, maxVal));
+        }
+        return list;
+    }
 }

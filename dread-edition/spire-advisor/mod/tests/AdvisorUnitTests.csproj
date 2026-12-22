@@ -15,5 +15,6 @@
     <Compile Include="..\src\Convenience\UiHygieneRules.cs" Link="UiHygieneRules.cs" />
     <Compile Include="..\src\Convenience\HighlightGeometry.cs" Link="HighlightGeometry.cs" />
     <Compile Include="..\src\Convenience\GamepadChordRules.cs" Link="GamepadChordRules.cs" />
+    <Compile Include="..\src\Convenience\WinRateExplainRules.cs" Link="WinRateExplainRules.cs" />
   </ItemGroup>
 </Project>

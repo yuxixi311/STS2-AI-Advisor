@@ -132,6 +132,7 @@ public sealed class Hud : IDisposable
     public Action? AutobattleToggleClicked;
     public Action? AutoplayToggleClicked;
     public Action? UpdateBannerClicked;
+    public Action? WinClicked;
 
     private sealed class RowNodes
     {
@@ -189,6 +190,10 @@ public sealed class Hud : IDisposable
             _miniBar.AddChild(CreateBetaBadge(_scale));
         }
         _miniWin = MakeLabel(_miniBar, "", 14, Muted, bold: true);
+        _miniWin.MouseFilter = Control.MouseFilterEnum.Stop;
+        _miniWin.FocusMode = Control.FocusModeEnum.None;
+        _miniWin.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
+        _miniWin.GuiInput += OnWinLabelGuiInput;
         _miniExpandBtn = MakeHeaderButton(_miniBar, "");
         _miniExpandBtn.Pressed += () => SetCollapsed(false, notify: true);
         _miniSettingsBtn = MakeHeaderButton(_miniBar, "⚙");
@@ -252,6 +257,10 @@ public sealed class Hud : IDisposable
         metrics.AddThemeConstantOverride("v_separation", (int)(2 * _scale));
         _expandedRoot.AddChild(metrics);
         _win = MakeLabel(metrics, "", 18, Cream, bold: true);
+        _win.MouseFilter = Control.MouseFilterEnum.Stop;
+        _win.FocusMode = Control.FocusModeEnum.None;
+        _win.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
+        _win.GuiInput += OnWinLabelGuiInput;
         _value = MakeLabel(metrics, "", 15, Cream);
         _hp = MakeLabel(metrics, "", 15, Cream);
         _floors = MakeLabel(metrics, "", 15, Cream);
@@ -656,6 +665,43 @@ public sealed class Hud : IDisposable
         r.Delta.HorizontalAlignment = HorizontalAlignment.Right;
         r.Root.Visible = false;
         return r;
+    }
+
+    private void OnWinLabelGuiInput(InputEvent e)
+    {
+        if (e is InputEventMouseButton mb && mb.ButtonIndex == MouseButton.Left && mb.Pressed)
+        {
+            WinClicked?.Invoke();
+            if (Collapsed) _miniWin.AcceptEvent();
+            else _win.AcceptEvent();
+        }
+    }
+
+    /// <summary>Returns the live global rect of the visible main-HUD win-rate label (expanded or mini-pill), or null when HUD is hidden.</summary>
+    public Rect2? GetWinAnchorRect()
+    {
+        if (!_layer.Visible || !GodotObject.IsInstanceValid(_panel))
+        {
+            return null;
+        }
+        Label target = Collapsed ? _miniWin : _win;
+        if (!GodotObject.IsInstanceValid(target) || !target.IsVisibleInTree())
+        {
+            return null;
+        }
+        return target.GetGlobalRect();
+    }
+
+    /// <summary>True when the mouse/trackpad pointer is currently hovering over the main-HUD win-rate label.</summary>
+    public bool IsMouseOverWin()
+    {
+        Rect2? rect = GetWinAnchorRect();
+        if (!rect.HasValue)
+        {
+            return false;
+        }
+        Viewport? vp = _panel.GetViewport();
+        return vp != null && rect.Value.HasPoint(vp.GetMousePosition());
     }
 
     private void OnGuiInput(InputEvent e)

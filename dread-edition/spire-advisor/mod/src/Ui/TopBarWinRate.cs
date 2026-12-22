@@ -31,6 +31,9 @@ public sealed class TopBarWinRate : IDisposable
     private bool? _renderedZh;
     private bool _enabled;
 
+    /// <summary>Fired when the user clicks or taps the top-right win-rate badge (mouse or Steam Deck trackpad).</summary>
+    public Action? Clicked;
+
     public bool Enabled
     {
         get => _enabled;
@@ -151,9 +154,12 @@ public sealed class TopBarWinRate : IDisposable
         MarginContainer wrap = new MarginContainer
         {
             Name = NodeName,
-            MouseFilter = Control.MouseFilterEnum.Ignore,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            FocusMode = Control.FocusModeEnum.None,
+            MouseDefaultCursorShape = Control.CursorShape.PointingHand,
             CustomMinimumSize = new Vector2(0, 80),
         };
+        wrap.GuiInput += OnWrapGuiInput;
         wrap.AddThemeConstantOverride("margin_left", 6);
         wrap.AddThemeConstantOverride("margin_right", 20);
         wrap.AddThemeConstantOverride("margin_top", 0);
@@ -203,6 +209,37 @@ public sealed class TopBarWinRate : IDisposable
         _prefixLabel = prefix;
         _valueLabel = val;
         RefreshLabelsIfAttached();
+    }
+
+    private void OnWrapGuiInput(InputEvent e)
+    {
+        if (e is InputEventMouseButton mb && mb.ButtonIndex == MouseButton.Left && mb.Pressed)
+        {
+            Clicked?.Invoke();
+            _root?.AcceptEvent();
+        }
+    }
+
+    /// <summary>Returns the live global screen rectangle of the top-right win-rate badge, or null when hidden/detached.</summary>
+    public Rect2? GetAnchorRect()
+    {
+        if (!_enabled || _root == null || !GodotObject.IsInstanceValid(_root) || !_root.Visible || !_root.IsVisibleInTree())
+        {
+            return null;
+        }
+        return _root.GetGlobalRect();
+    }
+
+    /// <summary>True when the mouse/trackpad pointer is currently hovering over the top-right win-rate badge.</summary>
+    public bool IsMouseOver()
+    {
+        Rect2? rect = GetAnchorRect();
+        if (!rect.HasValue || _root == null || !GodotObject.IsInstanceValid(_root))
+        {
+            return false;
+        }
+        Viewport? vp = _root.GetViewport();
+        return vp != null && rect.Value.HasPoint(vp.GetMousePosition());
     }
 
     private static void ApplyTopBarStyle(Label label, Font? font, int fontSize, int outlineSize, int shadowX, int shadowY, Color color)

@@ -391,6 +391,37 @@ internal static class ConvenienceTests
             == UpdateRules.QuickUpdateAction.StartCheckAndAutoApply,
             "QuickUpdate: idle & no plan -> StartCheckAndAutoApply");
 
+        // 15. Win-Rate Attribution popup formatting, right/left viewport clamping, and hover/chord dismissal rules (v2.0.12)
+        Assert(WinRateExplainRules.FormatDeltaPercent(0.124, 0.72) == "+12.4%"
+            && WinRateExplainRules.FormatDeltaPercent(-0.046, -0.31) == "-4.6%"
+            && WinRateExplainRules.FormatDeltaPercent(0.0001, 0.12) == "+<0.1%"
+            && WinRateExplainRules.FormatDeltaPercent(-0.0001, -0.12) == "-<0.1%",
+            "WinRateExplainRules.FormatDeltaPercent formats signed deltas and saturated extreme win-rate shifts");
+        Assert(WinRateExplainRules.FormatFactorLabel("card", "幽魂形态", upgraded: 1, count: 1, val: 0, maxVal: 0, zh: true) == "幽魂形态+"
+            && WinRateExplainRules.FormatFactorLabel("card", "打击", upgraded: 0, count: 4, val: 0, maxVal: 0, zh: true) == "打击 ×4"
+            && WinRateExplainRules.FormatFactorLabel("hp", "HP", upgraded: 0, count: 1, val: 21, maxVal: 70, zh: true) == "当前血量 21/70"
+            && WinRateExplainRules.FormatFactorLabel("gold", "GOLD", upgraded: 0, count: 1, val: 420, maxVal: 0, zh: true) == "金币储备 420金",
+            "WinRateExplainRules.FormatFactorLabel formats cards (+upgrade/copies), HP, and Gold cleanly");
+        Assert(WinRateExplainRules.HumanizeCanonicalId("SNECKO_EYE") == "Snecko Eye"
+            && WinRateExplainRules.HumanizeCanonicalId("ACCURACY_POWER") == "Accuracy",
+            "WinRateExplainRules.HumanizeCanonicalId cleanly formats fallback IDs");
+        var topRightPos = WinRateExplainRules.ComputePopupPosition(
+            anchorLeft: 1700, anchorTop: 10, anchorRight: 1890, anchorBottom: 80,
+            popupW: 380, popupH: 300, viewportW: 1920, viewportH: 1080, alignRight: true);
+        Assert(MathF.Abs(topRightPos.X - 1510f) < 1e-3f && MathF.Abs(topRightPos.Y - 88f) < 1e-3f,
+            "WinRateExplainRules: right-aligned popup sits directly under top-right win-rate without clipping");
+        var bottomFlipPos = WinRateExplainRules.ComputePopupPosition(
+            anchorLeft: 20, anchorTop: 950, anchorRight: 160, anchorBottom: 990,
+            popupW: 380, popupH: 300, viewportW: 1920, viewportH: 1080, alignRight: false);
+        Assert(bottomFlipPos.Y < 950f && bottomFlipPos.Y >= 12f,
+            "WinRateExplainRules: flips above anchor when near bottom of viewport");
+        Assert(!WinRateExplainRules.ShouldDismissHover(overTrigger: true, overPopup: false, pinnedByChord: false, mouseAwayMs: 500)
+            && !WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: true, pinnedByChord: false, mouseAwayMs: 500)
+            && !WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: false, pinnedByChord: true, mouseAwayMs: 5000)
+            && !WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: false, pinnedByChord: false, mouseAwayMs: 100)
+            && WinRateExplainRules.ShouldDismissHover(overTrigger: false, overPopup: false, pinnedByChord: false, mouseAwayMs: 180),
+            "WinRateExplainRules.ShouldDismissHover respects L3+B pin, popup hover bridge, and 180ms grace");
+
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
     }

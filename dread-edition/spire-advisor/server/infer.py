@@ -4,6 +4,7 @@ auto model switching, and exact SpireNet single-frame forward."""
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import importlib.util
 import json
 import logging
@@ -55,6 +56,7 @@ from spire.tokenize import (
 )
 from spire.vocab import Catalog, Vocab, make_synthetic_catalog, make_synthetic_vocab
 from map_route import project_map_route
+from pwin_explain import explain_pwin_for_sample
 from ux_guard import UXGuard, UXGuardDecision
 
 log = logging.getLogger("advisor_infer")
@@ -1539,6 +1541,7 @@ class AdvisorEngine:
         self._last_model_path: Path | None = Path(last_model_path) if last_model_path is not None else None
         self._model_cache: OrderedDict[tuple[str, int, int, str, str, str], LoadedModel] = OrderedDict()
         self._map_route_cache: OrderedDict[tuple[Any, ...], list[dict[str, Any]]] = OrderedDict()
+        self._pwin_explain_cache: OrderedDict[tuple[str, str, int], dict[str, Any]] = OrderedDict()
         self.models_dir: Path | None = resolve_models_dir(models_dir) if models_dir is not None else None
         self.extra_models_dirs: tuple[Path, ...] = tuple(Path(d) for d in extra_models_dirs if d is not None)
         self.allow_auto_switch = bool(allow_auto_switch if allow_auto_switch is not None else auto_switch_models)
@@ -1618,6 +1621,7 @@ class AdvisorEngine:
         inst._last_model_path = None
         inst._model_cache = OrderedDict()
         inst._map_route_cache = OrderedDict()
+        inst._pwin_explain_cache = OrderedDict()
         inst.models_dir = Path(models_dir).resolve() if models_dir is not None else None
         inst.extra_models_dirs = tuple(Path(d).resolve() for d in extra_models_dirs if d is not None)
         inst.allow_auto_switch = bool(allow_auto_switch)
@@ -2827,12 +2831,99 @@ class AdvisorEngine:
                     state.pending_recommended = None
                 raise
 
+    def explain_pwin(
+        self,
+        *,
+        game: str = "",
+        frame_bytes: bytes = b"",
+        frame_hash: str = "",
+        max_items: int = 5,
+        max_candidates: int = 32,
+        game_mode: str | None = None,
+    ) -> dict[str, Any]:
+        """Compute on-demand batched counterfactual win-rate attribution for the current decision frame."""
+        top_n = max(1, min(int(max_items), 10))
+        cand_cap = max(4, min(int(max_candidates), 48))
+        with self.lock:
+            m = self.model
+            frame: Frame | None = None
+            raw_bytes: bytes = frame_bytes
+            if raw_bytes:
+                frame = parse_frame(raw_bytes)
+                if not frame.is_obs:
+                    raise ValueError(f"expected OBS frame (msg_type=1), got msg_type={frame.msg_type}")
+                if frame.elided:
+                    raise ValueError(f"elided tables {frame.elided} are not supported on explain_pwin")
+                if frame.vocab_hash not in m.accepted_vocab_hashes:
+                    raise ValueError(f"frame VOCAB_HASH {hex32(frame.vocab_hash)} refused on explain_pwin")
+                m, _, _ = self._maybe_auto_switch(frame, game_mode=game_mode)
+            elif game and game in self.games and self.games[game].pending_frame is not None:
+                frame = self.games[game].pending_frame
+                raw_bytes = bytes(frame.payload)
+            else:
+                raise ValueError("explain_pwin requires OBS frame bytes or an active game frame")
+
+            assert frame is not None
+            hdr_ntab = int(frame.header[8])
+            if hdr_ntab not in m.allowed_n_tables:
+                return {
+                    "ok": False,
+                    "op": "explain_pwin",
+                    "error": "reset_flags_mismatch",
+                    "reset_flags": int(m.reset_flags),
+                }
+
+            digest = hashlib.blake2b(raw_bytes, digest_size=12).hexdigest()
+            cache_key = (m.ckpt_path.name, digest, top_n)
+            cached = self._pwin_explain_cache.get(cache_key)
+            if cached is not None:
+                self._pwin_explain_cache.move_to_end(cache_key)
+                out = dict(cached)
+                out["cached"] = True
+                if frame_hash:
+                    out["frame_hash"] = frame_hash
+                return out
+
+            enc = m.tok.encode_batch([frame], sort=True)
+            sample = enc.samples()[0]
+            if game and game in self.games and self.games[game].history is not None:
+                h_fork = self.games[game].history.fork()
+                sample.history = h_fork.observe(frame).copy()
+
+            res = explain_pwin_for_sample(
+                m,
+                frame,
+                sample,
+                batch_to_fn=batch_to,
+                bf16_enabled=_bf16_autocast_enabled(m.device),
+                max_items=top_n,
+                max_candidates=cand_cap,
+            )
+            res["cached"] = False
+            if frame_hash:
+                res["frame_hash"] = frame_hash
+
+            self._pwin_explain_cache[cache_key] = dict(res)
+            self._pwin_explain_cache.move_to_end(cache_key)
+            while len(self._pwin_explain_cache) > 16:
+                self._pwin_explain_cache.popitem(last=False)
+            return res
+
     def handle_request(self, header: Mapping[str, Any], frame_bytes: bytes) -> dict[str, Any]:
         op = header.get("op")
         if op == "hello":
             if frame_bytes:
                 raise ValueError(f"op 'hello' takes no frame bytes, got {len(frame_bytes)}")
             return self.hello()
+        if op == "explain_pwin":
+            return self.explain_pwin(
+                game=str(header.get("game", "") or ""),
+                frame_bytes=frame_bytes,
+                frame_hash=str(header.get("frame_hash", "") or ""),
+                max_items=int(header.get("max_items", 5)),
+                max_candidates=int(header.get("max_candidates", 32)),
+                game_mode=header.get("game_mode"),
+            )
         if op == "infer":
             if "id" not in header:
                 raise ValueError("op 'infer' requires 'id'")

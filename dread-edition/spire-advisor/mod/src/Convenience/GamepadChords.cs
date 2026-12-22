@@ -27,6 +27,7 @@ namespace SpireAdvisor.Convenience;
 ///   L3 + X                               -> Fold / expand compact mini-pill
 ///   L3 + Back/View                       -> Open / close Settings menu (F11)
 ///   L3 + LT (L2)                         -> Zero-mouse one-click quick update (check -> auto-install -> quit to apply)
+///   L3 + B                               -> Toggle Win-Rate Attribution breakdown popup under top-right win rate
 /// </summary>
 public sealed class GamepadChords : IDisposable
 {
@@ -78,6 +79,8 @@ public sealed class GamepadChords : IDisposable
         MegaInput.viewExhaustPileAndTabRight,
         MegaInput.viewDrawPile,
         MegaInput.viewDiscardPile,
+        MegaInput.cancel,
+        MegaInput.back,
     };
 
     private const float StickThreshold = 0.65f;
@@ -105,7 +108,8 @@ public sealed class GamepadChords : IDisposable
         Action onSpeedReset,
         Action onToggleFold,
         Action onToggleSettings,
-        Action onQuickUpdate)
+        Action onQuickUpdate,
+        Action onToggleWinRateExplain)
     {
         Enabled = enabled;
         _chords = new[]
@@ -127,6 +131,8 @@ public sealed class GamepadChords : IDisposable
             new ChordBinding(10, "ToggleSettings", JoyButton.Back, "View_Map", Controller.selectButton, onToggleSettings),
             new ChordBinding(11, "QuickUpdate", JoyButton.Invalid, "View_Draw_Pile", Controller.leftTrigger, onQuickUpdate,
                 controllerAltAction: MegaInput.viewDrawPile, rawAxis: JoyAxis.TriggerLeft, rawAxisSign: +1),
+            new ChordBinding(12, "ToggleWinRateExplain", JoyButton.B, "Cancel", Controller.faceButtonEast, onToggleWinRateExplain,
+                controllerAltAction: MegaInput.cancel),
         };
         _guardLayer = new CanvasLayer
         {

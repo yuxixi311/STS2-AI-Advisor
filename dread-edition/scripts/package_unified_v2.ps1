@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.22.1",
+    [string]$BuildId = "2026.12.22.2",
     [string]$ModelVersion = "v2-std6+dread3-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -58,11 +58,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.11"
+        version       = "2.0.12"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.11：启动加载速度与多人联机体验全面升级——① 本地服务冷启动不再被端口探测卡 1~2 秒，恢复独立目录 Python 字节码缓存（pycache）并扩大常驻模型 LRU 缓存（CPU 4 槽 / 6GB+ GPU 2 槽），重连首跳缩至 200ms、卡牌高亮刷新缩至 150ms、空闲自适应降频省电约 65%（玩家一操作即 0 帧响应）；② 多人联机 2~4P 实时显示地图/事件/宝箱队友投票进度与已选目标、回合结束实时显示未结束队友剩余能量、SEAT 视图下每 200ms 刷新队友手牌与易伤/虚弱/濒死告警（修复队友承伤易伤/无实体计算）、结束回合联机配合等待与队友出牌后 AutoPlay 提前秒醒、全界面防闪烁。"
-        summary_en    = "Unified v2.0.11: faster startup/loading & polished 2-4P Co-op UX — (1) eliminated 1-2s loopback probe stall on cold boot, enabled isolated PYTHONPYCACHEPREFIX bytecode cache, expanded LRU model cache (4 slots CPU / 2 slots 6GB+ CUDA), faster 200ms reconnect & 150ms highlight refresh, and adaptive idle scan throttling (~65% less idle CPU with instant 0-frame wake on input); (2) live co-op Map/Event/Treasure teammate vote progress & picks, EndTurn waiting energy breakdown, 200ms live SEAT-view teammate hand/lethal refresh with accurate Vulnerable/Intangible damage, EndTurn ally-wait grace with immediate AutoPlay early wake-up, and full-screen co-op anti-flicker."
+        summary_zh    = "统一新底模 v2.0.12：新增「胜率构成反事实归因弹窗」——鼠标悬停或触摸板点击右上角顶栏胜率 / 左侧主 HUD 胜率，或在 Steam Deck / 手柄按「L3 + B」开关，即可实时展示神经网络反事实测算出的拉高胜率优势 Top 5（绿色）与压低胜率短板 Top 5（红色），覆盖遗物、卡组卡牌（按牌名+升级自动归组）、药水、当前血量/最大生命、金币储备与战斗内 Buff/Debuff，按真实影响权重降序且宁缺毋滥；仅在查看时按需异步计算并带哈希缓存，平时打牌 0% 额外负担。"
+        summary_en    = "Unified v2.0.12: added real neural counterfactual Win-Rate Breakdown popup — hover or tap the Top-Right TopBar win rate or Left Main HUD win rate, or press 'L3 + B' on Steam Deck / gamepad to toggle beneath the top-right win rate. Shows up to 5 Green positive drivers and up to 5 Red negative drags ranked by exact Leave-One-Out model impact across relics, grouped deck cards, potions, HP/MaxHP, gold, and active combat powers; computed lazily on demand with hash caching for 0% overhead during normal play."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{
@@ -88,7 +88,7 @@ function Copy-CleanTree {
     Copy-Item -LiteralPath (Join-Path $saSrc 'mod\SpireAdvisor.json') -Destination (Join-Path $Dst 'SpireAdvisor.json') -Force
 
     New-Item -ItemType Directory -Force -Path (Join-Path $Dst 'server\spire'), (Join-Path $Dst 'vocab\v01131') | Out-Null
-    foreach ($sf in @('advisor_server.py','infer.py','map_route.py','mirror_probe.py','protocol.py','ux_guard.py','requirements.txt','start_server.ps1','start_server.sh')) {
+    foreach ($sf in @('advisor_server.py','infer.py','map_route.py','mirror_probe.py','protocol.py','pwin_explain.py','ux_guard.py','requirements.txt','start_server.ps1','start_server.sh')) {
         Copy-Item -LiteralPath (Join-Path $saSrc "server\$sf") -Destination (Join-Path $Dst "server\$sf") -Force
     }
     Get-ChildItem -LiteralPath (Join-Path $saSrc 'server\spire') -Filter '*.py' -File | ForEach-Object {
