@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.22.3",
+    [string]$BuildId = "2026.12.22.4",
     [string]$ModelVersion = "v2-std6+dread3-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -58,11 +58,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.13"
+        version       = "2.0.14"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.13：优化「胜率构成反事实归因弹窗」交互——鼠标/触摸板悬浮胜率即弹出、移开自动消失；点击胜率（含悬浮态下点击）改为持续固定显示（移开不消失且随局势自动刷新），再点一次胜率（或点 × / 按 L3+B）立即关闭，且关闭后指针仍在胜率上也不会误触回弹。"
-        summary_en    = "Unified v2.0.13: refined Win-Rate Breakdown popup interaction — hovering shows transiently and dismisses on mouse leave; clicking the win rate (even while hovered) pins the popup open persistently with live refresh, and clicking a second time (or × / L3+B) closes it cleanly without hover bounce-back."
+        summary_zh    = "统一新底模 v2.0.14：彻底修复出策略变慢问题——① 将胜率归因请求（explain_pwin）移入最低优先级单槽后台队列，绝不抢占或排队阻塞策略推理（infer）；固定弹窗时改为等策略出完并静置 450 ms 后再后台刷新，连续快速出牌零阻塞；② 恢复对局内全程 50 ms 全速扫描（仅在主菜单空闲时降频至 150 ms），消除选牌/奖励/手柄操作时的扫描延迟；③ 修复胜率弹窗开启期间每帧 60 Hz 重复重排布局的卡顿；④ CPU 端胜率归因候选上限优化至 20 项，单次归因耗时减半。"
+        summary_en    = "Unified v2.0.14: fixed strategy recommendation slowdown — (1) moved explain_pwin to a dedicated lowest-priority single-slot background channel that never preempts or queues ahead of strategy infer, and debounced pinned auto-refresh by 450 ms after strategy reply lands; (2) restored full 50 ms scan cadence throughout active runs (throttling to 150 ms only on the Main Menu); (3) eliminated 60 Hz popup layout recalculation when anchor has not moved; (4) capped CPU counterfactual batch to 20 candidates for ~2x faster attribution."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{

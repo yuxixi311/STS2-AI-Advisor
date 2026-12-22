@@ -289,13 +289,13 @@ internal static class ConvenienceTests
             && UiHygieneRules.NextReconnectBackoffMs(4) == 1500
             && UiHygieneRules.NextReconnectBackoffMs(9) == 1500,
             "UiHygieneRules.NextReconnectBackoffMs steps 200 -> 400 -> 800 -> 1500ms");
-        Assert(UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 0, isMultiplayer: false, autoPlayEnabled: false) == 50
-            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 2, isMultiplayer: false, autoPlayEnabled: false) == 50
-            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 3, isMultiplayer: false, autoPlayEnabled: false) == 150
-            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 3, isMultiplayer: true, autoPlayEnabled: false) == 120
-            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 10, isMultiplayer: false, autoPlayEnabled: true) == 50
-            && UiHygieneRules.ComputeNextScanIntervalMs(250, settledIdleTicks: 10, isMultiplayer: false, autoPlayEnabled: false) == 250,
-            "UiHygieneRules.ComputeNextScanIntervalMs keeps 50ms active/AutoPlay and relaxes idle to 120ms co-op / 150ms solo");
+        Assert(UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 0, inActiveRun: true, autoPlayEnabled: false) == 50
+            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 10, inActiveRun: true, autoPlayEnabled: false) == 50
+            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 2, inActiveRun: false, autoPlayEnabled: false) == 50
+            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 3, inActiveRun: false, autoPlayEnabled: false) == 150
+            && UiHygieneRules.ComputeNextScanIntervalMs(50, settledIdleTicks: 10, inActiveRun: false, autoPlayEnabled: true) == 50
+            && UiHygieneRules.ComputeNextScanIntervalMs(250, settledIdleTicks: 10, inActiveRun: false, autoPlayEnabled: false) == 250,
+            "UiHygieneRules.ComputeNextScanIntervalMs stays at full 50ms during active runs and relaxes only on Main Menu");
 
         // 11. Rotated hand-fan card highlight geometry (OBB vs AABB + top-edge normal badge placement)
         OrientedBox2D upright = HighlightGeometry.FromCorners(100, 200, 300, 200, 100, 500, 300, 500);
@@ -426,6 +426,10 @@ internal static class ConvenienceTests
             && WinRateExplainRules.DecideClickAction(popupVisible: true, sameAnchor: true, currentlyPinned: true) == WinRateExplainRules.ExplainClickAction.Close
             && WinRateExplainRules.DecideClickAction(popupVisible: true, sameAnchor: false, currentlyPinned: true) == WinRateExplainRules.ExplainClickAction.OpenPinned,
             "WinRateExplainRules.DecideClickAction: click opens/promotes pinned, second click closes");
+        Assert(!WinRateExplainRules.ShouldSchedulePinnedRefresh(strategyReplyLanded: false, msSinceReplyLanded: 1000)
+            && !WinRateExplainRules.ShouldSchedulePinnedRefresh(strategyReplyLanded: true, msSinceReplyLanded: 200)
+            && WinRateExplainRules.ShouldSchedulePinnedRefresh(strategyReplyLanded: true, msSinceReplyLanded: 450),
+            "WinRateExplainRules.ShouldSchedulePinnedRefresh waits for strategy reply + 450ms settle debounce");
 
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;

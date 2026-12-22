@@ -64,6 +64,7 @@ public sealed class AdvisorLoop : IDisposable
     private long _pendingExplainSerial;
     private ulong _pendingExplainHash;
     private ulong _shownExplainHash;
+    private double _lastReplyLandedMs = -10000.0;
     private byte[]? _lastFrameBytes;
     private readonly Dictionary<(ulong Hash, string Model), WinRateExplainData> _explainCache = new();
     private int _seenConnectGen = -1;
@@ -457,6 +458,7 @@ public sealed class AdvisorLoop : IDisposable
             CheckReconnect();
             PollControlReplies();
             PollReply();
+            PollBackgroundReplies();
             if (!_client.Connected && _runPwin.HasValue)
             {
                 _runPwin = null;
@@ -469,8 +471,8 @@ public sealed class AdvisorLoop : IDisposable
                 int nextIntervalMs = UiHygieneRules.ComputeNextScanIntervalMs(
                     _cfg.ScanIntervalMs,
                     _settledIdleTicks,
-                    CoopContext.IsMultiplayer(RunManager.Instance?.DebugOnlyGetState()),
-                    _autoPlay.Enabled);
+                    inActiveRun: _shownState is not (ScanState.NoRun or ScanState.Multiplayer),
+                    autoPlayEnabled: _autoPlay.Enabled);
                 _nextScan = now + nextIntervalMs;
                 didStep = true;
             }
@@ -1664,6 +1666,7 @@ public sealed class AdvisorLoop : IDisposable
         _settledIdleTicks = 0;
         _shownSerial = serial;
         _reply = reply;
+        _lastReplyLandedMs = _clock.Elapsed.TotalMilliseconds;
         if (_shownState == ScanState.Ask && !_shownMapPeek)
         {
             _askedReply = reply;
@@ -2229,6 +2232,9 @@ public sealed class AdvisorLoop : IDisposable
         _explainHoverStartMs = -1.0;
         _explainAwaySinceMs = -1.0;
         _shownExplainHash = 0;
+        _pendingExplainSerial = 0;
+        _pendingExplainHash = 0;
+        _client?.CancelBackground();
         _winExplain?.Hide();
     }
 
@@ -2331,7 +2337,18 @@ public sealed class AdvisorLoop : IDisposable
         {
             req.Header["game_mode"] = runMode;
         }
-        _client.PostControl(req);
+        // Lowest-priority single-slot background channel: NEVER blocks strategy infer requests!
+        _client.PostBackground(req);
+    }
+
+    private void PollBackgroundReplies()
+    {
+        JsonObject? reply = _client.TakeBackgroundReply(out long serial);
+        if (reply == null)
+        {
+            return;
+        }
+        HandleWinRateExplainReply(serial, reply);
     }
 
     private void TickWinRateExplain(double now)
@@ -2412,7 +2429,9 @@ public sealed class AdvisorLoop : IDisposable
         Rect2 rect = ResolveExplainAnchorRect(_explainAnchor, out bool alignRight);
         _winExplain.Reposition(rect, alignRight);
 
-        // If game state advanced while the popup stayed open (e.g. pinned by click or L3+B), refresh automatically.
+        // If game state advanced while the popup stayed open (e.g. pinned by click or L3+B),
+        // wait until the new strategy infer reply has ALREADY landed and settled for 450 ms before
+        // running explain_pwin in the background, so strategy recommendations NEVER wait behind attribution.
         if (_lastHash != 0 && _lastHash != _shownExplainHash && _lastHash != _pendingExplainHash
             && _lastFrameBytes != null && _lastFrameBytes.Length > 0 && _client.Connected)
         {
@@ -2422,7 +2441,9 @@ public sealed class AdvisorLoop : IDisposable
                 _shownExplainHash = _lastHash;
                 _winExplain.ShowData(rect, alignRight, cached with { Cached = true }, _explainPinned);
             }
-            else
+            else if (WinRateExplainRules.ShouldSchedulePinnedRefresh(
+                strategyReplyLanded: _shownSerial == _serial && _reply != null,
+                msSinceReplyLanded: now - _lastReplyLandedMs))
             {
                 _winExplain.ShowLoading(rect, alignRight, _runPwin, _explainPinned);
                 RequestWinRateExplain(_lastHash, _lastFrameBytes);

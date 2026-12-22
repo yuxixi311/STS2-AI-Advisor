@@ -36,6 +36,20 @@ public static class WinRateExplainRules
 {
     public const double HoverDwellMs = 120.0;
     public const double HoverAwayGraceMs = 180.0;
+    public const double PinnedAutoRefreshDebounceMs = 450.0;
+
+    /// <summary>
+    /// Returns true only when a pinned/open popup should fire a background auto-refresh:
+    /// requires the current strategy inference reply to have ALREADY landed and settled for at least
+    /// <paramref name="debounceMs"/> so rapid card plays never contend with explain_pwin on the server.
+    /// </summary>
+    public static bool ShouldSchedulePinnedRefresh(
+        bool strategyReplyLanded,
+        double msSinceReplyLanded,
+        double debounceMs = PinnedAutoRefreshDebounceMs)
+    {
+        return strategyReplyLanded && msSinceReplyLanded >= debounceMs;
+    }
 
     /// <summary>
     /// Formats a signed win-rate delta percentage (e.g. "+12.4%", "-4.6%").

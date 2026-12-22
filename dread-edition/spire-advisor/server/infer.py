@@ -2843,7 +2843,8 @@ class AdvisorEngine:
     ) -> dict[str, Any]:
         """Compute on-demand batched counterfactual win-rate attribution for the current decision frame."""
         top_n = max(1, min(int(max_items), 10))
-        cand_cap = max(4, min(int(max_candidates), 48))
+        default_cap = 20 if self.device.type == "cpu" else 32
+        cand_cap = max(4, min(int(max_candidates), default_cap))
         with self.lock:
             m = self.model
             frame: Frame | None = None

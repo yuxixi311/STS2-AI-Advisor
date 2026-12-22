@@ -1,20 +1,20 @@
 {
-    "build":  "2026.12.22.3",
-    "version":  "2.0.13",
+    "build":  "2026.12.22.4",
+    "version":  "2.0.14",
     "model_version":  "v2-std6+dread3-fp16",
     "game_version":  "v0.115.0",
-    "summary_zh":  "统一新底模 v2.0.13：优化「胜率构成反事实归因弹窗」交互——鼠标/触摸板悬浮胜率即弹出、移开自动消失；点击胜率（含悬浮态下点击）改为持续固定显示（移开不消失且随局势自动刷新），再点一次胜率（或点 × / 按 L3+B）立即关闭，且关闭后指针仍在胜率上也不会误触回弹。",
-    "summary_en":  "Unified v2.0.13: refined Win-Rate Breakdown popup interaction — hovering shows transiently and dismisses on mouse leave; clicking the win rate (even while hovered) pins the popup open persistently with live refresh, and clicking a second time (or × / L3+B) closes it cleanly without hover bounce-back.",
+    "summary_zh":  "统一新底模 v2.0.14：彻底修复出策略变慢问题——① 将胜率归因请求（explain_pwin）移入最低优先级单槽后台队列，绝不抢占或排队阻塞策略推理（infer）；固定弹窗时改为等策略出完并静置 450 ms 后再后台刷新，连续快速出牌零阻塞；② 恢复对局内全程 50 ms 全速扫描（仅在主菜单空闲时降频至 150 ms），消除选牌/奖励/手柄操作时的扫描延迟；③ 修复胜率弹窗开启期间每帧 60 Hz 重复重排布局的卡顿；④ CPU 端胜率归因候选上限优化至 20 项，单次归因耗时减半。",
+    "summary_en":  "Unified v2.0.14: fixed strategy recommendation slowdown — (1) moved explain_pwin to a dedicated lowest-priority single-slot background channel that never preempts or queues ahead of strategy infer, and debounced pinned auto-refresh by 450 ms after strategy reply lands; (2) restored full 50 ms scan cadence throughout active runs (throttling to 150 ms only on the Main Menu); (3) eliminated 60 Hz popup layout recalculation when anchor has not moved; (4) capped CPU counterfactual batch to 20 candidates for ~2x faster attribution.",
     "release_url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/tag/v2.0.0-unified",
     "assets":  {
                    "mod_only":  {
                                     "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-ModOnly.zip",
-                                    "sha256":  "40bf7d736cd181bc6817011d86965ae66ffb3975c581504ed8e81d87fb146a21",
+                                    "sha256":  "a29156b753056b227a0180415d8da04b7f73b2211048062e0d160d149db87731",
                                     "size_mb":  2
                                 },
                    "full_fp16":  {
                                      "url":  "https://github.com/yuxixi311/STS2-AI-Advisor/releases/download/v2.0.0-unified/STS2-AI-Advisor-v2.0.0-fp16-Full.zip",
-                                     "sha256":  "8a887b5c88f87fb60dad6b22e9945d380b69c02500dc39766e1df5a7aae3077a",
+                                     "sha256":  "7897ab58d92103a959d1874a168980a9e3e05abb1eb4880cdc57bde3ec6bf5de",
                                      "size_mb":  341
                                  }
                }

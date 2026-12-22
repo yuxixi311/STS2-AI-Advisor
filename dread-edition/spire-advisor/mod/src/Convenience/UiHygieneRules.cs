@@ -62,24 +62,21 @@ public static class UiHygieneRules
     }
 
     /// <summary>
-    /// Adaptive scan cadence: runs at full <paramref name="baseScanMs"/> (default 50 ms) whenever AutoPlay
-    /// is active or state is changing/settling, then smoothly relaxes once the decision has settled idle
-    /// (>= 3 unchanged hashes with standing advice shown) to cut main-thread ObsEncoder CPU &amp; battery
-    /// load by ~65% while keeping co-op (120 ms) and solo (150 ms) snappy. Any local player input triggers
-    /// RequestImmediateScan() for 0-frame reaction.
+    /// Adaptive scan cadence: ALWAYS runs at full <paramref name="baseScanMs"/> (default 50 ms) during
+    /// active runs so CardSelect / Rewards / Shop / Combat transitions never incur scan lag, and relaxes
+    /// to 150 ms only while idle outside a run (Main Menu / disabled multiplayer) to save CPU &amp; battery.
     /// </summary>
     public static int ComputeNextScanIntervalMs(
         int baseScanMs,
         int settledIdleTicks,
-        bool isMultiplayer,
+        bool inActiveRun,
         bool autoPlayEnabled)
     {
         int clampedBase = Math.Clamp(baseScanMs, 20, 2000);
-        if (autoPlayEnabled || settledIdleTicks < 3)
+        if (inActiveRun || autoPlayEnabled || settledIdleTicks < 3)
         {
             return clampedBase;
         }
-        int idleTarget = isMultiplayer ? 120 : 150;
-        return Math.Max(clampedBase, idleTarget);
+        return Math.Max(clampedBase, 150);
     }
 }

@@ -40,6 +40,7 @@ public sealed class WinRateExplainPopup : IDisposable
 
     private Rect2 _anchorRect;
     private bool _alignRight;
+    private Vector2 _lastViewportSize;
     private bool _pinned;
     private WinRateExplainData? _lastData;
     private bool _disposed;
@@ -313,7 +314,17 @@ public sealed class WinRateExplainPopup : IDisposable
 
     public void Reposition(Rect2 anchorRect, bool alignRight)
     {
-        if (_disposed || !_layer.Visible) return;
+        if (_disposed || !_layer.Visible || !GodotObject.IsInstanceValid(_panel)) return;
+        Vector2 vp = _panel.GetViewport()?.GetVisibleRect().Size ?? Vector2.Zero;
+        if (_alignRight == alignRight
+            && _lastViewportSize == vp
+            && MathF.Abs(_anchorRect.Position.X - anchorRect.Position.X) < 0.5f
+            && MathF.Abs(_anchorRect.Position.Y - anchorRect.Position.Y) < 0.5f
+            && MathF.Abs(_anchorRect.Size.X - anchorRect.Size.X) < 0.5f
+            && MathF.Abs(_anchorRect.Size.Y - anchorRect.Size.Y) < 0.5f)
+        {
+            return;
+        }
         _anchorRect = anchorRect;
         _alignRight = alignRight;
         ApplyLayout();
@@ -375,6 +386,7 @@ public sealed class WinRateExplainPopup : IDisposable
         if (!GodotObject.IsInstanceValid(_panel)) return;
         Vector2 vp = _panel.GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920f, 1080f);
         if (vp.X <= 0 || vp.Y <= 0) vp = new Vector2(1920f, 1080f);
+        _lastViewportSize = vp;
 
         float targetW = MathF.Min(376f * _scale, MathF.Max(280f, vp.X - 24f));
         _panel.CustomMinimumSize = new Vector2(targetW, 0f);

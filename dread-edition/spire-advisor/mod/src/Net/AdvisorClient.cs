@@ -37,6 +37,9 @@ public sealed class AdvisorClient : IDisposable
     private Request? _pending;
     private JsonObject? _reply;
     private long _replySerial;
+    private Request? _bgPending;
+    private JsonObject? _bgReply;
+    private long _bgReplySerial;
     private readonly Queue<Request> _controlQueue = new Queue<Request>();
     private readonly Queue<(long Serial, JsonObject Reply)> _controlReplies = new Queue<(long, JsonObject)>();
     private volatile JsonObject? _hello;
@@ -85,6 +88,41 @@ public sealed class AdvisorClient : IDisposable
             }
         }
         try { _wake.Set(); } catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>
+    /// Queues a lowest-priority background request (e.g. explain_pwin) that NEVER jumps ahead of strategy
+    /// inference requests and automatically supersedes any older unsent background request.
+    /// </summary>
+    public void PostBackground(Request r)
+    {
+        if (_stop) return;
+        lock (_lock)
+        {
+            _bgPending = r;
+        }
+        try { _wake.Set(); } catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>Cancels any queued unsent background request (e.g. when the Win-Rate Breakdown popup closes).</summary>
+    public void CancelBackground()
+    {
+        lock (_lock)
+        {
+            _bgPending = null;
+        }
+    }
+
+    /// <summary>The newest background reply not taken yet (e.g. explain_pwin), with its request serial.</summary>
+    public JsonObject? TakeBackgroundReply(out long serial)
+    {
+        lock (_lock)
+        {
+            JsonObject? r = _bgReply;
+            serial = _bgReplySerial;
+            _bgReply = null;
+            return r;
+        }
     }
 
     /// <summary>Updates the target port (e.g., when ManagedServer picks a fallback port) and reconnects immediately.</summary>
@@ -184,6 +222,8 @@ public sealed class AdvisorClient : IDisposable
                     {
                         _pending = null;
                         _reply = null;
+                        _bgPending = null;
+                        _bgReply = null;
                         _controlQueue.Clear();
                         _controlReplies.Clear();
                     }
@@ -199,18 +239,25 @@ public sealed class AdvisorClient : IDisposable
                     while (!_stop)
                     {
                         Request? r = null;
-                        bool isControl = false;
+                        int reqKind = 0; // 0 = strategy infer, 1 = control, 2 = low-priority background (explain_pwin)
                         lock (_lock)
                         {
                             if (_controlQueue.Count > 0)
                             {
                                 r = _controlQueue.Dequeue();
-                                isControl = true;
+                                reqKind = 1;
                             }
                             else if (_pending != null)
                             {
                                 r = _pending;
                                 _pending = null;
+                                reqKind = 0;
+                            }
+                            else if (_bgPending != null)
+                            {
+                                r = _bgPending;
+                                _bgPending = null;
+                                reqKind = 2;
                             }
                         }
                         if (r == null)
@@ -225,9 +272,14 @@ public sealed class AdvisorClient : IDisposable
                         JsonObject reply = Exchange(s, r.Header, r.Frame);
                         lock (_lock)
                         {
-                            if (isControl)
+                            if (reqKind == 1)
                             {
                                 _controlReplies.Enqueue((r.Serial, reply));
+                            }
+                            else if (reqKind == 2)
+                            {
+                                _bgReply = reply;
+                                _bgReplySerial = r.Serial;
                             }
                             else
                             {
