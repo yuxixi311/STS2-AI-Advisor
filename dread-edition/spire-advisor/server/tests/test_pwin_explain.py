@@ -321,6 +321,168 @@ class TestPwinExplain(unittest.TestCase):
             self.assertEqual(r_mr["frame_hash"], "FACE0002")
             self.assertIsInstance(r_mr["projected_path"], list)
 
+    def test_enriched_combat_and_coop_dimensions_context_and_rollup(self) -> None:
+        from spire.schema import CreatureCol, CreatureKind, IntentCol, OrbCol, PowerCol
+
+        vocab = _load_vocab_cached(_REPO_DIR / "vocab" / "vocab.json")
+        catalog = _load_catalog_cached(_REPO_DIR / "vocab" / "catalog.json", vocab)
+        with tempfile.TemporaryDirectory() as td:
+            ckpt = Path(td) / "DEFECT-rich-v7-ema.pt"
+            _save_tiny_ckpt(ckpt, vocab=vocab, catalog=catalog, character="DEFECT")
+            eng = AdvisorEngine(ckpt, device="cpu", models_dir=Path(td), vocab_dir=_REPO_DIR / "vocab")
+
+            glob = np.zeros(GLOBAL_LEN, dtype=np.int32)
+            glob[G.KIND] = int(Kind.COMBAT)
+            glob[G.IN_COMBAT] = 1
+            glob[G.N_SEATS] = 2
+            glob[G.ASCENSION] = 10
+            glob[G.ACT_INDEX] = 1
+            glob[G.ACT_FLOOR] = 7
+            glob[G.TOTAL_FLOOR] = 24
+            glob[G.PLAYERS_ALIVE] = 2
+
+            seats = np.zeros((2, N_COLS[Table.SEATS]), dtype=np.int32)
+            seats[0, SeatCol.SEAT] = 0
+            seats[0, SeatCol.CHARACTER_ID] = vocab.id("character", "DEFECT")
+            seats[0, SeatCol.CREATURE_ROW] = 0
+            seats[0, SeatCol.PRIVATE_VISIBLE] = 1
+            seats[0, SeatCol.ALIVE] = 1
+            seats[0, SeatCol.HP] = 55
+            seats[0, SeatCol.MAX_HP] = 75
+            seats[0, SeatCol.BLOCK] = 18
+            seats[0, SeatCol.GOLD] = 100
+            seats[0, SeatCol.ENERGY] = 3
+            seats[0, SeatCol.MAX_ENERGY] = 4
+            seats[0, SeatCol.STARS] = 3
+            seats[0, SeatCol.POTION_SLOTS] = 3
+            seats[0, SeatCol.HAND_COUNT] = 2
+            seats[0, SeatCol.DECK_COUNT] = 10
+
+            seats[1, SeatCol.SEAT] = 1
+            seats[1, SeatCol.CHARACTER_ID] = vocab.id("character", "SILENT")
+            seats[1, SeatCol.CREATURE_ROW] = 1
+            seats[1, SeatCol.ALIVE] = 1
+            seats[1, SeatCol.HP] = 14
+            seats[1, SeatCol.MAX_HP] = 70
+            seats[1, SeatCol.MAX_ENERGY] = 3
+
+            creatures = np.zeros((3, N_COLS[Table.CREATURES]), dtype=np.int32)
+            creatures[0, CreatureCol.KIND] = int(CreatureKind.PLAYER)
+            creatures[0, CreatureCol.SEAT] = 0
+            creatures[0, CreatureCol.HP] = 55
+            creatures[0, CreatureCol.MAX_HP] = 75
+            creatures[0, CreatureCol.BLOCK] = 18
+            creatures[0, CreatureCol.ALIVE] = 1
+
+            creatures[1, CreatureCol.KIND] = int(CreatureKind.PLAYER)
+            creatures[1, CreatureCol.SEAT] = 1
+            creatures[1, CreatureCol.HP] = 14
+            creatures[1, CreatureCol.MAX_HP] = 70
+            creatures[1, CreatureCol.ALIVE] = 1
+
+            creatures[2, CreatureCol.KIND] = int(CreatureKind.ENEMY)
+            creatures[2, CreatureCol.SEAT] = -1
+            creatures[2, CreatureCol.HP] = 120
+            creatures[2, CreatureCol.MAX_HP] = 150
+            creatures[2, CreatureCol.ALIVE] = 1
+            creatures[2, CreatureCol.POWER_OFF] = 0
+            creatures[2, CreatureCol.POWER_CNT] = 1
+            creatures[2, CreatureCol.INTENT_OFF] = 0
+            creatures[2, CreatureCol.INTENT_CNT] = 1
+
+            pow_id = vocab.id("power", "STRENGTH_POWER")
+            powers = np.zeros((1, N_COLS[Table.POWERS]), dtype=np.int32)
+            powers[0, PowerCol.OWNER_ROW] = 2
+            powers[0, PowerCol.POWER_ID] = pow_id
+            powers[0, PowerCol.AMOUNT] = 5
+            powers[0, PowerCol.APPLIER_ROW] = -1
+            powers[0, PowerCol.VISIBLE_MASK] = 0xF
+
+            intents = np.zeros((1, N_COLS[Table.INTENTS]), dtype=np.int32)
+            intents[0, IntentCol.OWNER_ROW] = 2
+            intents[0, IntentCol.INTENT_TYPE] = 1
+            intents[0, IntentCol.DMG_SEAT0] = 18
+            intents[0, IntentCol.HITS] = 2
+
+            orbs = np.zeros((2, N_COLS[Table.ORBS]), dtype=np.int32)
+            frost_id = vocab.id("orb", "FROST_ORB")
+            for oi in range(2):
+                orbs[oi, OrbCol.SEAT] = 0
+                orbs[oi, OrbCol.POS] = oi
+                orbs[oi, OrbCol.ORB_ID] = frost_id
+
+            cards = np.zeros((2, N_COLS[Table.CARDS]), dtype=np.int32)
+            c0 = vocab.id("card", "ZAP") or 2
+            c1 = vocab.id("card", "DUALCAST") or 3
+            for idx_c, cid in enumerate((c0, c1)):
+                cards[idx_c, CardCol.ZONE] = int(Zone.HAND)
+                cards[idx_c, CardCol.SEAT] = 0
+                cards[idx_c, CardCol.POS] = idx_c
+                cards[idx_c, CardCol.COUNT] = 1
+                cards[idx_c, CardCol.CARD_ID] = cid
+                cards[idx_c, CardCol.UPGRADE_LEVEL] = 1 if idx_c == 0 else 0
+                cards[idx_c, CardCol.LINK_ROW] = -1
+
+            acts = np.zeros((1, N_COLS[Table.ACTIONS]), dtype=np.int32)
+            acts[0, ActionCol.VERB] = int(Verb.END_TURN)
+            acts[0, ActionCol.SEAT] = 0
+            acts[0, ActionCol.SRC_TABLE] = -1
+            acts[0, ActionCol.SRC_ROW] = -1
+            acts[0, ActionCol.TGT_ROW] = -1
+
+            tbl_map = {
+                Table.SEATS: seats,
+                Table.CREATURES: creatures,
+                Table.POWERS: powers,
+                Table.INTENTS: intents,
+                Table.ORBS: orbs,
+                Table.CARDS: cards,
+                Table.ACTIONS: acts,
+            }
+            dir_words: list[int] = []
+            data_chunks: list[bytes] = []
+            off = DATA_OFFSET
+            for t in range(N_TABLES):
+                arr = tbl_map.get(Table(t), np.zeros((0, N_COLS[t]), dtype=np.int32))
+                raw_b = arr.astype("<i4").tobytes()
+                dir_words.extend([t, arr.shape[0], N_COLS[t], off, 0])
+                data_chunks.append(raw_b)
+                off += len(raw_b)
+            hdr = np.zeros(HEADER_LEN, dtype=np.int32)
+            hdr[H.MAGIC] = FRAME_MAGIC
+            hdr[H.SCHEMA_VERSION] = SCHEMA_VERSION
+            hdr[H.MSG_TYPE] = int(MsgType.OBS)
+            hdr[H.VOCAB_HASH] = int(vocab.hash)
+            hdr[H.CATALOG_HASH] = int(catalog.hash)
+            hdr[H.EPISODE_ID] = 2
+            hdr[H.STEP_ID] = 1
+            hdr[H.FRAME_BYTES] = off
+            hdr[H.N_TABLES] = N_TABLES
+            hdr[H.GLOBAL_LEN] = GLOBAL_LEN
+            hdr[H.N_ACTIONS] = 1
+            payload = (
+                hdr.astype("<i4").tobytes()
+                + glob.astype("<i4").tobytes()
+                + struct.pack(f"<{len(dir_words)}i", *dir_words)
+                + b"".join(data_chunks)
+            )
+
+            fr = parse_frame(payload)
+            samp = eng.model.tok.encode_batch([fr], sort=True).samples()[0]
+            cands = build_counterfactual_candidates(eng.model.tok.layout, vocab, catalog, fr, samp, max_candidates=30)
+            kinds = {c.kind for c in cands}
+            for want_k in ("max_energy", "block", "stars", "ally_hp", "enemy_intent", "enemy_power", "orb", "card"):
+                self.assertIn(want_k, kinds, f"missing enriched dimension {want_k} in {kinds}")
+
+            resp = eng.handle_request({"op": "explain_pwin", "frame_hash": "RICH0001", "max_items": 5}, payload)
+            self.assertTrue(resp["ok"])
+            self.assertIn("context", resp)
+            self.assertEqual(resp["context"]["incoming_dmg"], 36)
+            self.assertEqual(resp["context"]["upgrade_count"], 1)
+            self.assertEqual(resp["context"]["n_seats"], 2)
+            self.assertIn("category_impacts", resp)
+            self.assertIsInstance(resp["category_impacts"], list)
+
 
 if __name__ == "__main__":
     unittest.main()

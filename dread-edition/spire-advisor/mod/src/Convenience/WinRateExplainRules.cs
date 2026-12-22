@@ -16,6 +16,26 @@ public sealed record WinRateFactor(
     int Val,
     int MaxVal);
 
+public sealed record WinRateCategoryImpact(
+    string Group,
+    double DeltaPwin,
+    double DeltaLogit,
+    int Count);
+
+public sealed record WinRateExplainContext(
+    int Act,
+    int Floor,
+    int Ascension,
+    bool IsDread,
+    bool InCombat,
+    int DeckCount,
+    int UpgradeCount,
+    int CurseCount,
+    int RelicCount,
+    int PotionCount,
+    int IncomingDmg,
+    int Seats);
+
 public sealed record WinRateExplainData(
     ulong FrameHash,
     double Pwin,
@@ -25,7 +45,9 @@ public sealed record WinRateExplainData(
     double ExplainMs,
     bool Cached,
     IReadOnlyList<WinRateFactor> Positives,
-    IReadOnlyList<WinRateFactor> Negatives);
+    IReadOnlyList<WinRateFactor> Negatives,
+    WinRateExplainContext? Context = null,
+    IReadOnlyList<WinRateCategoryImpact>? CategoryImpacts = null);
 
 /// <summary>
 /// Pure, game-free formatting, layout clamping, and hover-dismissal rules for the Win-Rate Attribution
@@ -74,9 +96,94 @@ public static class WinRateExplainRules
         "card" => zh ? "卡牌" : "Card",
         "potion" => zh ? "药水" : "Potion",
         "power" => zh ? "效果" : "Power",
-        "hp" or "max_hp" or "gold" => zh ? "局势" : "State",
+        "enemy_power" or "enemy_intent" => zh ? "敌方" : "Enemy",
+        "orb" => zh ? "充能" : "Orb",
+        "stars" => zh ? "星辉" : "Stars",
+        "ally_hp" => zh ? "队友" : "Ally",
+        "hp" or "max_hp" or "gold" or "max_energy" or "block" => zh ? "局势" : "State",
         _ => zh ? "因素" : "Factor",
     };
+
+    public static string FormatCategoryGroupLabel(string group, bool zh) => (group ?? "").ToLowerInvariant() switch
+    {
+        "relic" => zh ? "遗物" : "Relics",
+        "card" => zh ? "卡组" : "Deck",
+        "potion" => zh ? "药水" : "Potions",
+        "power" => zh ? "效果" : "Powers",
+        "enemy" => zh ? "敌方" : "Enemy",
+        "orb" => zh ? "充能" : "Orbs",
+        "ally" => zh ? "队友" : "Ally",
+        "state" => zh ? "局势" : "State",
+        _ => zh ? "其他" : "Other",
+    };
+
+    /// <summary>Formats the compact run snapshot + neural prediction sub-line shown below the popup header.</summary>
+    public static string FormatContextSummary(
+        WinRateExplainContext? ctx,
+        double? floorsPred,
+        double? hpPred,
+        bool zh)
+    {
+        List<string> parts = new List<string>(6);
+        if (ctx != null)
+        {
+            string modeTag = ctx.IsDread
+                ? (zh ? $"恐惧A{ctx.Ascension}" : $"Dread A{ctx.Ascension}")
+                : (zh ? $"A{ctx.Ascension}" : $"A{ctx.Ascension}");
+            parts.Add(zh
+                ? $"{modeTag} · 第{Math.Max(1, ctx.Act)}幕 {ctx.Floor}F"
+                : $"{modeTag} · Act {Math.Max(1, ctx.Act)} F{ctx.Floor}");
+            if (ctx.DeckCount > 0)
+            {
+                string deckText = ctx.UpgradeCount > 0
+                    ? (zh ? $"牌{ctx.DeckCount}(升{ctx.UpgradeCount})" : $"Deck {ctx.DeckCount} ({ctx.UpgradeCount}+)")
+                    : (zh ? $"牌{ctx.DeckCount}" : $"Deck {ctx.DeckCount}");
+                if (ctx.CurseCount > 0)
+                {
+                    deckText += zh ? $"/咒{ctx.CurseCount}" : $"/{ctx.CurseCount}C";
+                }
+                parts.Add(deckText);
+            }
+            parts.Add(zh ? $"遗{ctx.RelicCount} 药{ctx.PotionCount}" : $"R{ctx.RelicCount} P{ctx.PotionCount}");
+            if (ctx.InCombat && ctx.IncomingDmg > 0)
+            {
+                parts.Add(zh ? $"来伤{ctx.IncomingDmg}" : $"Inc {ctx.IncomingDmg}");
+            }
+        }
+        if (hpPred.HasValue && double.IsFinite(hpPred.Value))
+        {
+            double pct = Math.Clamp(hpPred.Value * 100.0, 0.0, 100.0);
+            parts.Add(zh
+                ? $"战后预期血 {pct.ToString("0", CultureInfo.InvariantCulture)}%"
+                : $"Post-HP ~{pct.ToString("0", CultureInfo.InvariantCulture)}%");
+        }
+        else if (floorsPred.HasValue && double.IsFinite(floorsPred.Value) && floorsPred.Value > 0.5)
+        {
+            parts.Add(zh
+                ? $"预计到达 {floorsPred.Value.ToString("0.0", CultureInfo.InvariantCulture)}F"
+                : $"Est {floorsPred.Value.ToString("0.0", CultureInfo.InvariantCulture)}F");
+        }
+        return string.Join(" · ", parts);
+    }
+
+    /// <summary>Formats aggregated category-level net impacts across all evaluated candidates.</summary>
+    public static string FormatCategoryRollup(IReadOnlyList<WinRateCategoryImpact>? cats, bool zh)
+    {
+        if (cats == null || cats.Count == 0)
+        {
+            return "";
+        }
+        List<string> items = new List<string>(4);
+        for (int i = 0; i < cats.Count && items.Count < 4; i++)
+        {
+            WinRateCategoryImpact c = cats[i];
+            string label = FormatCategoryGroupLabel(c.Group, zh);
+            string delta = FormatDeltaPercent(c.DeltaPwin, c.DeltaLogit);
+            items.Add($"{label} {delta}");
+        }
+        string prefix = zh ? "维度汇总：" : "By category: ";
+        return prefix + string.Join(" · ", items);
+    }
 
     public static string FormatFactorLabel(
         string kind,
@@ -85,7 +192,8 @@ public static class WinRateExplainRules
         int count,
         int val,
         int maxVal,
-        bool zh)
+        bool zh,
+        string? enchantName = null)
     {
         string k = (kind ?? "").ToLowerInvariant();
         if (k == "hp")
@@ -100,12 +208,45 @@ public static class WinRateExplainRules
         {
             return zh ? $"金币储备 {val}金" : $"Gold {val}g";
         }
+        if (k == "max_energy")
+        {
+            return zh ? $"能量上限 {val}费" : $"Max Energy {val}";
+        }
+        if (k == "block")
+        {
+            return zh ? $"当前护甲 {val}" : $"Block {val}";
+        }
+        if (k == "stars")
+        {
+            return zh ? $"星辉储备 ({val})" : $"Stars ({val})";
+        }
+        if (k == "enemy_intent")
+        {
+            return zh ? $"敌方进攻意图 ({val}伤)" : $"Enemy Attack ({val} dmg)";
+        }
         string name = string.IsNullOrWhiteSpace(resolvedName) ? "?" : resolvedName.Trim();
+        if (k == "ally_hp")
+        {
+            if (val <= 0)
+            {
+                return zh ? $"队友·{name} (已阵亡)" : $"Ally {name} (Down)";
+            }
+            return zh ? $"队友·{name} {val}/{maxVal}" : $"Ally {name} {val}/{maxVal}";
+        }
+        if (k == "enemy_power")
+        {
+            string baseEnemy = zh ? $"敌方·{name}" : $"Enemy {name}";
+            return val != 0 ? $"{baseEnemy} ({val})" : baseEnemy;
+        }
         if (k == "card")
         {
             if (upgraded > 0 && !name.EndsWith("+", StringComparison.Ordinal))
             {
                 name += upgraded == 1 ? "+" : $"+{upgraded}";
+            }
+            if (!string.IsNullOrWhiteSpace(enchantName))
+            {
+                name += $" [{enchantName.Trim()}]";
             }
             if (count > 1)
             {

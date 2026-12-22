@@ -2801,9 +2801,9 @@ class AdvisorEngine:
                         if frame_hash:
                             explain_dict["frame_hash"] = frame_hash
                     elif with_explain:
-                        default_joint_cap = 16 if m.device.type == "cpu" else 24
+                        default_joint_cap = 20 if m.device.type == "cpu" else 30
                         cand_cap = (
-                            max(4, min(int(explain_max_candidates), 32))
+                            max(4, min(int(explain_max_candidates), 31))
                             if int(explain_max_candidates) > 0
                             else default_joint_cap
                         )
@@ -3220,7 +3220,7 @@ class AdvisorEngine:
     ) -> dict[str, Any]:
         """Compute on-demand batched counterfactual win-rate attribution for the current decision frame."""
         top_n = max(1, min(int(max_items), 10))
-        default_cap = 16 if self.device.type == "cpu" else 24
+        default_cap = 20 if self.device.type == "cpu" else 30
         cand_cap = max(4, min(int(max_candidates), default_cap))
         with self.lock:
             m = self.model

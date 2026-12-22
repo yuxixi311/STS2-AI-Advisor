@@ -445,6 +445,8 @@ public static class Labels
     private static Dictionary<string, RelicModel>? _relicById;
     private static Dictionary<string, PotionModel>? _potionById;
     private static Dictionary<string, PowerModel>? _powerById;
+    private static Dictionary<string, OrbModel>? _orbById;
+    private static Dictionary<string, EnchantmentModel>? _enchantById;
 
     private static void EnsureModelIndex()
     {
@@ -456,6 +458,8 @@ public static class Labels
         var relics = new Dictionary<string, RelicModel>(StringComparer.OrdinalIgnoreCase);
         var potions = new Dictionary<string, PotionModel>(StringComparer.OrdinalIgnoreCase);
         var powers = new Dictionary<string, PowerModel>(StringComparer.OrdinalIgnoreCase);
+        var orbs = new Dictionary<string, OrbModel>(StringComparer.OrdinalIgnoreCase);
+        var enchants = new Dictionary<string, EnchantmentModel>(StringComparer.OrdinalIgnoreCase);
         try
         {
             foreach (AbstractModel m in ModelDb.All)
@@ -468,6 +472,8 @@ public static class Labels
                     case RelicModel rm: relics.TryAdd(entry, rm); break;
                     case PotionModel pm: potions.TryAdd(entry, pm); break;
                     case PowerModel pow: powers.TryAdd(entry, pow); break;
+                    case OrbModel orb: orbs.TryAdd(entry, orb); break;
+                    case EnchantmentModel enc: enchants.TryAdd(entry, enc); break;
                 }
             }
         }
@@ -476,11 +482,13 @@ public static class Labels
         _relicById = relics;
         _potionById = potions;
         _powerById = powers;
+        _orbById = orbs;
+        _enchantById = enchants;
     }
 
     /// <summary>
-    /// Resolves a canonical vocab entry (e.g. "FOOTWORK", "SNECKO_EYE", "FAIRY_IN_A_BOTTLE") into the
-    /// game's live localized title using the active run or ModelDb, with a clean humanized fallback.
+    /// Resolves a canonical vocab entry (e.g. "FOOTWORK", "SNECKO_EYE", "FAIRY_IN_A_BOTTLE", "FROST_ORB")
+    /// into the game's live localized title using the active run or ModelDb, with a clean fallback.
     /// </summary>
     public static string ResolveEntityDisplayName(string kind, string canonicalId, RunState? run = null)
     {
@@ -489,9 +497,13 @@ public static class Labels
             return "?";
         }
         string k = (kind ?? "").ToLowerInvariant();
-        if (k is "hp" or "max_hp" or "gold")
+        if (k is "hp" or "max_hp" or "gold" or "max_energy" or "block" or "stars" or "enemy_intent")
         {
             return canonicalId;
+        }
+        if (k == "ally_hp")
+        {
+            return CharacterName(canonicalId);
         }
         try
         {
@@ -520,9 +532,54 @@ public static class Labels
                     }
                     break;
                 case "power":
-                    if (_powerById != null && _powerById.TryGetValue(canonicalId, out PowerModel? pow))
+                case "enemy_power":
+                    if (_powerById != null)
                     {
-                        string title = Text(pow.Title);
+                        PowerModel? pow = null;
+                        if (!_powerById.TryGetValue(canonicalId, out pow)
+                            && canonicalId.EndsWith("_POWER", StringComparison.OrdinalIgnoreCase)
+                            && canonicalId.Length > 6)
+                        {
+                            _powerById.TryGetValue(canonicalId.Substring(0, canonicalId.Length - 6), out pow);
+                        }
+                        if (pow != null)
+                        {
+                            string title = Text(pow.Title);
+                            if (!string.IsNullOrEmpty(title)) return title;
+                        }
+                    }
+                    break;
+                case "orb":
+                    if (_orbById != null)
+                    {
+                        OrbModel? orb = null;
+                        if (!_orbById.TryGetValue(canonicalId, out orb)
+                            && canonicalId.EndsWith("_ORB", StringComparison.OrdinalIgnoreCase)
+                            && canonicalId.Length > 4)
+                        {
+                            _orbById.TryGetValue(canonicalId.Substring(0, canonicalId.Length - 4), out orb);
+                        }
+                        if (orb != null)
+                        {
+                            string title = Text(orb.Title);
+                            if (!string.IsNullOrEmpty(title)) return title;
+                        }
+                    }
+                    string orbFallback = canonicalId.ToUpperInvariant() switch
+                    {
+                        "FROST_ORB" => T("冰霜球", "Frost"),
+                        "LIGHTNING_ORB" => T("闪电球", "Lightning"),
+                        "DARK_ORB" => T("黑暗球", "Dark"),
+                        "PLASMA_ORB" => T("等离子球", "Plasma"),
+                        "GLASS_ORB" => T("玻璃球", "Glass"),
+                        _ => "",
+                    };
+                    if (!string.IsNullOrEmpty(orbFallback)) return orbFallback;
+                    break;
+                case "enchantment":
+                    if (_enchantById != null && _enchantById.TryGetValue(canonicalId, out EnchantmentModel? enc))
+                    {
+                        string title = Text(enc.Title);
                         if (!string.IsNullOrEmpty(title)) return title;
                     }
                     break;

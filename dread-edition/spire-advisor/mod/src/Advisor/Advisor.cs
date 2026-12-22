@@ -2622,8 +2622,10 @@ public sealed class AdvisorLoop : IDisposable
 
         List<WinRateFactor> positives = ParseExplainFactors(reply["positives"] as JsonArray, run, zh);
         List<WinRateFactor> negatives = ParseExplainFactors(reply["negatives"] as JsonArray, run, zh);
+        WinRateExplainContext? ctx = ParseExplainContext(reply["context"] as JsonObject);
+        List<WinRateCategoryImpact> catImpacts = ParseCategoryImpacts(reply["category_impacts"] as JsonArray);
 
-        var data = new WinRateExplainData(reqHash, pwin, floorsPred, hpPred, evaluated, explainMs, cached, positives, negatives);
+        var data = new WinRateExplainData(reqHash, pwin, floorsPred, hpPred, evaluated, explainMs, cached, positives, negatives, ctx, catImpacts);
         if (reqHash != 0UL)
         {
             if (_explainCache.Count >= 12)
@@ -2639,6 +2641,43 @@ public sealed class AdvisorLoop : IDisposable
             Rect2 rect = ResolveExplainAnchorRect(_explainAnchor, out bool alignRight);
             _winExplain.ShowData(rect, alignRight, data, _explainPinned);
         }
+    }
+
+    private static WinRateExplainContext? ParseExplainContext(JsonObject? obj)
+    {
+        if (obj == null) return null;
+        int IntField(string key, int def = 0) => obj[key] is JsonValue v && v.TryGetValue(out int x) ? x : def;
+        bool BoolField(string key) => obj[key] is JsonValue v && v.TryGetValue(out bool b) && b;
+        return new WinRateExplainContext(
+            Act: IntField("act", 1),
+            Floor: IntField("floor", 0),
+            Ascension: IntField("ascension", 0),
+            IsDread: BoolField("is_dread"),
+            InCombat: BoolField("in_combat"),
+            DeckCount: IntField("deck_count", 0),
+            UpgradeCount: IntField("upgrade_count", 0),
+            CurseCount: IntField("curse_count", 0),
+            RelicCount: IntField("relic_count", 0),
+            PotionCount: IntField("potion_count", 0),
+            IncomingDmg: IntField("incoming_dmg", 0),
+            Seats: IntField("n_seats", 1));
+    }
+
+    private static List<WinRateCategoryImpact> ParseCategoryImpacts(JsonArray? arr)
+    {
+        List<WinRateCategoryImpact> list = new List<WinRateCategoryImpact>(5);
+        if (arr == null) return list;
+        for (int i = 0; i < arr.Count && list.Count < 5; i++)
+        {
+            if (arr[i] is not JsonObject obj) continue;
+            string grp = (string?)obj["group"] ?? "";
+            if (string.IsNullOrEmpty(grp)) continue;
+            double dPwin = Num(obj["delta_pwin"]) ?? 0.0;
+            double dLogit = Num(obj["delta_logit"]) ?? 0.0;
+            int cnt = obj["count"] is JsonValue cv && cv.TryGetValue(out int ci) ? ci : 1;
+            list.Add(new WinRateCategoryImpact(grp, dPwin, dLogit, cnt));
+        }
+        return list;
     }
 
     private static List<WinRateFactor> ParseExplainFactors(JsonArray? arr, RunState? run, bool zh)
@@ -2659,9 +2698,13 @@ public sealed class AdvisorLoop : IDisposable
             int upgraded = obj["upgraded"] is JsonValue upgV && upgV.TryGetValue(out int upgI) ? upgI : 0;
             int val = obj["val"] is JsonValue valV && valV.TryGetValue(out int valI) ? valI : 0;
             int maxVal = obj["max_val"] is JsonValue mvV && mvV.TryGetValue(out int mvI) ? mvI : 0;
+            string enchantId = (string?)obj["enchant_id"] ?? "";
+            string? enchantName = !string.IsNullOrEmpty(enchantId)
+                ? Labels.ResolveEntityDisplayName("enchantment", enchantId, run)
+                : null;
 
             string rawName = Labels.ResolveEntityDisplayName(kind, id, run);
-            string displayName = WinRateExplainRules.FormatFactorLabel(kind, rawName, upgraded, count, val, maxVal, zh);
+            string displayName = WinRateExplainRules.FormatFactorLabel(kind, rawName, upgraded, count, val, maxVal, zh, enchantName);
             list.Add(new WinRateFactor(kind, id, displayName, dPwin, dLogit, count, upgraded, val, maxVal));
         }
         return list;

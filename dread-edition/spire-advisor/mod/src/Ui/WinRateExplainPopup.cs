@@ -23,6 +23,7 @@ public sealed class WinRateExplainPopup : IDisposable
     private readonly Label _titleLbl;
     private readonly Label _pwinLbl;
     private readonly Button _closeBtn;
+    private readonly Label _contextLbl;
     private readonly Label _statusLbl;
 
     private readonly VBoxContainer _posSection;
@@ -35,6 +36,8 @@ public sealed class WinRateExplainPopup : IDisposable
     private readonly Label _negHeader;
     private readonly FactorRowNodes[] _negRows = new FactorRowNodes[MaxFactorsPerSide];
 
+    private readonly HSeparator _rollupSep;
+    private readonly Label _rollupLbl;
     private readonly Label _footerLbl;
     private readonly float _scale;
 
@@ -132,6 +135,10 @@ public sealed class WinRateExplainPopup : IDisposable
         HSeparator topSep = MakeSep(new Color(accent, 0.32f));
         root.AddChild(topSep);
 
+        _contextLbl = MakeLabel(root, "", 12, new Color(0.84f, 0.87f, 0.92f, 0.92f));
+        _contextLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _contextLbl.Visible = false;
+
         _statusLbl = MakeLabel(root, "", 13, Hud.Muted);
         _statusLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _statusLbl.Visible = false;
@@ -160,6 +167,14 @@ public sealed class WinRateExplainPopup : IDisposable
             _negRows[i] = MakeFactorRow(_negSection, isPositive: false);
         }
 
+        _rollupSep = MakeSep(new Color(1f, 1f, 1f, 0.10f));
+        _rollupSep.Visible = false;
+        root.AddChild(_rollupSep);
+
+        _rollupLbl = MakeLabel(root, "", 12, new Color(0.86f, 0.90f, 0.95f, 0.92f));
+        _rollupLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _rollupLbl.Visible = false;
+
         _footerLbl = MakeLabel(root, "", 11, Hud.Muted);
         _footerLbl.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _footerLbl.Visible = false;
@@ -174,14 +189,17 @@ public sealed class WinRateExplainPopup : IDisposable
         _pinned = pinned;
         _lastData = null;
         SetHeader(pwin, zh);
+        _contextLbl.Visible = false;
         _statusLbl.Text = zh
-            ? "⏳ 正在反事实测算卡组 / 遗物 / 状态对胜率的影响…"
-            : "⏳ Computing counterfactual deck / relic / state impact…";
+            ? "⏳ 正在反事实测算卡组 / 遗物 / 敌我状态对胜率的影响…"
+            : "⏳ Computing counterfactual deck / relic / combat impact…";
         _statusLbl.AddThemeColorOverride("font_color", Hud.Cream);
         _statusLbl.Visible = true;
         _posSection.Visible = false;
         _midSep.Visible = false;
         _negSection.Visible = false;
+        _rollupSep.Visible = false;
+        _rollupLbl.Visible = false;
         _footerLbl.Text = FormatCloseHint(pinned, zh);
         _footerLbl.Visible = true;
         _layer.Visible = true;
@@ -197,12 +215,15 @@ public sealed class WinRateExplainPopup : IDisposable
         _pinned = pinned;
         _lastData = null;
         SetHeader(pwin, zh);
+        _contextLbl.Visible = false;
         _statusLbl.Text = message;
         _statusLbl.AddThemeColorOverride("font_color", Hud.Muted);
         _statusLbl.Visible = true;
         _posSection.Visible = false;
         _midSep.Visible = false;
         _negSection.Visible = false;
+        _rollupSep.Visible = false;
+        _rollupLbl.Visible = false;
         _footerLbl.Text = FormatCloseHint(pinned, zh);
         _footerLbl.Visible = true;
         _layer.Visible = true;
@@ -218,6 +239,17 @@ public sealed class WinRateExplainPopup : IDisposable
         _pinned = pinned;
         _lastData = data;
         SetHeader(data.Pwin, zh);
+
+        string ctxSummary = WinRateExplainRules.FormatContextSummary(data.Context, data.FloorsPred, data.HpPred, zh);
+        if (!string.IsNullOrEmpty(ctxSummary))
+        {
+            _contextLbl.Text = ctxSummary;
+            _contextLbl.Visible = true;
+        }
+        else
+        {
+            _contextLbl.Visible = false;
+        }
 
         int posCount = Math.Min(data.Positives.Count, MaxFactorsPerSide);
         int negCount = Math.Min(data.Negatives.Count, MaxFactorsPerSide);
@@ -273,6 +305,19 @@ public sealed class WinRateExplainPopup : IDisposable
                     _negRows[i].Root.Visible = false;
                 }
             }
+        }
+
+        string rollup = WinRateExplainRules.FormatCategoryRollup(data.CategoryImpacts, zh);
+        if (!string.IsNullOrEmpty(rollup))
+        {
+            _rollupLbl.Text = rollup;
+            _rollupSep.Visible = true;
+            _rollupLbl.Visible = true;
+        }
+        else
+        {
+            _rollupSep.Visible = false;
+            _rollupLbl.Visible = false;
         }
 
         string timing = data.Cached
@@ -370,10 +415,23 @@ public sealed class WinRateExplainPopup : IDisposable
         }
     }
 
+    private static Color TagColorForKind(string kind) => (kind ?? "").ToLowerInvariant() switch
+    {
+        "relic" => new Color(0.97f, 0.80f, 0.36f),          // Gold
+        "card" => new Color(0.54f, 0.82f, 0.99f),           // Sky blue
+        "potion" => new Color(0.38f, 0.90f, 0.78f),         // Teal
+        "power" => new Color(0.80f, 0.66f, 0.99f),          // Violet
+        "enemy_power" or "enemy_intent" => new Color(0.99f, 0.56f, 0.44f), // Coral-red
+        "orb" or "stars" => new Color(0.42f, 0.92f, 0.98f), // Cyan
+        "ally_hp" => new Color(0.99f, 0.76f, 0.42f),        // Amber
+        _ => new Color(0.92f, 0.90f, 0.80f),                // Warm cream (State)
+    };
+
     private void FillRow(FactorRowNodes r, WinRateFactor f, double maxAbsLogit, bool zh)
     {
         r.Root.Visible = true;
         r.Tag.Text = "[" + WinRateExplainRules.FormatKindTag(f.Kind, zh) + "]";
+        r.Tag.AddThemeColorOverride("font_color", TagColorForKind(f.Kind));
         r.Name.Text = f.DisplayName;
         r.Name.TooltipText = f.DisplayName;
         float ratio = WinRateExplainRules.ComputeBarRatio(Math.Abs(f.DeltaLogit), maxAbsLogit);
@@ -388,7 +446,7 @@ public sealed class WinRateExplainPopup : IDisposable
         if (vp.X <= 0 || vp.Y <= 0) vp = new Vector2(1920f, 1080f);
         _lastViewportSize = vp;
 
-        float targetW = MathF.Min(376f * _scale, MathF.Max(280f, vp.X - 24f));
+        float targetW = MathF.Min(416f * _scale, MathF.Max(300f, vp.X - 24f));
         _panel.CustomMinimumSize = new Vector2(targetW, 0f);
         _panel.ResetSize();
         Vector2 sz = _panel.GetCombinedMinimumSize();

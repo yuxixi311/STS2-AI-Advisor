@@ -435,6 +435,37 @@ internal static class ConvenienceTests
             && UiHygieneRules.ComputeNextScanIntervalMs(50, 10, inActiveRun: true, autoPlayEnabled: false, transitioning: false) == 50
             && UiHygieneRules.ComputeNextScanIntervalMs(50, 10, inActiveRun: false, autoPlayEnabled: false, transitioning: false) == 150,
             "UiHygieneRules.ComputeNextScanIntervalMs uses 20ms transition fast-scan, 50ms active, 150ms idle menu");
+        Assert(WinRateExplainRules.FormatKindTag("enemy_intent", zh: true) == "敌方"
+            && WinRateExplainRules.FormatKindTag("enemy_power", zh: true) == "敌方"
+            && WinRateExplainRules.FormatKindTag("orb", zh: true) == "充能"
+            && WinRateExplainRules.FormatKindTag("stars", zh: true) == "星辉"
+            && WinRateExplainRules.FormatKindTag("ally_hp", zh: true) == "队友"
+            && WinRateExplainRules.FormatKindTag("max_energy", zh: true) == "局势"
+            && WinRateExplainRules.FormatKindTag("block", zh: true) == "局势",
+            "WinRateExplainRules.FormatKindTag covers all 12 enriched attribution kinds");
+        Assert(WinRateExplainRules.FormatFactorLabel("enemy_intent", "ENEMY_INTENT", 0, 1, 36, 0, zh: true) == "敌方进攻意图 (36伤)"
+            && WinRateExplainRules.FormatFactorLabel("enemy_power", "中毒", 0, 1, 18, 0, zh: true) == "敌方·中毒 (18)"
+            && WinRateExplainRules.FormatFactorLabel("orb", "冰霜球", 0, 3, 0, 0, zh: true) == "冰霜球 ×3"
+            && WinRateExplainRules.FormatFactorLabel("max_energy", "MAX_ENERGY", 0, 1, 4, 0, zh: true) == "能量上限 4费"
+            && WinRateExplainRules.FormatFactorLabel("block", "BLOCK", 0, 1, 24, 0, zh: true) == "当前护甲 24"
+            && WinRateExplainRules.FormatFactorLabel("stars", "STARS", 0, 1, 5, 0, zh: true) == "星辉储备 (5)"
+            && WinRateExplainRules.FormatFactorLabel("ally_hp", "静默猎手", 0, 1, 14, 70, zh: true) == "队友·静默猎手 14/70"
+            && WinRateExplainRules.FormatFactorLabel("ally_hp", "铁甲战士", 0, 1, 0, 80, zh: true) == "队友·铁甲战士 (已阵亡)"
+            && WinRateExplainRules.FormatFactorLabel("card", "打击", 1, 2, 0, 0, zh: true, enchantName: "锐利") == "打击+ [锐利] ×2",
+            "WinRateExplainRules.FormatFactorLabel formats enemy, orb, energy, block, stars, ally, and enchanted card labels");
+        var richCtx = new WinRateExplainContext(Act: 2, Floor: 23, Ascension: 10, IsDread: true, InCombat: true,
+            DeckCount: 26, UpgradeCount: 8, CurseCount: 1, RelicCount: 9, PotionCount: 2, IncomingDmg: 24, Seats: 2);
+        string ctxLine = WinRateExplainRules.FormatContextSummary(richCtx, floorsPred: 49.2, hpPred: 0.84, zh: true);
+        Assert(ctxLine.Contains("恐惧A10") && ctxLine.Contains("第2幕 23F") && ctxLine.Contains("牌26(升8)/咒1")
+            && ctxLine.Contains("遗9 药2") && ctxLine.Contains("来伤24") && ctxLine.Contains("战后预期血 84%"),
+            "WinRateExplainRules.FormatContextSummary renders compact run snapshot and combat predictions");
+        string rollupLine = WinRateExplainRules.FormatCategoryRollup(new[]
+        {
+            new WinRateCategoryImpact("relic", 0.114, 0.8, 4),
+            new WinRateCategoryImpact("enemy", -0.065, -0.5, 2),
+        }, zh: true);
+        Assert(rollupLine == "维度汇总：遗物 +11.4% · 敌方 -6.5%",
+            "WinRateExplainRules.FormatCategoryRollup formats net category contributions cleanly");
 
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
