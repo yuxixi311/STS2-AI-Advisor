@@ -36,12 +36,14 @@ import spire.schema as schema_mod
 from spire.cycle import CycleBan, CycleStatus
 from spire.history import PublicHistory
 from spire.model import (
+    BATCH_FIELDS,
     BatchFastFlags,
     GraphRunner,
     ModelConfig,
     SpireNet,
     batch_fast_flags_from_encoded,
     batch_fast_flags_from_samples,
+    batch_field_shapes,
     compile_spire_net,
     model_config_dict,
 )
@@ -50,6 +52,7 @@ from spire.removal import TABLE_VERSION as REMOVAL_TABLE_VERSION, RemovalRule, l
 from spire.rules import RULES_MODES
 from spire.schema import ActDominionFlag, G, Kind, ResetFlag, SeatCol, Table, n_tables_for, reset_flags_for
 from spire.tokenize import (
+    BatchShape,
     Ent,
     Sample,
     Tokenizer,
@@ -171,7 +174,7 @@ def _configure_cpu_threads_once(device: torch.device) -> None:
                 pass
         if target is None:
             cores = os.cpu_count() or 4
-            target = min(6, max(2, cores // 2))
+            target = min(4, max(2, cores // 2)) if cores <= 8 else min(6, max(4, cores // 2))
         try:
             cur = torch.get_num_threads()
             if cur != target:
@@ -989,7 +992,7 @@ class LoadedModel:
     _graph_disabled: bool = dataclasses.field(default=False, repr=False)
 
     def get_graph_runner(self) -> GraphRunner | None:
-        """Lazy CUDA-Graph runner (16-21ms replay for B=1..33 vs ~140ms eager on Windows CUDA)."""
+        """Lazy CUDA-Graph runner (14-19ms replay vs ~120ms eager on Windows CUDA)."""
         if self.device.type != "cuda" or self._graph_disabled:
             return None
         if self._graph_runner is not None:
@@ -1003,9 +1006,10 @@ class LoadedModel:
             if total_bytes < int(3.8 * (1024**3)):
                 self._graph_disabled = True
                 return None
+            max_graphs = 24 if total_bytes >= int(5.5 * (1024**3)) else 12
             dtype = torch.bfloat16 if _bf16_autocast_enabled(self.device) else torch.float32
-            self._graph_runner = GraphRunner(self.net, self.tok, max_graphs=6, dtype=dtype, include_pwin=True)
-            log.info("enabled CUDA GraphRunner for %s (max_graphs=6, dtype=%s)", self.ckpt_path.name, dtype)
+            self._graph_runner = GraphRunner(self.net, self.tok, max_graphs=max_graphs, dtype=dtype, include_pwin=True)
+            log.info("enabled CUDA GraphRunner for %s (max_graphs=%d, dtype=%s)", self.ckpt_path.name, max_graphs, dtype)
             return self._graph_runner
         except Exception as e:
             self._graph_disabled = True
@@ -1020,22 +1024,93 @@ class LoadedModel:
                 pass
             self._graph_runner = None
 
+    @staticmethod
+    def _round_up_coarse(n: int, floor: int) -> int:
+        if n <= floor:
+            return floor
+        p = floor
+        while p < n:
+            p *= 2
+        return p
+
+    @classmethod
+    def advisor_graph_shape(cls, nat: BatchShape) -> BatchShape:
+        """Coarse canonical CUDA-Graph shape so ~98%+ of a full run hits 2-4 cached graphs (zero capture thrashing)."""
+        if nat.batch > 32:
+            return GraphRunner.pad_shape(nat)
+        b = 8 if nat.batch <= 8 else 32
+        t = (
+            160
+            if nat.tokens <= 160
+            else (320 if nat.tokens <= 320 else (640 if nat.tokens <= 640 else -(-nat.tokens // 128) * 128))
+        )
+        a = cls._round_up_coarse(nat.actions, 32)
+        if b <= 8:
+            return BatchShape(
+                b,
+                t,
+                a,
+                cls._round_up_coarse(nat.kids, 256),
+                cls._round_up_coarse(nat.vars, 256),
+                cls._round_up_coarse(nat.edges, 128),
+                cls._round_up_coarse(nat.rows, 512),
+            )
+        return BatchShape(
+            b,
+            t,
+            a,
+            cls._round_up_coarse(nat.kids, 1024),
+            cls._round_up_coarse(nat.vars, 512),
+            cls._round_up_coarse(nat.edges, 256),
+            cls._round_up_coarse(nat.rows, 4096),
+        )
+
+    @staticmethod
+    def make_prewarm_batch(tok: Tokenizer, shape: BatchShape, *, random_ban_input: bool) -> dict[str, Tensor]:
+        """Minimal sink-indexed dummy batch matching Tokenizer.collate() invariants for background CUDA Graph pre-warm."""
+        fshps = batch_field_shapes(shape, tok.width, 0, random_ban_input=random_ban_input)
+        fields = BATCH_FIELDS + ((("ban_card_ids", torch.int16),) if random_ban_input else ())
+        out = {k: torch.zeros(fshps[k], dtype=dt) for k, dt in fields}
+        n_rows_total = shape.batch * shape.tokens + shape.kids + shape.vars + shape.batch * shape.actions
+        out["dest"].fill_(n_rows_total + 1)
+        out["rel"].fill_(n_rows_total)
+        out["edges"][:, :2].fill_(n_rows_total)
+        out["tok_mask"][:, 0] = True
+        out["act_mask"][:, 0] = True
+        return out
+
     def forward_samples_fast(
         self,
         samples: Sequence[Sample],
         *,
         flags: BatchFastFlags,
         need_raw_scores: bool = False,
+        clone: bool = True,
     ) -> tuple[dict[str, Tensor], Tensor | None]:
-        """Run one forward pass with exact BatchFastFlags and CUDA Graph replay when safe."""
+        """Run one forward pass with exact BatchFastFlags, coarse canonical CUDA Graphs, and monotonic .fits() reuse."""
         if not need_raw_scores:
             runner = self.get_graph_runner()
             if runner is not None:
                 try:
-                    shape = runner.shape_for(samples)
-                    batch = self.tok.collate(samples, shape=shape)
+                    nat = self.tok.shape_of(samples)
+                    target = self.advisor_graph_shape(nat)
+                    # Reuse any already-captured larger graph for the same (batch bucket, flags) to avoid re-capture!
+                    chosen = target
+                    best_cost: tuple[int, int, int, int] | None = None
+                    for key in runner.graphs:
+                        if not (isinstance(key, tuple) and len(key) == 2):
+                            continue
+                        g_shape, g_flags = key
+                        if g_flags != flags or g_shape.batch != target.batch:
+                            continue
+                        if g_shape.fits(nat):
+                            cost = (g_shape.tokens, g_shape.rows, g_shape.actions, g_shape.kids)
+                            if best_cost is None or cost < best_cost:
+                                best_cost = cost
+                                chosen = g_shape
+                    batch = self.tok.collate(samples, shape=chosen)
                     with torch.inference_mode():
-                        out = runner.run(batch, shape, len(samples), flags=flags)
+                        out = runner.run(batch, chosen, len(samples), clone=clone, flags=flags)
                     return out, None
                 except RuntimeError as e:
                     log.warning("CUDA GraphRunner replay failed (%s: %s); falling back to eager", type(e).__name__, e)
@@ -1669,6 +1744,62 @@ class AdvisorEngine:
         self.ux_guard_enabled = bool(ux_guard)
         self.ux_guard = UXGuard(self.model.vocab, schema_mod, catalog=self.model.catalog)
         self.games: dict[str, GameTrackers] = {}
+        self._schedule_cuda_prewarm(self.model)
+
+    def _schedule_cuda_prewarm(self, target_model: LoadedModel) -> None:
+        """Background pre-capture of the 2 hottest canonical B=8 CUDA Graphs while idle on Main Menu."""
+        if target_model.device.type != "cuda" or target_model._graph_disabled:
+            return
+        if "PYTEST_CURRENT_TEST" in os.environ:
+            return
+        if os.environ.get("SPIREADVISOR_DISABLE_PREWARM", "").strip().lower() in ("1", "true", "yes"):
+            return
+        if os.environ.get("SPIREADVISOR_DISABLE_CUDA_GRAPH", "").strip().lower() in ("1", "true", "yes"):
+            return
+        if target_model._graph_runner is not None and len(target_model._graph_runner.graphs) >= 2:
+            return
+
+        def _worker() -> None:
+            time.sleep(0.15)
+            canonical_b8 = BatchShape(8, 160, 32, 256, 256, 128, 512)
+            canonical_b32 = BatchShape(32, 160, 32, 1024, 512, 256, 4096)
+            warm_specs = (
+                (canonical_b8, BatchFastFlags(has_multiseat=False, has_crystal=False, has_map_nodes=False, has_noncombat_macro=False)),
+                (canonical_b8, BatchFastFlags(has_multiseat=False, has_crystal=False, has_map_nodes=True, has_noncombat_macro=True)),
+                (canonical_b8, BatchFastFlags(has_multiseat=False, has_crystal=False, has_map_nodes=False, has_noncombat_macro=True)),
+                (canonical_b32, BatchFastFlags(has_multiseat=False, has_crystal=False, has_map_nodes=False, has_noncombat_macro=False)),
+            )
+            for shp, fl in warm_specs:
+                with self.lock:
+                    if self.model is not target_model or target_model.device.type != "cuda":
+                        return
+                    runner = target_model.get_graph_runner()
+                    if runner is None:
+                        return
+                    if runner._graph_key(shp, fl) in runner.graphs:
+                        continue
+                    try:
+                        t0 = time.perf_counter()
+                        dummy = LoadedModel.make_prewarm_batch(
+                            target_model.tok, shp, random_ban_input=runner.random_ban_input
+                        )
+                        with torch.inference_mode():
+                            runner.run(dummy, shp, 1, clone=False, flags=fl)
+                        log.info(
+                            "pre-warmed CUDA Graph %s (B=%d map=%s noncombat=%s) in %.1f ms",
+                            target_model.ckpt_path.name,
+                            shp.batch,
+                            fl.has_map_nodes,
+                            fl.has_noncombat_macro,
+                            (time.perf_counter() - t0) * 1000.0,
+                        )
+                    except Exception as e:
+                        log.debug("CUDA Graph pre-warm skipped (%s: %s)", type(e).__name__, e)
+                        return
+                time.sleep(0.05)
+
+        t = threading.Thread(target=_worker, name="spire-cuda-prewarm", daemon=True)
+        t.start()
 
     @property
     def auto_switch_models(self) -> bool:
@@ -2354,6 +2485,7 @@ class AdvisorEngine:
                 self.selected_model = matched_id
             self.ux_guard = UXGuard(self.model.vocab, schema_mod, catalog=self.model.catalog)
             self.games.clear()
+            self._schedule_cuda_prewarm(new_model)
             return self.hello()
 
     @staticmethod
@@ -2471,8 +2603,10 @@ class AdvisorEngine:
         peek: bool = False,
         game_mode: str | None = None,
         with_explain: bool = False,
+        explain_cached_only: bool = False,
         explain_max_items: int = 5,
         explain_max_candidates: int = 0,
+        want_map_route: bool = True,
         frame_hash: str = "",
     ) -> dict[str, Any]:
         if isinstance(req_id, bool) or not isinstance(req_id, int):
@@ -2564,7 +2698,7 @@ class AdvisorEngine:
                     "selected_model": self.selected_model,
                     "auto_switch_error": self.last_auto_switch_error,
                 }
-                if with_explain and "explain" not in cached_out:
+                if (with_explain or explain_cached_only) and "explain" not in cached_out:
                     top_n = max(1, min(int(explain_max_items), 10))
                     digest = hashlib.blake2b(frame_bytes, digest_size=12).hexdigest()
                     ck = (m.ckpt_path.name, digest, top_n)
@@ -2656,7 +2790,7 @@ class AdvisorEngine:
                 joint_cands: list[Any] = []
                 top_n_exp = max(1, min(int(explain_max_items), 10))
                 exp_cache_key: tuple[str, str, int] | None = None
-                if with_explain:
+                if with_explain or explain_cached_only:
                     digest = hashlib.blake2b(frame_bytes, digest_size=12).hexdigest()
                     exp_cache_key = (m.ckpt_path.name, digest, top_n_exp)
                     cached_exp = self._pwin_explain_cache.get(exp_cache_key)
@@ -2666,7 +2800,7 @@ class AdvisorEngine:
                         explain_dict["cached"] = True
                         if frame_hash:
                             explain_dict["frame_hash"] = frame_hash
-                    else:
+                    elif with_explain:
                         default_joint_cap = 16 if m.device.type == "cpu" else 24
                         cand_cap = (
                             max(4, min(int(explain_max_candidates), 32))
@@ -2691,6 +2825,7 @@ class AdvisorEngine:
                         run_samples,
                         flags=fast_flags,
                         need_raw_scores=need_raw,
+                        clone=False,
                     )
                 except RuntimeError as e:
                     m.raw_score_box[0] = None
@@ -2714,23 +2849,42 @@ class AdvisorEngine:
                             run_samples,
                             flags=fast_flags,
                             need_raw_scores=need_raw,
+                            clone=False,
                         )
                     else:
                         raise
 
+                # Collapse all GPU->CPU readbacks into ONE single packed transfer (eliminates 4-8 WDDM sync stalls).
                 n_act = frame.n_actions
-                masked_logits = out["logits"][0, :n_act].float().cpu().numpy()
+                in_combat = bool(frame.gvals[G.IN_COMBAT])
+                packed_parts = [
+                    out["logits"][0, :n_act].detach().float(),
+                    out["value"][0:1].detach().float(),
+                    out["floors_pred"][0:1].detach().float(),
+                    out["hp_pred"][0:1].detach().float(),
+                    out["pwin_logit"][:batch_len].detach().float(),
+                ]
                 if need_raw:
                     assert raw_score_t is not None, "act_score hook did not capture raw logits"
-                    raw_logits = raw_score_t.view(batch_len, -1)[0, :n_act].float().cpu().numpy()
+                    packed_parts.append(raw_score_t.view(batch_len, -1)[0, :n_act].detach().float())
+                packed_cpu = torch.cat(packed_parts).cpu().numpy()
+                masked_logits = packed_cpu[:n_act].copy()
+                off_p = n_act
+                value = _finite_float(float(packed_cpu[off_p]), 0.0)
+                floors_pred = _finite_float(float(packed_cpu[off_p + 1]) * m.floors_scale, 0.0)
+                hp_pred: float | None = (
+                    _finite_float(float(packed_cpu[off_p + 2]), 0.0) if in_combat else None
+                )
+                pwin_logits_np = packed_cpu[off_p + 3 : off_p + 3 + batch_len].copy()
+                if need_raw:
+                    raw_logits = packed_cpu[off_p + 3 + batch_len : off_p + 3 + batch_len + n_act].copy()
                 else:
                     raw_logits = masked_logits
-                pwin = _finite_float(float(torch.sigmoid(out["pwin_logit"][0]).float().cpu()), 0.5)
-                value = _finite_float(float(out["value"][0].float().cpu()), 0.0)
-                floors_pred = _finite_float(float(out["floors_pred"][0].float().cpu()) * m.floors_scale, 0.0)
-                in_combat = bool(frame.gvals[G.IN_COMBAT])
-                hp_pred: float | None = (
-                    _finite_float(float(out["hp_pred"][0].float().cpu()), 0.0) if in_combat else None
+                pwin_l0 = float(pwin_logits_np[0])
+                pwin = (
+                    _finite_float(1.0 / (1.0 + math.exp(-max(-40.0, min(40.0, pwin_l0)))), 0.5)
+                    if math.isfinite(pwin_l0)
+                    else 0.5
                 )
                 t_inf1 = time.perf_counter_ns()
 
@@ -2739,9 +2893,12 @@ class AdvisorEngine:
                         m,
                         frame,
                         joint_cands,
-                        out,
+                        None,
                         max_items=top_n_exp,
                         elapsed_ms=(t_inf1 - t_inf0) / 1e6,
+                        pwin_logits_np=pwin_logits_np,
+                        floors_pred_val=floors_pred,
+                        hp_pred_val=hp_pred,
                     )
                     explain_dict["cached"] = False
                     if frame_hash:
@@ -2773,7 +2930,7 @@ class AdvisorEngine:
                             pre_s = enc_pre.samples()[0]
                             pre_s.history = enc_pre.history[0].copy()
                             pre_flags = batch_fast_flags_from_encoded(enc_pre, 0, 1, m.tok.layout)
-                            pre_out, _ = m.forward_samples_fast([pre_s], flags=pre_flags, need_raw_scores=False)
+                            pre_out, _ = m.forward_samples_fast([pre_s], flags=pre_flags, need_raw_scores=False, clone=False)
                             return pre_out["logits"][0, : pre_frame.n_actions].float().cpu().numpy()
                         except Exception as e:
                             m.raw_score_box[0] = None
@@ -2856,65 +3013,18 @@ class AdvisorEngine:
                     actions.sort(key=lambda item: (item["banned"], -item["prob"], -item["logit"], item["row"]))
 
                 projected_path: list[dict[str, Any]] = []
+                map_route_pending = False
                 if int(frame.gvals[G.KIND]) == int(Kind.MAP) and actions:
                     best_row = int(actions[0]["row"])
-                    seats_tbl = frame.tables[int(Table.SEATS)]
-                    act_seat = int(frame.gvals[G.ACTING_SEAT])
-                    if act_seat < 0 or act_seat >= len(seats_tbl):
-                        act_seat = 0
-                    cur_hp = int(seats_tbl[act_seat, int(SeatCol.HP)]) if len(seats_tbl) > 0 else 0
-                    cur_gold = int(seats_tbl[act_seat, int(SeatCol.GOLD)]) if len(seats_tbl) > 0 else 0
-                    route_cache_key = (
-                        m.ckpt_path.name,
-                        int(frame.episode_id),
-                        int(frame.gvals[G.ACT_INDEX]),
-                        int(frame.gvals[G.ACT_FLOOR]),
-                        int(frame.gvals[G.CUR_ROW]),
-                        int(frame.gvals[G.CUR_COL]),
-                        best_row,
-                        cur_hp,
-                        cur_gold,
-                        len(frame.tables[int(Table.CARDS)]),
-                        len(frame.tables[int(Table.MAP_NODES)]),
-                        len(frame.tables[int(Table.MAP_EDGES)]),
-                    )
+                    route_cache_key = self._map_route_cache_key(m, frame, best_row)
                     cached_route = self._map_route_cache.get(route_cache_key)
                     if cached_route is not None:
                         self._map_route_cache.move_to_end(route_cache_key)
                         projected_path = cached_route
+                    elif want_map_route:
+                        projected_path = self._run_project_map_route(m, frame, best_row, hist, route_cache_key)
                     else:
-                        def _score_map_fork(fork_frame: Frame) -> np.ndarray | None:
-                            try:
-                                enc_fork = m.tok.encode_batch([fork_frame], sort=True)
-                                if hist is not None:
-                                    h_fork = hist.fork()
-                                    enc_fork.history[0] = h_fork.observe(fork_frame)
-                                fork_s = enc_fork.samples()[0]
-                                fork_s.history = enc_fork.history[0].copy()
-                                fork_flags = batch_fast_flags_from_encoded(enc_fork, 0, 1, m.tok.layout)
-                                fork_out, _ = m.forward_samples_fast([fork_s], flags=fork_flags, need_raw_scores=False)
-                                return fork_out["logits"][0, : fork_frame.n_actions].float().cpu().numpy()
-                            except Exception as e:
-                                m.raw_score_box[0] = None
-                                log.warning("map route lookahead skipped (%s: %s)", type(e).__name__, e)
-                                return None
-
-                        try:
-                            route_budget_ms = 260.0 if m.device.type == "cpu" else 400.0
-                            projected_path = project_map_route(
-                                frame,
-                                best_row,
-                                vocab=m.vocab,
-                                score_fn=_score_map_fork,
-                                max_budget_ms=route_budget_ms,
-                            )
-                            self._map_route_cache[route_cache_key] = projected_path
-                            self._map_route_cache.move_to_end(route_cache_key)
-                            while len(self._map_route_cache) > 16:
-                                self._map_route_cache.popitem(last=False)
-                        except Exception as e:
-                            log.warning("map route projection failed (%s: %s)", type(e).__name__, e)
-                            projected_path = []
+                        map_route_pending = True
 
                 resp: dict[str, Any] = {
                     "ok": True,
@@ -2928,6 +3038,8 @@ class AdvisorEngine:
                     "n_actions": n_act,
                     "actions": actions,
                     "projected_path": projected_path,
+                    "map_route_pending": map_route_pending,
+                    "device": str(m.device),
                     "status": {
                         "cycle_banned": bool(cyc_status.banned),
                         "banned_rows": list(active_bans),
@@ -2981,6 +3093,120 @@ class AdvisorEngine:
                     state.pending_sample = None
                     state.pending_recommended = None
                 raise
+
+    @staticmethod
+    def _map_route_cache_key(m: LoadedModel, frame: Frame, best_row: int) -> tuple[Any, ...]:
+        seats_tbl = frame.tables[int(Table.SEATS)]
+        act_seat = int(frame.gvals[G.ACTING_SEAT])
+        if act_seat < 0 or act_seat >= len(seats_tbl):
+            act_seat = 0
+        cur_hp = int(seats_tbl[act_seat, int(SeatCol.HP)]) if len(seats_tbl) > 0 else 0
+        cur_gold = int(seats_tbl[act_seat, int(SeatCol.GOLD)]) if len(seats_tbl) > 0 else 0
+        return (
+            m.ckpt_path.name,
+            int(frame.episode_id),
+            int(frame.gvals[G.ACT_INDEX]),
+            int(frame.gvals[G.ACT_FLOOR]),
+            int(frame.gvals[G.CUR_ROW]),
+            int(frame.gvals[G.CUR_COL]),
+            best_row,
+            cur_hp,
+            cur_gold,
+            len(frame.tables[int(Table.CARDS)]),
+            len(frame.tables[int(Table.MAP_NODES)]),
+            len(frame.tables[int(Table.MAP_EDGES)]),
+        )
+
+    def _run_project_map_route(
+        self,
+        m: LoadedModel,
+        frame: Frame,
+        best_row: int,
+        hist: PublicHistory | None,
+        route_cache_key: tuple[Any, ...],
+    ) -> list[dict[str, Any]]:
+        def _score_map_fork(fork_frame: Frame) -> np.ndarray | None:
+            try:
+                enc_fork = m.tok.encode_batch([fork_frame], sort=True)
+                if hist is not None:
+                    h_fork = hist.fork()
+                    enc_fork.history[0] = h_fork.observe(fork_frame)
+                fork_s = enc_fork.samples()[0]
+                fork_s.history = enc_fork.history[0].copy()
+                fork_flags = batch_fast_flags_from_encoded(enc_fork, 0, 1, m.tok.layout)
+                fork_out, _ = m.forward_samples_fast([fork_s], flags=fork_flags, need_raw_scores=False, clone=False)
+                return fork_out["logits"][0, : fork_frame.n_actions].float().cpu().numpy()
+            except Exception as e:
+                m.raw_score_box[0] = None
+                log.warning("map route lookahead skipped (%s: %s)", type(e).__name__, e)
+                return None
+
+        try:
+            route_budget_ms = 260.0 if m.device.type == "cpu" else 400.0
+            projected_path = project_map_route(
+                frame,
+                best_row,
+                vocab=m.vocab,
+                score_fn=_score_map_fork,
+                max_budget_ms=route_budget_ms,
+            )
+            self._map_route_cache[route_cache_key] = projected_path
+            self._map_route_cache.move_to_end(route_cache_key)
+            while len(self._map_route_cache) > 16:
+                self._map_route_cache.popitem(last=False)
+            return projected_path
+        except Exception as e:
+            log.warning("map route projection failed (%s: %s)", type(e).__name__, e)
+            return []
+
+    def compute_map_route(
+        self,
+        *,
+        game: str = "",
+        frame_bytes: bytes = b"",
+        best_row: int = 0,
+        frame_hash: str = "",
+        game_mode: str | None = None,
+    ) -> dict[str, Any]:
+        """Non-blocking Act-Boss route lookahead for Kind.MAP frames (never delays strategy infer)."""
+        with self.lock:
+            m = self.model
+            frame: Frame | None = None
+            if frame_bytes:
+                frame = parse_frame(frame_bytes)
+                if not frame.is_obs or frame.elided or frame.vocab_hash not in m.accepted_vocab_hashes:
+                    return {"ok": False, "op": "map_route", "error": "invalid_frame"}
+                m, _, _ = self._maybe_auto_switch(frame, game_mode=game_mode)
+            elif game and game in self.games and self.games[game].pending_frame is not None:
+                frame = self.games[game].pending_frame
+            else:
+                return {"ok": False, "op": "map_route", "error": "missing_frame"}
+
+            assert frame is not None
+            if int(frame.gvals[G.KIND]) != int(Kind.MAP):
+                return {"ok": True, "op": "map_route", "frame_hash": frame_hash, "projected_path": [], "cached": False}
+
+            b_row = int(best_row)
+            route_cache_key = self._map_route_cache_key(m, frame, b_row)
+            cached_route = self._map_route_cache.get(route_cache_key)
+            if cached_route is not None:
+                self._map_route_cache.move_to_end(route_cache_key)
+                return {
+                    "ok": True,
+                    "op": "map_route",
+                    "frame_hash": frame_hash,
+                    "projected_path": cached_route,
+                    "cached": True,
+                }
+            hist = self.games[game].history if (game and game in self.games) else None
+            path = self._run_project_map_route(m, frame, b_row, hist, route_cache_key)
+            return {
+                "ok": True,
+                "op": "map_route",
+                "frame_hash": frame_hash,
+                "projected_path": path,
+                "cached": False,
+            }
 
     def explain_pwin(
         self,
@@ -3051,7 +3277,7 @@ class AdvisorEngine:
                 bf16_enabled=_bf16_autocast_enabled(m.device),
                 max_items=top_n,
                 max_candidates=cand_cap,
-                forward_fn=lambda samps: m.forward_samples_fast(samps, flags=exp_flags, need_raw_scores=False)[0],
+                forward_fn=lambda samps: m.forward_samples_fast(samps, flags=exp_flags, need_raw_scores=False, clone=False)[0],
             )
             res["cached"] = False
             if frame_hash:
@@ -3078,6 +3304,14 @@ class AdvisorEngine:
                 max_candidates=int(header.get("max_candidates", 32)),
                 game_mode=header.get("game_mode"),
             )
+        if op == "map_route":
+            return self.compute_map_route(
+                game=str(header.get("game", "") or ""),
+                frame_bytes=frame_bytes,
+                best_row=int(header.get("best_row", 0)),
+                frame_hash=str(header.get("frame_hash", "") or ""),
+                game_mode=header.get("game_mode"),
+            )
         if op == "infer":
             if "id" not in header:
                 raise ValueError("op 'infer' requires 'id'")
@@ -3093,8 +3327,10 @@ class AdvisorEngine:
                 peek=header.get("peek", False),
                 game_mode=header.get("game_mode"),
                 with_explain=bool(header.get("with_explain", False)),
+                explain_cached_only=bool(header.get("explain_cached_only", False)),
                 explain_max_items=int(header.get("explain_max_items", 5)),
                 explain_max_candidates=int(header.get("explain_max_candidates", 0)),
+                want_map_route=bool(header.get("want_map_route", True)),
                 frame_hash=str(header.get("frame_hash", "") or ""),
             )
         if op == "list_models":

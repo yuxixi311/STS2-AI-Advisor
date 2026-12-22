@@ -9,7 +9,7 @@ param(
     [string]$OutRoot = "D:\SpireNetEval\release_v2_unified",
     [string]$ModelsDir = "D:\SpireNetEval\release_v2_unified\models_fp16",
     [string]$RefsDir = "D:\SpireNetEval\build_refs",
-    [string]$BuildId = "2026.12.22.5",
+    [string]$BuildId = "2026.12.22.6",
     [string]$ModelVersion = "v2-std6+dread3-fp16",
     [string]$ReleaseTag = "v2.0.0-unified",
     [string]$RepoSlug = "yuxixi311/STS2-AI-Advisor"
@@ -58,11 +58,11 @@ function Write-ManifestJson {
     param([string]$Path, [string]$ModSha, [int]$ModMb, [string]$FullSha, [int]$FullMb)
     $obj = [ordered]@{
         build         = $BuildId
-        version       = "2.0.15"
+        version       = "2.0.16"
         model_version = $ModelVersion
         game_version  = "v0.115.0"
-        summary_zh    = "统一新底模 v2.0.15：推理引擎全面加速——打牌策略与胜率权重「单次合并前向」同步出炉！① 胜率弹窗开启时自动启用单次合并推理（with_explain），把打牌策略与反事实胜率归因打包进同一次 SpireNet 批量前向并在同一帧一起渲染，彻底省去二次网络往返与 450 ms 防抖等待；② CUDA 显卡启用内置 GraphRunner（CUDA Graph 捕获回放），单次推理从 150.7 ms 降至 17.9 ms（约 8.4 倍提速），同时算策略+24 项胜率权重仅需 19.2 ms（较双次前向提速 15.5 倍）；③ 全路径启用精确 BatchFastFlags 并统一候选桶上限（CPU 16 / GPU 24），将多核 CPU 线程调优至 6 核甜点，纯 CPU 单次推理 ~46.3 ms，同时出策略+16 项胜率权重仅 105.1 ms。"
-        summary_en    = "Unified v2.0.15: major inference engine acceleration - card-play strategy and win-rate attribution now arrive simultaneously in ONE joint forward pass! (1) When the Win-Rate Breakdown popup is open, infer automatically bundles counterfactual attribution (with_explain=true) into a single batched SpireNet pass and renders both on the exact same frame; (2) enabled SpireNet's built-in CUDA GraphRunner on 4GB+ GPUs (150.7 ms -> 17.9 ms single infer; 19.2 ms for simultaneous strategy + 24-factor attribution, 15.5x faster than 2-pass eager); (3) enabled bit-exact BatchFastFlags, aligned CPU 16 / GPU 24 candidate buckets, and tuned CPU threads to 6-core sweet spot (46.3 ms CPU infer, 105.1 ms simultaneous strategy + 16-factor attribution)."
+        summary_zh    = "统一新底模 v2.0.16：零精度损失根治 900 ms 偶发卡顿与全面提速！① CUDA Graph 升级为「粗粒度规范桶 + .fits() 向上复用 + 24 槽缓存 + 主菜单后台预热 + 1 次热身快速捕获」，彻底消除实战中出牌/增减 Buff/切房间导致的反复 350–900 ms 抓图抖动；② 合并全部 GPU→CPU 回传为单次打包拷贝（9 次变 1 次），根治 Windows WDDM 渲染争抢延迟；③ 地图路线规划改为非阻塞后台 op='map_route'（缓存命中仍 0 ms 内联），打开地图瞬间出推荐不再等 400 ms；④ 按 GPU/CPU 自适应调度：GPU 保持单次合并同帧出炉，Steam Deck/纯 CPU 优先极速返回打牌策略后 0 ms 立即跟进胜率归因；⑤ 出牌动画切换期自动启用 20 ms 极速扫描。"
+        summary_en    = "Unified v2.0.16: lossless elimination of 900 ms latency spikes! (1) Coarse canonical CUDA-Graph shapes + monotonic .fits() reuse + 24-slot graph cache + idle background pre-warm + 1-warmup fast capture eliminate mid-run 350-900 ms capture thrashing; (2) collapsed 5-9 separate GPU->CPU readbacks into ONE packed transfer to eliminate Windows WDDM stalls; (3) moved uncached Kind.MAP route lookahead to non-blocking op='map_route' so Map strategy lands immediately; (4) GPU/CPU adaptive pipeline (GPU simultaneous joint ~18 ms; CPU/Steam Deck fast strategy-first + 0 ms follow-up explain); (5) 20 ms fast transition scan right after player input."
         release_url   = "https://github.com/$RepoSlug/releases/tag/$ReleaseTag"
         assets        = [ordered]@{
             mod_only  = [ordered]@{

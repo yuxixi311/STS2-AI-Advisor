@@ -428,8 +428,13 @@ internal static class ConvenienceTests
             "WinRateExplainRules.DecideClickAction: click opens/promotes pinned, second click closes");
         Assert(!WinRateExplainRules.ShouldSchedulePinnedRefresh(strategyReplyLanded: false, msSinceReplyLanded: 1000)
             && !WinRateExplainRules.ShouldSchedulePinnedRefresh(strategyReplyLanded: true, msSinceReplyLanded: 200)
-            && WinRateExplainRules.ShouldSchedulePinnedRefresh(strategyReplyLanded: true, msSinceReplyLanded: 450),
-            "WinRateExplainRules.ShouldSchedulePinnedRefresh waits for strategy reply + 450ms settle debounce");
+            && WinRateExplainRules.ShouldSchedulePinnedRefresh(strategyReplyLanded: true, msSinceReplyLanded: 450)
+            && WinRateExplainRules.ShouldSchedulePinnedRefresh(strategyReplyLanded: true, msSinceReplyLanded: 0, debounceMs: 0.0),
+            "WinRateExplainRules.ShouldSchedulePinnedRefresh supports 450ms settle and 0ms CPU pipeline");
+        Assert(UiHygieneRules.ComputeNextScanIntervalMs(50, 0, inActiveRun: true, autoPlayEnabled: false, transitioning: true) == 20
+            && UiHygieneRules.ComputeNextScanIntervalMs(50, 10, inActiveRun: true, autoPlayEnabled: false, transitioning: false) == 50
+            && UiHygieneRules.ComputeNextScanIntervalMs(50, 10, inActiveRun: false, autoPlayEnabled: false, transitioning: false) == 150,
+            "UiHygieneRules.ComputeNextScanIntervalMs uses 20ms transition fast-scan, 50ms active, 150ms idle menu");
 
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;

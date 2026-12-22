@@ -65,6 +65,9 @@ public sealed class AdvisorLoop : IDisposable
     private ulong _pendingExplainHash;
     private ulong _shownExplainHash;
     private double _lastReplyLandedMs = -10000.0;
+    private bool _serverIsCuda;
+    private long _pendingMapRouteSerial;
+    private ulong _pendingMapRouteHash;
     private byte[]? _lastFrameBytes;
     private readonly Dictionary<(ulong Hash, string Model), WinRateExplainData> _explainCache = new();
     private int _seenConnectGen = -1;
@@ -468,11 +471,15 @@ public sealed class AdvisorLoop : IDisposable
             if (now >= _nextScan)
             {
                 Step(now);
+                bool transitioning = _shownState == ScanState.Busy
+                    || LastScan?.State == ScanState.Busy
+                    || InputLog.Events.Count > 0;
                 int nextIntervalMs = UiHygieneRules.ComputeNextScanIntervalMs(
                     _cfg.ScanIntervalMs,
                     _settledIdleTicks,
                     inActiveRun: _shownState is not (ScanState.NoRun or ScanState.Multiplayer),
-                    autoPlayEnabled: _autoPlay.Enabled);
+                    autoPlayEnabled: _autoPlay.Enabled,
+                    transitioning: transitioning);
                 _nextScan = now + nextIntervalMs;
                 didStep = true;
             }
@@ -806,6 +813,10 @@ public sealed class AdvisorLoop : IDisposable
         if (reply["selected_model"] is JsonValue selV && selV.TryGetValue(out string? selStr) && !string.IsNullOrEmpty(selStr))
         {
             _liveSelectedModel = selStr;
+        }
+        if (reply["device"] is JsonValue devV && devV.TryGetValue(out string? devStr) && !string.IsNullOrEmpty(devStr))
+        {
+            _serverIsCuda = devStr.StartsWith("cuda", StringComparison.OrdinalIgnoreCase);
         }
         if (reply.ContainsKey("auto_switch_error"))
         {
@@ -1340,6 +1351,8 @@ public sealed class AdvisorLoop : IDisposable
         }
         _lastHash = hash;
         _lastFrameBytes = frame;
+        _pendingMapRouteSerial = 0;
+        _pendingMapRouteHash = 0;
         _serverError = "";
         if (!holdAsked)
         {
@@ -1387,15 +1400,32 @@ public sealed class AdvisorLoop : IDisposable
         {
             req.Header["game_mode"] = runGameMode;
         }
+        if (d.Kind == DecisionKind.Map)
+        {
+            // Never block initial Map strategy & win-rate behind Act-Boss route lookahead;
+            // server still returns cached routes inline in 0ms and computes misses via background op='map_route'.
+            req.Header["want_map_route"] = false;
+        }
         if (_winExplain.Visible)
         {
-            // Joint single-pass infer + counterfactual win-rate attribution: both arrive on the exact same frame!
-            _client.CancelBackground();
-            _pendingExplainSerial = 0;
-            _pendingExplainHash = 0;
-            req.Header["with_explain"] = true;
-            req.Header["explain_max_items"] = 5;
-            req.Header["frame_hash"] = hash.ToString("X16");
+            if (_serverIsCuda)
+            {
+                // GPU CUDA Graph: joint B=25 costs only ~3ms more than B=1 (~18ms total), so both render together!
+                _client.CancelBackground();
+                _pendingExplainSerial = 0;
+                _pendingExplainHash = 0;
+                req.Header["with_explain"] = true;
+                req.Header["explain_max_items"] = 5;
+                req.Header["frame_hash"] = hash.ToString("X16");
+            }
+            else
+            {
+                // CPU / Steam Deck: deliver B=1 strategy immediately (~39-110ms) instead of blocking on B=17;
+                // still attach cached attribution inline in 0ms, and pipeline misses at 0ms delay on PollReply.
+                req.Header["explain_cached_only"] = true;
+                req.Header["explain_max_items"] = 5;
+                req.Header["frame_hash"] = hash.ToString("X16");
+            }
         }
         bool advanceAsk = r.State == ScanState.Ask && !isMapPeek && !returnToAsked;
         int loggedPrev = advanceAsk ? _prevAction : -1;
@@ -1686,6 +1716,24 @@ public sealed class AdvisorLoop : IDisposable
         if (reply["explain"] is JsonObject inlineExplain)
         {
             HandleWinRateExplainReply(0, inlineExplain);
+        }
+        if (_shownKind == DecisionKind.Map && _cfg.ShowMapRoute
+            && reply["map_route_pending"]?.GetValue<bool>() == true
+            && _lastHash != 0 && _lastFrameBytes != null && _lastFrameBytes.Length > 0)
+        {
+            int bestRow = 0;
+            if (reply["actions"] is JsonArray mapActs)
+            {
+                for (int i = 0; i < mapActs.Count; i++)
+                {
+                    if (mapActs[i] is JsonObject ao && ao["banned"]?.GetValue<bool>() != true && ao["row"] is JsonValue rv && rv.TryGetValue(out int rIdx))
+                    {
+                        bestRow = rIdx;
+                        break;
+                    }
+                }
+            }
+            RequestMapRoute(_lastHash, _lastFrameBytes, bestRow);
         }
     }
 
@@ -2148,20 +2196,25 @@ public sealed class AdvisorLoop : IDisposable
         _marks.Set(_shownKind, _shownActions, _shownSelKind, _shownPicked, _shownSelection, ranked, _shownState == ScanState.Auto);
         if (_shownKind == DecisionKind.Map && _cfg.ShowMapRoute)
         {
-            List<MapRouteStop>? stops = ParseProjectedPath(reply);
-            _marks.SetMapRoute(stops);
-            if (stops != null && stops.Count >= 2)
-            {
-                int? endHp = stops[stops.Count - 1].Hp;
-                _lastRouteSuffix = endHp.HasValue
-                    ? (Labels.Chinese ? $" · 规划 {stops.Count} 层 → 约 {endHp.Value} HP" : $" · route {stops.Count} floors → ~{endHp.Value} HP")
-                    : (Labels.Chinese ? $" · 规划 {stops.Count} 层" : $" · route {stops.Count} floors");
-                ApplyHudContext();
-            }
+            ApplyProjectedPathToUi(reply);
         }
         else
         {
             _marks.ClearMapRoute();
+        }
+    }
+
+    private void ApplyProjectedPathToUi(JsonObject? reply)
+    {
+        List<MapRouteStop>? stops = ParseProjectedPath(reply);
+        _marks.SetMapRoute(stops);
+        if (stops != null && stops.Count >= 2)
+        {
+            int? endHp = stops[stops.Count - 1].Hp;
+            _lastRouteSuffix = endHp.HasValue
+                ? (Labels.Chinese ? $" · 规划 {stops.Count} 层 → 约 {endHp.Value} HP" : $" · route {stops.Count} floors → ~{endHp.Value} HP")
+                : (Labels.Chinese ? $" · 规划 {stops.Count} 层" : $" · route {stops.Count} floors");
+            ApplyHudContext();
         }
     }
 
@@ -2355,11 +2408,72 @@ public sealed class AdvisorLoop : IDisposable
         _client.PostBackground(req);
     }
 
+    private void RequestMapRoute(ulong hash, byte[] frameBytes, int bestRow)
+    {
+        if (!_client.Connected || frameBytes.Length == 0)
+        {
+            return;
+        }
+        if (_pendingMapRouteSerial != 0 && _pendingMapRouteHash == hash)
+        {
+            return;
+        }
+        Request req = new Request { Serial = ++_controlSerial, Frame = frameBytes };
+        _pendingMapRouteSerial = req.Serial;
+        _pendingMapRouteHash = hash;
+        req.Header["op"] = "map_route";
+        req.Header["game"] = _session + "-" + _lastEpisode;
+        req.Header["best_row"] = bestRow;
+        req.Header["frame_hash"] = hash.ToString("X16");
+        string runMode = CurrentRunGameMode();
+        if (!string.IsNullOrEmpty(runMode))
+        {
+            req.Header["game_mode"] = runMode;
+        }
+        _client.PostBackground(req);
+    }
+
+    private void HandleMapRouteReply(long cserial, JsonObject reply)
+    {
+        ulong reqHash = cserial == _pendingMapRouteSerial ? _pendingMapRouteHash : 0UL;
+        if (cserial == _pendingMapRouteSerial)
+        {
+            _pendingMapRouteSerial = 0;
+            _pendingMapRouteHash = 0;
+        }
+        if (reply["ok"]?.GetValue<bool>() != true)
+        {
+            return;
+        }
+        if (reqHash == 0UL && reply["frame_hash"] is JsonValue fhv && fhv.TryGetValue(out string? fhHex) && !string.IsNullOrEmpty(fhHex))
+        {
+            ulong.TryParse(fhHex, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out reqHash);
+        }
+        if (reqHash != 0UL && reqHash != _lastHash)
+        {
+            return;
+        }
+        if (_shownKind == DecisionKind.Map && _cfg.ShowMapRoute && !_settings.Visible)
+        {
+            if (_reply != null && reply["projected_path"] is JsonArray pathArr)
+            {
+                _reply["projected_path"] = pathArr.DeepClone();
+            }
+            ApplyProjectedPathToUi(reply);
+        }
+    }
+
     private void PollBackgroundReplies()
     {
         JsonObject? reply = _client.TakeBackgroundReply(out long serial);
         if (reply == null)
         {
+            return;
+        }
+        string bgOp = (string?)reply["op"] ?? "";
+        if (bgOp == "map_route" || (serial != 0 && serial == _pendingMapRouteSerial))
+        {
+            HandleMapRouteReply(serial, reply);
             return;
         }
         HandleWinRateExplainReply(serial, reply);
@@ -2444,9 +2558,11 @@ public sealed class AdvisorLoop : IDisposable
         _winExplain.Reposition(rect, alignRight);
 
         // If game state advanced while the popup stayed open (e.g. pinned by click or L3+B),
-        // wait until the new strategy infer reply has ALREADY landed and settled for 450 ms before
-        // running explain_pwin in the background, so strategy recommendations NEVER wait behind attribution.
+        // wait until the new strategy infer reply has ALREADY landed before running background explain_pwin:
+        // on CPU we pipeline immediately (0 ms delay) because infer ran fast B=1 first; on GPU joint infer
+        // already handled it inline unless a fallback refresh is needed.
         if (_lastHash != 0 && _lastHash != _shownExplainHash && _lastHash != _pendingExplainHash
+            && _pendingMapRouteHash != _lastHash
             && _lastFrameBytes != null && _lastFrameBytes.Length > 0 && _client.Connected)
         {
             string modelKey = _liveModelFile ?? "";
@@ -2457,7 +2573,8 @@ public sealed class AdvisorLoop : IDisposable
             }
             else if (WinRateExplainRules.ShouldSchedulePinnedRefresh(
                 strategyReplyLanded: _shownSerial == _serial && _reply != null,
-                msSinceReplyLanded: now - _lastReplyLandedMs))
+                msSinceReplyLanded: now - _lastReplyLandedMs,
+                debounceMs: _serverIsCuda ? WinRateExplainRules.PinnedAutoRefreshDebounceMs : 0.0))
             {
                 _winExplain.ShowLoading(rect, alignRight, _runPwin, _explainPinned);
                 RequestWinRateExplain(_lastHash, _lastFrameBytes);

@@ -291,6 +291,36 @@ class TestPwinExplain(unittest.TestCase):
             )
             self.assertTrue(r_joint2["explain"]["cached"])
 
+            # explain_cached_only attaches cached explain in 0ms, and want_map_route=False defers to op='map_route'
+            r_fast = eng.handle_request(
+                {
+                    "op": "infer",
+                    "id": 4,
+                    "game": "g-fast",
+                    "peek": True,
+                    "explain_cached_only": True,
+                    "want_map_route": False,
+                    "frame_hash": "FACE0002",
+                },
+                payload,
+            )
+            self.assertTrue(r_fast["ok"])
+            self.assertIn("device", r_fast)
+            self.assertTrue(r_fast["explain"]["cached"])
+            r_mr = eng.handle_request(
+                {
+                    "op": "map_route",
+                    "game": "g-fast",
+                    "best_row": int(r_fast["actions"][0]["row"]),
+                    "frame_hash": "FACE0002",
+                },
+                payload,
+            )
+            self.assertTrue(r_mr["ok"])
+            self.assertEqual(r_mr["op"], "map_route")
+            self.assertEqual(r_mr["frame_hash"], "FACE0002")
+            self.assertIsInstance(r_mr["projected_path"], list)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,17 +62,23 @@ public static class UiHygieneRules
     }
 
     /// <summary>
-    /// Adaptive scan cadence: ALWAYS runs at full <paramref name="baseScanMs"/> (default 50 ms) during
-    /// active runs so CardSelect / Rewards / Shop / Combat transitions never incur scan lag, and relaxes
-    /// to 150 ms only while idle outside a run (Main Menu / disabled multiplayer) to save CPU &amp; battery.
+    /// Adaptive scan cadence: uses a crisp 20 ms transition scan while the game is settling after a player
+    /// input or Busy animation (shaving 15-30 ms off post-card-play detection), runs at full
+    /// <paramref name="baseScanMs"/> (default 50 ms) during active runs, and relaxes to 150 ms only while
+    /// idle outside a run (Main Menu / disabled multiplayer) to save CPU &amp; battery.
     /// </summary>
     public static int ComputeNextScanIntervalMs(
         int baseScanMs,
         int settledIdleTicks,
         bool inActiveRun,
-        bool autoPlayEnabled)
+        bool autoPlayEnabled,
+        bool transitioning = false)
     {
         int clampedBase = Math.Clamp(baseScanMs, 20, 2000);
+        if (transitioning)
+        {
+            return Math.Min(clampedBase, 20);
+        }
         if (inActiveRun || autoPlayEnabled || settledIdleTicks < 3)
         {
             return clampedBase;

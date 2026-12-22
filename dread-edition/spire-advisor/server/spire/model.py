@@ -2325,7 +2325,7 @@ class GraphRunner:
         side = torch.cuda.Stream(self.device)
         side.wait_stream(torch.cuda.current_stream(self.device))
         with torch.cuda.stream(side), torch.autocast("cuda", dtype=self.dtype, cache_enabled=False):
-            for _ in range(2):
+            for _ in range(2 if self.captures == 0 else 1):
                 self._net(inputs, flags)
         torch.cuda.current_stream(self.device).wait_stream(side)
         graph = torch.cuda.CUDAGraph()

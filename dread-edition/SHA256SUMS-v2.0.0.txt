@@ -1,5 +1,5 @@
-91e15c5dd28ef4c6e9ae3a0ce0d5d7466e0edf8bdb7a45eb180688df79bdca44  STS2-AI-Advisor-v2.0.0-ModOnly.zip
-2639800876b3b722bdf51b69ccf4f70f55df6678f1c96fbb0fa207249eecdfc2  STS2-AI-Advisor-v2.0.0-fp16-Full.zip
+c317c798afe3515ca3f33c147346067e6ba24b2bda65e8c847632758f52e6959  STS2-AI-Advisor-v2.0.0-ModOnly.zip
+ab7d2ed4eda98e8eaef2ecb44e3a3b66e16f9eb4b3503da2d8404e8f5b967f20  STS2-AI-Advisor-v2.0.0-fp16-Full.zip
 57694e3042544f6123eafb25a009dcd7fc8e26609894985386ab6d72426ccfa7  models/DEFECT-std-v22-s48d12-fp16-ema.pt
 50176f21620885e4d580052bfd6cc98f74e44e6f6ed28d9c1ada9631386f111b  models/IRONCLAD-std-v22-s49r4-fp16-ema.pt
 de013f002ef7c9c82613cd6b84c7425f297b5d2a5c8db2ea1259206acc5ff707  models/REGENT-std-v22-s58r4-fp16-ema.pt

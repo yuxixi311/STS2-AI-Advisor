@@ -609,23 +609,40 @@ def summarize_pwin_attribution(
     model: Any,
     frame: Frame,
     candidates: Sequence[_Candidate],
-    out: Mapping[str, torch.Tensor],
+    out: Mapping[str, torch.Tensor] | None,
     *,
     max_items: int = 5,
     elapsed_ms: float = 0.0,
+    pwin_logits_np: np.ndarray | None = None,
+    floors_pred_val: float | None = None,
+    hp_pred_val: float | None = None,
 ) -> dict[str, Any]:
     """Build the ranked positive/negative attribution response from a batched forward output ``[base, *candidates]``."""
-    pwin_logits_t = out["pwin_logit"].detach().float()
-    logits_np = pwin_logits_t.cpu().numpy()
-    pwins_np = torch.sigmoid(pwin_logits_t).cpu().numpy()
+    in_combat = bool(frame.gvals[G.IN_COMBAT])
+    if pwin_logits_np is not None:
+        logits_np = np.asarray(pwin_logits_np, dtype=np.float32)
+        floors_pred = _finite_float(0.0 if floors_pred_val is None else float(floors_pred_val), 0.0)
+        hp_pred = _finite_float(float(hp_pred_val), 0.0) if (in_combat and hp_pred_val is not None) else None
+    else:
+        assert out is not None
+        # Single packed D2H transfer (avoids 4 separate Windows WDDM GPU sync round-trips).
+        n_b = int(out["pwin_logit"].shape[0])
+        packed_cpu = torch.cat(
+            [
+                out["floors_pred"][0:1].detach().float(),
+                out["hp_pred"][0:1].detach().float(),
+                out["pwin_logit"][:n_b].detach().float(),
+            ]
+        ).cpu().numpy()
+        floors_pred = _finite_float(float(packed_cpu[0]) * model.floors_scale, 0.0)
+        hp_pred = _finite_float(float(packed_cpu[1]), 0.0) if in_combat else None
+        logits_np = packed_cpu[2 : 2 + n_b]
+
+    clipped = np.clip(logits_np, -40.0, 40.0)
+    pwins_np = 1.0 / (1.0 + np.exp(-clipped))
 
     base_logit = _finite_float(float(logits_np[0]), 0.0)
     base_pwin = _finite_float(float(pwins_np[0]), 0.5)
-    floors_pred = _finite_float(float(out["floors_pred"][0].detach().float().cpu()) * model.floors_scale, 0.0)
-    in_combat = bool(frame.gvals[G.IN_COMBAT])
-    hp_pred = (
-        _finite_float(float(out["hp_pred"][0].detach().float().cpu()), 0.0) if in_combat else None
-    )
 
     positives: list[dict[str, Any]] = []
     negatives: list[dict[str, Any]] = []
